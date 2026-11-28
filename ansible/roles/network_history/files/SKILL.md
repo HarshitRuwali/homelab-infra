@@ -43,6 +43,10 @@ Facts to get right:
   Add `WHERE wan <> 'total'` when summing yourself, or you count the household twice.
 - Bytes are raw bytes; `pg_size_pretty(bigint)` makes them readable. `guest_daily.sent_bytes`
   is what the guest sent. `segment_daily.received_bytes` is what the segment sent into the firewall.
+- `client_daily` and `monthly_client` hold two kinds of client, told apart by `router`: a TP-Link router label such
+  as `blr` is its Wi-Fi clients; `router = 'er605-mirror'` is every home LAN device (wired and Wi-Fi) counted from the
+  ER605 port mirror, internet bytes only. The homelab is one device there, the OPNsense WAN. `name` is the inventory
+  name or the DHCP hostname and may be empty or change; group by `mac` when in doubt.
 - Only SELECT works (the role is read-only, 30 s statement timeout).
 
 ## Example questions
@@ -53,9 +57,11 @@ Facts to get right:
    `nethist month wan --months 6`: the `total` row is the household, the others are WAN1/WAN2.
 3. "Who used the most Wi-Fi data in Bangalore last month?"
    `nethist sql "SELECT name, pg_size_pretty(total_bytes) FROM net.monthly_client WHERE router='blr' AND month = date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata' - interval '1 month')::date ORDER BY total_bytes DESC LIMIT 10"`
-4. "List every outage in the last 30 days."
+4. "Which home device used the most internet data last month?"
+   `nethist sql "SELECT name, mac, pg_size_pretty(total_bytes) FROM net.monthly_client WHERE router='er605-mirror' AND month = date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata' - interval '1 month')::date ORDER BY total_bytes DESC LIMIT 10"`
+5. "List every outage in the last 30 days."
    `nethist outages --days 30` (add `--lan` for inter-LAN targets, `--all` for everything), or `nethist --json outages --days 30`.
-5. "Which guest moved the most traffic this year?"
+6. "Which guest moved the most traffic this year?"
    `nethist sql "SELECT guest, pg_size_pretty(sum(total_bytes)) FROM net.monthly_guest WHERE month >= date_trunc('year', now())::date GROUP BY guest ORDER BY sum(total_bytes) DESC LIMIT 10"`
 
 ## When the answer is not here

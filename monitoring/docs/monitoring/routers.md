@@ -14,7 +14,7 @@ cannot run Alloy.
 | OPNsense logs | syslog to the central Alloy | `filterlog`, Suricata, Unbound queries | Loki, [Suricata Alerts](dashboards.md#suricata-alerts) | live (before this page) |
 | ER605 (home router) | `er605_snmp` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#er605_snmp)): SNMPv3 through a local snmp_exporter, and a poller | household internet totals, hourly usage ledger, PPPoE reconnects, router reboots, CPU per core, memory, interface state | [Home ISP](dashboards.md#home-isp), Prometheus `er605_*` | live once the role is deployed; see [ER605](#er605-home-router) |
 | ER605 web API | a poller like the TP-Link one | every DHCP client and when it joined and left, its log | | planned |
-| Home LAN per-client usage | port mirror of the ER605 LAN ports to t7920 `nic0` | per-device bytes for every home device | | planned: needs one cable |
+| Home LAN per-client usage | `mirror_usage` on t7920: the ER605 mirrors the switch uplink (port 5) onto port 4, cabled to `nic0` ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#mirror_usage)) | internet bytes per home device, wired and Wi-Fi, with the DHCP hostname | [Internet and Usage](dashboards.md#internet-and-usage), Prometheus `mirror_usage_*` | live once the mirror is configured and the role deployed; see [Per-device usage](#per-device-usage-port-mirror) |
 | Wi-Fi access points | their web UIs | per-device signal and link rate | | planned: Archer C50 login verified, no clients at the time; Netgear R6220 was off |
 
 ## Network map
@@ -43,7 +43,7 @@ flowchart TB
 
   subgraph t7920["t7920 · Proxmox"]
     nic1["nic1 · vmbr0<br/>home LAN bridge"]
-    nic0["nic0 · unused<br/>planned mirror port"]
+    nic0["nic0 · mirror port<br/>no address, ARP and IPv6 off"]
     mon["monitor-lxc · 10.10.0.129 and 10.10.50.185<br/>Prometheus, Loki, Grafana"]
     opn{{"OPNsense VM 100<br/>WAN 10.10.0.114"}}
     subgraph seg["OPNsense segments"]
@@ -58,9 +58,9 @@ flowchart TB
   inet --- isp
   isp ---|"port 1 WAN"| er605
   er605 ---|"port 5"| sw
-  er605 ---|"port 3"| ap1
-  er605 ---|"port 4"| ap2
-  er605 -.-|"port 2, planned mirror"| nic0
+  sw --- ap1
+  sw --- ap2
+  er605 -.-|"port 4, mirror of port 5"| nic0
   sw --- nic1
   sw --- hdev
   nic1 --- opn
@@ -320,7 +320,7 @@ the destination. Reports read the ledger only and change nothing.
     `opnsense_segflow_capture_interfaces`); a flow between two segments that
     are both uncaptured is invisible. Traffic inside one segment or inside the
     home LAN switch never reaches the firewall at all, captured or not.
-    Per-device home traffic needs the planned ER605 port mirror.
+    Per-device home traffic comes from the [ER605 port mirror](#per-device-usage-port-mirror).
 
 The [Inter-LAN dashboard](dashboards.md#inter-lan) shows the result next to the
 inter-site connectivity probes. `ansible/tests/segflows-test.py` runs the
@@ -353,6 +353,36 @@ counters are the whole household, the homelab included. A PPPoE reconnect shows
 as the `pe-wan1_poe` interface's last-change time moving and its counters
 restarting; a router reboot as the uptime going down.
 
+### Per-device usage (port mirror)
+
+The ER605 forwards in hardware, so its own per-IP statistics see about 4% of
+the traffic, and past its address translation every device looks like the
+router. The counter therefore sits on the LAN side, behind a port mirror.
+
+1. In the ER605 web UI open Network, Switch, Mirror. Set the mirroring port to
+   port 4 and the mirrored port to port 5 (the port to the house switch),
+   direction ingress and egress.
+2. Cable port 4 to t7920's `nic0`. The link must negotiate 1000 Mb/s: the mirror
+   carries both directions of the uplink, so 100 Mb/s drops frames.
+3. Every LAN device sits behind the switch, including both Wi-Fi access
+   points in access point (bridge) mode. ER605 ports 2 and 3 are empty, port 4
+   is the mirror destination and port 5 goes to the switch. Traffic that does
+   not cross port 5 is not seen.
+4. Enable the [`mirror_usage`](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#mirror_usage)
+   role on t7920 with the ER605's LAN MAC.
+
+On `nic0` every frame between a device and the router appears once: upload
+frames have the router as destination MAC, download frames have it as source
+MAC. The host never sends on the port (no address, ARP off, IPv6 off, TX stays 0).
+
+Not counted: traffic between two devices on the same switch (it stays inside
+the switch), the router's own traffic, and frames the kernel drops. The whole
+homelab is one device, the OPNsense WAN (`10.10.0.114`). The
+[Internet and Usage](dashboards.md#internet-and-usage) dashboard shows a
+Mirror coverage figure (mirror bytes over ER605 WAN bytes); a gap of a few
+percent is normal (PPPoE and IP header overhead, the router's own traffic), a
+low value means the mirror is dropping frames.
+
 ### Web API findings
 
 Probed read-only on 2026-11-20 through its web API. The findings that shape the
@@ -380,12 +410,8 @@ Planned:
    does not give: every client and when it joined and left (from the leases and
    the ARP table), and its log read every minute. WAN totals, CPU and memory are
    already covered by the SNMP role above.
-2. **Per-client usage by port mirror.** The ER605 copies its LAN ports (the
-   switch and both Wi-Fi access points) to its free port, cabled to t7920's
-   unused `nic0`, where a flow counter attributes every byte to a home device.
-   It must be the LAN side, because past the router's address translation
-   every device looks like the router. When the access points move onto the
-   switch, only the switch port needs mirroring.
+2. **Per-client usage by port mirror**, now built: see
+   [Per-device usage](#per-device-usage-port-mirror).
 3. **Wi-Fi quality** from the two access points' web UIs. The Archer C50 (v6,
    firmware build 211108) logs in with the `tplinkrouterc6u` library's
    `TPLinkC50Client` and exposes a per-device association list with packet

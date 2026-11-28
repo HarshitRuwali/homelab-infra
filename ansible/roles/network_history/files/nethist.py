@@ -43,7 +43,8 @@ examples:
   nethist month internet --months 6      availability, downtime, outages per site per month
   nethist month wan                      household usage per WAN per month, plus a total row
   nethist month path                     availability of each per-WAN probe path per month
-  nethist day client --days 7            Wi-Fi usage per client per day
+  nethist day client --days 7            usage per client per day (router = er605-mirror: home devices)
+  nethist sql "SELECT name, pg_size_pretty(total_bytes) FROM net.monthly_client WHERE router = 'er605-mirror' ORDER BY month DESC, total_bytes DESC LIMIT 10"
   nethist outages --days 30              internet, per-WAN and path outages (add --lan for LAN)
   nethist sql "SELECT month, wan, pg_size_pretty(total_bytes) FROM net.monthly_wan ORDER BY 1 DESC LIMIT 6"
   nethist --json month guest --months 3  machine-readable

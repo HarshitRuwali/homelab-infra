@@ -32,7 +32,8 @@ sample. For every table and day the aggregator takes the store that covers most 
 (the 90-day store wins ties), stores the covered share in the row's `coverage`, and never replaces
 a stored row by one with lower coverage (today's row is always recomputed). Days with coverage
 below 1 are counted in the monthly views' partial_days. Rows imported from the ER605 ledger win
-over lower-coverage Prometheus rows.
+over lower-coverage Prometheus rows. Rows with their own source inside a table (client_daily rows of router er605-mirror)
+are scored by the first sample of that source's metric (ROW_ANCHORS).
 
 A source that has no data (a collector not deployed yet) skips its table with
 one `skip` log line; the run still succeeds. A failing Prometheus, Loki or
@@ -130,12 +131,12 @@ DAILY = [
       ("flows", "bigint", "NetFlow records (a long connection is several).")],
      ("day", "src_segment", "dst_segment")),
     ("client_daily",
-     "One row per IST day per Wi-Fi client of a TP-Link router: download and upload bytes.",
-     [("router", "text NOT NULL", "Router label, for example blr."),
+     "One row per IST day per client: Wi-Fi clients of a TP-Link router (router = its label, for example blr) and every home LAN device counted from the ER605 port mirror (router = er605-mirror). Download and upload bytes.",
+     [("router", "text NOT NULL", "Router label, for example blr. er605-mirror for home devices counted from the ER605 port mirror (wired and Wi-Fi, internet traffic only)."),
       ("mac", "text NOT NULL", "Client MAC address."),
-      ("name", "text", "Client name the router reported (the one with the most bytes that day)."),
-      ("download_bytes", "bigint", "Bytes the client downloaded over Wi-Fi."),
-      ("upload_bytes", "bigint", "Bytes the client uploaded over Wi-Fi.")],
+      ("name", "text", "Client name: what the router reported, or for er605-mirror the inventory name or DHCP hostname (the one with the most bytes that day)."),
+      ("download_bytes", "bigint", "Bytes the client downloaded (Wi-Fi bytes for a TP-Link router, internet IP bytes for er605-mirror)."),
+      ("upload_bytes", "bigint", "Bytes the client uploaded (same measure as download_bytes).")],
      ("day", "router", "mac")),
     ("guest_daily",
      "One row per IST day per Proxmox guest: bytes crossing its tap or veth NICs (the Guest Traffic dashboard join).",
@@ -193,11 +194,11 @@ MONTHLY = [
       ("flows", "sum(flows)::bigint", "NetFlow records.")],
      "Traffic between OPNsense segments per month."),
     ("monthly_client", "client_daily", ["router", "mac"],
-     [("name", "(array_agg(name ORDER BY day DESC) FILTER (WHERE name IS NOT NULL))[1]", "Most recent name the router reported."),
+     [("name", "(array_agg(name ORDER BY day DESC) FILTER (WHERE name IS NOT NULL))[1]", "Most recent name the router reported (or, for er605-mirror, the inventory name or DHCP hostname)."),
       ("download_bytes", "sum(download_bytes)::bigint", "Bytes downloaded in the month."),
       ("upload_bytes", "sum(upload_bytes)::bigint", "Bytes uploaded in the month."),
       ("total_bytes", "(sum(download_bytes) + sum(upload_bytes))::bigint", "Download plus upload.")],
-     "Wi-Fi usage per client of a TP-Link router per month."),
+     "Usage per client per month: Wi-Fi clients of a TP-Link router, and home devices (router = er605-mirror) from the port mirror."),
     ("monthly_guest", "guest_daily", ["guest"],
      [("sent_bytes", "sum(sent_bytes)::bigint", "Bytes the guest sent in the month."),
       ("received_bytes", "sum(received_bytes)::bigint", "Bytes the guest received in the month."),
@@ -557,6 +558,8 @@ class Fetcher:
 
 
 # ---------------------------------------------------------------- coverage ---
+MIRROR_ROUTER = "er605-mirror"  # client_daily.router for devices counted from the ER605 port mirror
+
 # Each daily table is computed from one source metric. A Prometheus store only knows
 # the days since its first sample, so a day is computed from the store that covers
 # most of it, and the share it covered is stored with the row.
@@ -567,10 +570,14 @@ ANCHORS = {
     "wan_daily": 'er605_if_octets_total{role="wan"}',
     "segment_daily": "opnsense_interfaces_received_bytes_total",
     "segflow_daily": "opnsense_segflow_bytes_total",
-    "client_daily": "tplink_router_wifi_client_bytes_total",
+    "client_daily": "tplink_router_wifi_client_bytes_total or mirror_usage_bytes_total",
     "guest_daily": 'node_network_receive_bytes_total{device=~"%s"}' % GUEST_DEV,
     "tailnet_daily": 'node_network_receive_bytes_total{device="tailscale0"}',
 }
+# Rows of a table that come from a second source keep that source's own coverage: the table anchor
+# decides which store serves a day, then these rows are scored by the first sample of their own metric.
+# (table: (row column, value, metric)). client_daily rows with router = er605-mirror come from the port mirror.
+ROW_ANCHORS = {"client_daily": ("router", MIRROR_ROUTER, "mirror_usage_bytes_total")}
 EVERYTHING = float("-inf")  # the source had data before the window we looked at
 
 
@@ -722,14 +729,19 @@ def build_segflow(f):
 
 
 def build_client(f):
+    """Wi-Fi clients of the TP-Link routers (router = their label) and, from the home port mirror, every
+    LAN device (router = er605-mirror). Both feed client_daily and so monthly_client."""
     dl = f.fetch('sum by (router, mac, name) (increase(tplink_router_wifi_client_bytes_total{direction="download"}[__W__]))')
     ul = f.fetch('sum by (router, mac, name) (increase(tplink_router_wifi_client_bytes_total{direction="upload"}[__W__]))')
+    mdl = f.fetch('sum by (mac, name) (increase(mirror_usage_bytes_total{direction="download"}[__W__]))')
+    mul = f.fetch('sum by (mac, name) (increase(mirror_usage_bytes_total{direction="upload"}[__W__]))')
     rows = []
-    for d in sorted(set(dl) | set(ul)):
+    for d in sorted(set(dl) | set(ul) | set(mdl) | set(mul)):
         agg = {}
-        for direction, entries in (("download_bytes", dl.get(d, [])), ("upload_bytes", ul.get(d, []))):
+        for direction, entries, fixed in (("download_bytes", dl.get(d, []), None), ("upload_bytes", ul.get(d, []), None),
+                                          ("download_bytes", mdl.get(d, []), MIRROR_ROUTER), ("upload_bytes", mul.get(d, []), MIRROR_ROUTER)):
             for lab, val in entries:
-                key = (lab.get("router", ""), lab.get("mac", ""))
+                key = (fixed if fixed is not None else lab.get("router", ""), lab.get("mac", ""))
                 rec = agg.setdefault(key, {"download_bytes": 0.0, "upload_bytes": 0.0, "names": {}})
                 rec[direction] += val
                 rec["names"][lab.get("name", "")] = rec["names"].get(lab.get("name", ""), 0.0) + val
@@ -1084,8 +1096,22 @@ def run(args, conn, now):
             mine = {d: c for d, (i, c) in plan.items() if i == idx}
             if not mine:
                 continue
+            own = ROW_ANCHORS.get(table)
+            own_first = None
+            if own:
+                try:
+                    own_first = first_sample(prom, own[2], now.timestamp(), since)
+                except RunError as exc:
+                    if name == "90d":
+                        raise
+                    log("source_unavailable", source=name, table=table, error=exc)
             for row in builder(Fetcher(prom, list(mine), now, mine)):
-                row["coverage"] = mine[row["day"]]
+                cov = mine[row["day"]]
+                if own and row.get(own[0]) == own[1]:
+                    cov = coverage_of(own_first, row["day"], now)
+                    if cov <= 0:  # the source has no data that day
+                        continue
+                row["coverage"] = cov
                 rows.append(row)
         if not rows:
             log("skip", table=table, reason="no_data")

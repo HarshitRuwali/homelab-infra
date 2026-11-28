@@ -206,7 +206,7 @@ fm = yaml.safe_load(skill.split("---")[1])
 check(fm["name"] == "network-history" and "outage" in fm["description"], "SKILL.md frontmatter has the name and when-to-use description")
 for needle in ("nethist catalog", "nethist month", "nethist outages", "nethist sql", "Prometheus", "prometheus-network", "PostgreSQL", "wan <> 'total'"):
     check(needle in skill, "SKILL.md lacks " + needle)
-check(len(re.findall(r"^\d\. \"", skill, re.M)) == 5, "SKILL.md has five example questions")
+check(len(re.findall(r"^\d\. \"", skill, re.M)) == 6, "SKILL.md has six example questions")
 for cmd in re.findall(r"`(nethist [^`]+)`", skill):
     word = shlex.split(cmd)
     sub = [w for w in word[1:] if not w.startswith("--")][0]
@@ -242,7 +242,7 @@ def covered(name, labels=None, selectors=None):
     return any(matches(s, lab) for s in (selectors or SELECTORS))
 
 
-METRIC = re.compile(r"\b((?:internet_probe|er605|opnsense|tplink_router|node_network|fleet_pve)_[a-z0-9_]+)")
+METRIC = re.compile(r"\b((?:internet_probe|er605|mirror_usage|opnsense|tplink_router|node_network|fleet_pve)_[a-z0-9_]+)")
 NOT_METRICS = {"er605_selector"}  # the aggregator's own option name
 
 
@@ -658,6 +658,7 @@ class FakeServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.missing = set()
         self.first = None   # epoch seconds of the first sample this store holds (None: all history)
+        self.first_mirror = False  # the same for mirror_usage_bytes_total; False follows `first`
         self.scale = 1.0    # multiplies every data value, so a test can tell which store a row came from
         self.no_wan_info = False
         self.queries = []
@@ -686,9 +687,12 @@ class FakeServer(http.server.ThreadingHTTPServer):
             ("opnsense_segflow_bytes_total", "segflow", [({"src_segment": "TENANT", "dst_segment": "INTERNET"}, 7000.0)]),
             ("opnsense_segflow_packets_total", "segflow", [({"src_segment": "TENANT", "dst_segment": "INTERNET"}, 70.0)]),
             ("opnsense_segflow_flows_total", "segflow", [({"src_segment": "TENANT", "dst_segment": "INTERNET"}, 7.0)]),
+            ('mirror_usage_bytes_total{direction="download"}', "client", [({"mac": "cc:dd", "name": "tv"}, 800.0)]),
+            ('mirror_usage_bytes_total{direction="upload"}', "client", [({"mac": "cc:dd", "name": "tv"}, 80.0)]),
             ('direction="download"', "client", [({"router": "blr", "mac": "aa:bb", "name": "phone"}, 900.0)]),
             ('direction="upload"', "client", [({"router": "blr", "mac": "aa:bb", "name": "phone"}, 100.0)]),
             ("tplink_router_wifi_client_bytes_total", "client", [({"router": "blr", "mac": "aa:bb", "name": "phone"}, 1000.0)]),
+            ("mirror_usage_bytes_total", "client", [({"mac": "cc:dd", "name": "tv"}, 1.0)]),
             ("node_network_receive_bytes_total{device=~", "guest", [({"guest": "vm1"}, 300.0)]),
             ("node_network_transmit_bytes_total{device=~", "guest", [({"guest": "vm1"}, 200.0)]),
             ('node_network_receive_bytes_total{device="tailscale0"', "tailnet", [({"host": "ubuntu-dev"}, 10.0)]),
@@ -714,7 +718,8 @@ class FakeServer(http.server.ThreadingHTTPServer):
             vals = []
             t = start
             while t <= end + 1e-6:
-                if not (is_count and self.first is not None and t < self.first):
+                first = self.first_mirror if (is_count and qs["query"] == "count(mirror_usage_bytes_total)" and self.first_mirror is not False) else self.first
+                if not (is_count and first is not None and t < first):
                     vals.append([t, "0"])
                 t += step
             series = []
@@ -862,7 +867,7 @@ if DB_OK:
         full = q1(w, "SELECT window_seconds FROM net.internet_daily WHERE day = '2026-11-26' AND site = 'home'")[0][0]
         check(full == 86400, "a complete day covers 86400 s")
         check(sorted(r[0] for r in q1(w, "SELECT DISTINCT wan FROM net.wan_daily")) == ["wan1", "wan2"], "wan_daily has one row per WAN")
-        check(count("path_daily") == 2 * 91 and count("segflow_daily") == 91 and count("client_daily") == 91 and count("guest_daily") == 91 and count("tailnet_daily") == 91 and count("segment_daily") == 91 and count("lan_daily") == 91,
+        check(count("path_daily") == 2 * 91 and count("segflow_daily") == 91 and count("client_daily") == 2 * 91 and count("guest_daily") == 91 and count("tailnet_daily") == 91 and count("segment_daily") == 91 and count("lan_daily") == 91,
               "every daily table filled for 91 days")
         # idempotent: run again, same rows, still one run line, no second back-fill
         before = {t: count(t) for t in ("internet_daily", "wan_daily", "client_daily", "outage_events")}
@@ -892,7 +897,10 @@ if DB_OK:
         check(mp and 0 < mp[0][0] < 1, "monthly_path has availability")
         for view in ("monthly_lan", "monthly_segment", "monthly_segflow", "monthly_client", "monthly_guest", "monthly_tailnet"):
             check(q1(w, "SELECT count(*) FROM net.%s" % view)[0][0] >= 1, "%s has rows" % view)
-        check(q1(w, "SELECT name FROM net.monthly_client")[0][0] == "phone", "monthly_client keeps the latest name")
+        check(q1(w, "SELECT name FROM net.monthly_client WHERE router = 'blr'")[0][0] == "phone", "monthly_client keeps the latest name")
+        mm = q1(w, "SELECT mac, name, download_bytes, upload_bytes, total_bytes FROM net.monthly_client WHERE router = 'er605-mirror' AND month = '2026-11-01'")
+        check(len(mm) == 1 and mm[0][:2] == ("cc:dd", "tv") and mm[0][2] == 800 * 27 and mm[0][3] == 80 * 27 and mm[0][4] == 880 * 27,
+              "monthly_client holds the port-mirror devices under router er605-mirror: %s" % (mm,))
         # missing source: segflow absent, octets join gone (one WAN)
         prom.missing = {"segflow"}
         prom.no_wan_info = True
@@ -1018,6 +1026,7 @@ if DB_OK:
         # A: the 90-day store began 5 h ago, the central one 7 days ago
         reset_schema()
         prom.first, central.first = now_ts - 5 * 3600, now_ts - 7 * 86400
+        prom.first_mirror, central.first_mirror = now_ts - 5 * 3600, now_ts - 2 * 86400  # the mirror was deployed 2 days ago
         rc, out = cov_run("--backfill", "7")
         check(rc == 0 and "migrated=1,2" in out, "A: the run succeeds and applies both migrations: %s" % out)
         w = connect(pgdb, "net_history_writer", "wpw-test")
@@ -1026,6 +1035,11 @@ if DB_OK:
         d20 = wan(w, "2026-11-20")[0]
         check(abs(float(d20[2]) - 0.354) <= 0.002 and d20[1] == 1000, "A: the first central day is partial (8.5 h of 24): %s" % (d20,))
         check(q1(w, "SELECT count(*) FROM net.wan_daily WHERE day < '2026-11-20'")[0][0] == 0, "A: no rows for days no store covers")
+        mc = q1(w, "SELECT day, coverage FROM net.client_daily WHERE router = 'er605-mirror' ORDER BY day")
+        bc = dict(q1(w, "SELECT day, coverage FROM net.client_daily WHERE router = 'blr'"))
+        check(mc and 0 < float(mc[0][1]) < 1 and all(float(c) == 1 for _d, c in mc[1:]) and (mc[0][0] - dt.date(2026, 11, 27)).days >= -3,
+              "A: mirror rows start at the first mirror sample with partial coverage, then 1 (a day before the mirror existed is not covered): %s" % (mc,))
+        check(bc.get(mc[0][0]) == 1 and len(bc) > len(mc), "A: Wi-Fi client rows keep the coverage of their own source: %s" % (bc.get(mc[0][0]),))
         check(q1(w, "SELECT count(*) FROM net.internet_daily WHERE coverage IS NULL")[0][0] == 0, "A: every row has a coverage")
         iw = q1(w, "SELECT window_seconds, coverage FROM net.internet_daily WHERE day = '2026-11-20' AND site = 'home'")[0]
         check(abs(iw[0] - 86400 * 0.354) < 200 and abs(float(iw[1]) - 0.354) <= 0.002, "A: window_seconds is the covered part of a partial day: %s" % (iw,))

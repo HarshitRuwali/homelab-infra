@@ -398,6 +398,43 @@ Prometheus keeps 7 days and Loki 30. The ledger on the probe host keeps every
 outage; read it with `internet-probe.py --report outages` or `--report daily` (see
 the `internet_probe` section of the Ansible playbooks reference).
 
+## Home device usage
+
+Written to `mirror-usage.prom` every 15 s by `mirror-usage`, from
+`ansible/roles/mirror_usage`, on t7920 (site `home`). It counts the internet IP
+bytes of each device from the ER605 port mirror on `nic0`; see the
+`mirror_usage` section of the Ansible playbooks reference for the setup and
+what is not counted. Every series carries `site`; Alloy adds `host` and
+`instance`. Device series carry `mac`, `ip` (the last IPv4 address seen, empty
+for IPv6-only traffic) and `name` (inventory name, else DHCP hostname, else
+empty). A device unseen for 7 days leaves the metrics (the ledger keeps it).
+
+| Metric | Meaning |
+|---|---|
+| `mirror_usage_bytes_total{mac,ip,name,direction}` | internet IP bytes per device; `direction` is `download` (router to device) or `upload`; committed values: they follow the ledger (up to the flush interval, 60 s, behind live traffic), and a start seeds from it, so an unclean exit does not lower them |
+| `mirror_usage_packets_total{mac,ip,name,direction}` | the same in packets (wire packets, GRO is off on the NIC) |
+| `mirror_usage_frames_total{kind}` | frames since the process started: `counted`, `lan` (to or from the router, remote not public), `other` (not to or from the router), `non_ip`, and `device_cap` (a new device dropped because the in-memory table of 4096 devices was full) |
+| `mirror_usage_routed_private_bytes_total` | IP bytes between a device and a private address through the router (inter-VLAN, and traffic to the router itself); not per device |
+| `mirror_usage_kernel_drops_total` | frames the kernel dropped from the capture socket since the process started; above 0, usage is undercounted |
+| `mirror_usage_link_speed_mbps{interface}` | negotiated speed of the mirror NIC, -1 when unknown; below 1000 the mirror drops frames |
+| `mirror_usage_last_frame_timestamp_seconds` | Unix time of the last frame received, 0 if none yet |
+| `mirror_usage_devices` | devices with a counted frame in the last 10 minutes |
+| `mirror_usage_ledger_ok` | 1 if the last ledger write succeeded, 0 if it failed (`error` line in the journal) |
+| `mirror_usage_start_time_seconds` | Unix time the process started |
+| `mirror_usage_timestamp_seconds` | Unix time the file was written |
+
+```promql
+# Home devices by usage over the range
+sum by (name, mac) (increase(mirror_usage_bytes_total[$__range]))
+# Share of the ER605 WAN bytes the mirror saw
+sum(increase(mirror_usage_bytes_total[$__range])) / sum(increase(er605_if_octets_total{role="wan"}[$__range]))
+```
+
+The ledger on t7920 keeps every hour; read it with `mirror-usage.py --report`
+(see the Ansible playbooks reference). The 90-day tier keeps
+`mirror_usage_bytes_total`, `mirror_usage_link_speed_mbps`,
+`mirror_usage_kernel_drops_total` and `mirror_usage_devices`.
+
 ## ER605 home router
 
 Written to `er605.prom` every 30 s by `er605-poll`, from `ansible/roles/er605_snmp`

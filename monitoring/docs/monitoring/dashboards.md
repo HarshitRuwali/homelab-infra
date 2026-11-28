@@ -226,8 +226,8 @@ ubuntu-dev; see [Routers and firewall](routers.md#internet-uptime) and
 | Latency and loss | Round-trip time per target, Gateway round-trip time, Failed-round ratio, Target failures per minute | probe round-trip times and how often rounds and single targets fail |
 | Home internet (ER605) | Download and upload rate, Downloaded and Uploaded in range, Daily usage, Hourly usage | the ER605 WAN port counters (`er605_if_octets_total{role="wan"}`, in is download, out is upload) |
 | Home internet per WAN | Daily usage per WAN, Household usage per WAN in range | `er605_if_octets_total{role="wan"}` joined to `er605_wan_info` on `interface`; with one WAN, or before the poller exports `er605_wan_info`, everything is `wan1` |
-| Who used how much | Homelab vs home internet, Homelab segments (bar gauge and table), Top 10 guests sent and received, Blr usage per client and per day, What is not measured | OPNsense per segment, the hypervisor's view per guest (the Guest Traffic queries), the Archer C5's Wi-Fi clients (the Router TPLink Blr queries) |
-| Monthly history (permanent) | Availability, Downtime, Outages per month; Household download and upload, usage per WAN, bytes per segment per month; Top 5 guests per month; Outage history | `net.monthly_internet`, `monthly_wan`, `monthly_segment`, `monthly_guest` and `net.outage_events` (kinds `internet`, `path`, `wan`) |
+| Who used how much | Homelab vs home internet, Homelab segments (bar gauge and table), Top 10 guests sent and received, Blr usage per client and per day, Mirror coverage, Mirror link speed, Mirror kernel drops in range, Active home devices, Home devices in range and daily usage, What is not measured | OPNsense per segment, the hypervisor's view per guest (the Guest Traffic queries), the Archer C5's Wi-Fi clients (the Router TPLink Blr queries), and `mirror_usage_*` from the ER605 port mirror per home device; Mirror coverage is mirror bytes over `er605_if_octets_total{role="wan"}` |
+| Monthly history (permanent) | Availability, Downtime, Outages per month; Household download and upload, usage per WAN, bytes per segment per month; Top 5 guests per month; Top home devices per month; Outage history | `net.monthly_internet`, `monthly_wan`, `monthly_segment`, `monthly_guest`, `monthly_client` (`router = 'er605-mirror'`) and `net.outage_events` (kinds `internet`, `path`, `wan`) |
 
 Links at the top open [Router TPLink Blr](#router-tplink-blr),
 [Guest Traffic](#guest-traffic) and [Network](#network); each of those links
@@ -244,10 +244,15 @@ back here.
     internet use, and ER605 WAN minus OPNsense WAN is not the household's
     share. Per-guest bars count all guest traffic, not only internet.
 
-!!! info "No per-device usage for home devices"
-    The ER605 forwards in hardware and its per-IP statistics see about 4% of
-    the traffic. Per-device home usage needs the planned port mirror; see
-    [ER605](routers.md#er605-home-router). Home usage is a household total.
+!!! info "Home devices come from the port mirror"
+    The ER605 forwards in hardware, so per-device home usage is counted from
+    a mirror of the switch uplink on t7920; see
+    [Per-device usage](routers.md#per-device-usage-port-mirror). Traffic
+    between two devices on the same switch and the router's own traffic are
+    not counted, and the homelab is one device (the OPNsense WAN). Mirror
+    coverage is mirror bytes over ER605 WAN bytes: a gap of a few percent is
+    normal, a low value means the mirror is dropping frames (check the link
+    speed, which must be 1000 Mb/s, and the kernel drops).
 
 !!! info "How far back"
     Panels that read Prometheus (everything except the Outages table and the

@@ -35,6 +35,7 @@ network_history_federation_selectors:
   - '{__name__=~"opnsense_interfaces_(received|transmitted)_bytes_total",interface=~"LAN|TENANT|DMZ|LAB|LEASE|WAN"}'
   - '{__name__=~"opnsense_segflow_(bytes_total|packets_total|flows_total|lag_seconds|last_run_timestamp_seconds|run_duration_seconds|capture_interfaces)"}'
   - '{__name__=~"tplink_router_(poll_success|poll_timestamp_seconds|client_info|uptime_seconds|wan_online|cpu_percent|memory_bytes|log_forwarding|wan_bytes_total|wifi_client_bytes_total|wifi_client_signal_dbm|wifi_client_link_rate_bits|wifi_client_retransmissions_total)"}'
+  - '{__name__=~"mirror_usage_(bytes_total|link_speed_mbps|kernel_drops_total|devices)"}'
   - '{__name__=~"node_network_(receive|transmit)_bytes_total",device=~"tailscale0|(tap|veth)[0-9]+i[0-9]+"}'
   - '{__name__=~"node_network_(receive|transmit)_bytes_total",host="t7920",device="nic1"}'
   - '{__name__="fleet_pve_guest_nic_info"}'

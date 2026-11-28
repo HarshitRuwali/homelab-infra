@@ -41,6 +41,9 @@
 - name: Deploy the internet outage probe
   ansible.builtin.import_playbook: internet-probe.yml
 
+- name: Deploy the home device usage capture
+  ansible.builtin.import_playbook: mirror-usage.yml
+
 - name: Deploy the OPNsense API exporter
   ansible.builtin.import_playbook: opnsense-exporter.yml
 

@@ -15,6 +15,7 @@ A reference list. For what a playbook or a role *is*, see
 | `dell-fan-boost.yml` | `metal` | `fleet-dell-fan-boost`, if its script or unit changed; stopping it puts the fans back on automatic | a CPU fan the firmware runs too slowly; inert except where `dell_fan_boost_enabled` is set |
 | `tplink-router.yml` | `monitored` | `tplink-router-poll`, if its script, library or unit changed | per-client traffic from a TP-Link router; inert except where `tplink_router_poll_enabled` is set |
 | `internet-probe.yml` | `monitored` | `internet-probe`, if its script or unit changed | tracks internet outages (probes, ledger, metrics); inert except where `internet_probe_enabled` is set |
+| `mirror-usage.yml` | `monitored` | `mirror-usage`, if its script or unit changed | home internet usage per device from the ER605 port mirror (capture, ledger, metrics); inert except where `mirror_usage_enabled` is set |
 | `opnsense-exporter.yml` | `monitored` | the `opnsense-exporter` container, when its compose file changed | OPNsense API metrics; inert except where `opnsense_exporter_enabled` is set |
 | `er605-snmp.yml` | `monitored` | the `er605-snmp` and `er605-poll` containers, when the compose file changed (the poller also when its script changed) | household ISP monitoring from the ER605 over SNMPv3; inert except where `er605_snmp_enabled` is set |
 | `network-history.yml` | `central`, then `monitored` for the client | `prometheus-network` and `grafana-server` (when its datasource file changed) | the 90-day network metrics tier, the permanent PostgreSQL history and its Grafana datasources; `nethist` and the agent skill where `network_history_client_enabled` is set |
@@ -173,7 +174,7 @@ name `network_history_db_host`, which must be in the inventory).
 | Installs `nethist` and the skill | where `network_history_client_enabled` is set: `~/.local/bin/nethist`, the reader password in `~/.config/net-history/reader.password` (copied from the central host, or placed by hand), and `SKILL.md` in `~/.claude/skills/network-history/`, `~/.agents/skills/network-history/` and, when `~/.hermes/skills` exists, `~/.hermes/skills/network-history/` |
 
 Tables in schema `net` (all documented with `COMMENT`; `SELECT * FROM net.catalog` lists them with an example query each):
-`internet_daily`, `lan_daily`, `path_daily`, `wan_daily` (one row per WAN), `segment_daily`, `segflow_daily`, `client_daily`,
+`internet_daily`, `lan_daily`, `path_daily`, `wan_daily` (one row per WAN), `segment_daily`, `segflow_daily`, `client_daily` (Wi-Fi clients of a TP-Link router, and home devices from the port mirror with `router = 'er605-mirror'`; the mirror rows take their `coverage` from the first sample of `mirror_usage_bytes_total`, not from the router metric),
 `guest_daily`, `tailnet_daily`, `outage_events` (kinds `internet`, `lan`, `path`, `wan`), and the views `monthly_*`
 (`monthly_wan` has a `wan = 'total'` row), `coverage`, `catalog`, `catalog_columns`.
 
@@ -269,6 +270,85 @@ availability over `--days`, then every LAN outage. `--report outages` lists ever
 start in local time, end, duration, cause and `closed_by`; an open outage shows
 as `ongoing`. `--report daily` shows outages, downtime and availability per
 local day. Prometheus keeps 7 days, Loki 30, the ledger forever.
+
+### `mirror_usage`
+
+A capture daemon, `mirror-usage.service`, that counts home internet usage per
+device from a switch port mirror. It runs on t7920, reads the frames the router
+mirrors onto the spare NIC `nic0`, and attributes every internet byte to the
+device MAC that sent or received it. The "Internet and Usage" dashboard reads
+what it writes; the 90-day tier and `net.client_daily` (router
+`er605-mirror`) keep it.
+
+**Physical setup.** In the ER605 web UI open Network, Switch, Mirror and set
+the mirroring port to port 4 and the mirrored port to port 5 (the port to the
+house switch), direction ingress and egress. Cable port 4 to t7920's `nic0`.
+The link must negotiate 1000 Mb/s: the mirror port carries both directions of
+the uplink, so a 100 Mb/s link drops frames (`mirror_usage_link_speed_mbps`
+and the dashboard stat turn red). All LAN devices, both Wi-Fi access points
+included, sit behind the switch (ER605 ports 2 and 3 are empty); anything cabled
+to the ER605 directly would not cross port 5.
+On `nic0` every frame between a device and the router is seen once: upload
+frames have the router as destination MAC and download frames have it as
+source MAC.
+
+| Does | Note |
+|---|---|
+| Opens a packet socket on `mirror_usage_interface` | `AF_PACKET`, promiscuous through a packet-socket membership that ends with the process, so `/etc/network/interfaces` is untouched |
+| Keeps the host silent on the mirror port | before each start the unit brings the link up, turns ARP off and IPv6 off on the interface; it has no address and is in no bridge, so TX should stay 0 |
+| Raises the buffer and turns GRO off | the unit sets `net.core.rmem_max` to `mirror_usage_rcvbuf` (the kernel caps the socket at it, and the unit has no `CAP_NET_ADMIN` to force more; the `start` line logs the size obtained) and runs `ethtool -K <iface> gro off lro off` (a NIC that refuses does not block the start, and the setting lasts until reboot, so every start reapplies it). With GRO off the packet counts are wire packets; bytes come from the IP header either way |
+| Counts internet bytes per device | IP bytes (IPv4 total length, or 40 plus the IPv6 payload length) of frames to or from `mirror_usage_router_macs`; the remote must be public (not private, CGNAT, multicast or in `mirror_usage_local_cidrs`; IPv6 in 2000::/3) |
+| Counts private traffic through the router once | `mirror_usage_routed_private_bytes_total`: inter-VLAN traffic and traffic to the router itself, not per device |
+| Names devices | `mirror_usage_names` (MAC to name), else the DHCP hostname (option 12, or 81) read from DHCP requests on the wire, else empty |
+| Keeps a ledger, `usage.db`, forever | SQLite (WAL, full sync) in `/var/lib/mirror-usage`: hourly rows per device in IST hours, a `devices` table and an `events` table; flushed every `mirror_usage_flush_every` seconds, and at the IST hour boundary |
+| Exports committed counters only | the `mirror_usage_bytes_total` and `_packets_total` values are what the ledger holds as of the last good flush (up to `mirror_usage_flush_every` behind live traffic), and a start seeds from the ledger, so an exported counter does not drop after an unclean exit (crash, out of memory, power cut). The traffic since the last flush is lost in that case, never double counted. If a flush fails the last committed values keep being exported and `mirror_usage_ledger_ok` is 0; if the ledger cannot be opened or read at start the service logs an `error` line and exits 1 instead of exporting unseeded counters |
+| Keeps its memory bounded | only devices seen within `mirror_usage_stale_days` are held; idle ones are evicted and their totals read back from the ledger when the MAC returns, so the counter continues. Fixed caps apply to devices (4096; a new device beyond it counts as frame kind `device_cap`), learned hostnames and pending events |
+| Shuts down in order | SIGTERM and SIGINT only set a flag; within one second the loop flushes the ledger, writes a last textfile and exits 0. Periodic work runs on the monotonic clock, so a wall clock step does not change the schedule (hour buckets and timestamps use the wall clock) |
+| Writes `mirror-usage.prom` | the `mirror_usage_*` metrics every `mirror_usage_textfile_every` seconds; Alloy ships them. A device unseen for `mirror_usage_stale_days` leaves the metrics and stays in the ledger |
+| Prints `start`, `new_device`, `hostname`, `stats` (hourly) and `error` lines to the journal | logfmt, none per frame |
+| Runs on the system Python | `/usr/bin/python3`, standard library only, no virtualenv, no secret; as root with only `CAP_NET_RAW`, address families `AF_PACKET` and `AF_UNIX`, `MemoryMax=128M` |
+
+Limits: IPv6 is counted as internet whenever the remote is in 2000::/3. If a routed IPv6 prefix is ever
+added between the home subnets, traffic between them would be counted as internet. What is not counted: traffic between two devices on the same switch (it stays
+inside the switch and never reaches port 5), the router's own traffic, and
+anything the kernel drops from the capture socket (`mirror_usage_kernel_drops_total`).
+The whole homelab is one device, the OPNsense WAN (`10.10.0.114`), because
+OPNsense translates every VM behind it; per-VM traffic is on the Guest Traffic
+dashboard. The socket buffer is requested at 32 MiB but the kernel caps it at
+`net.core.rmem_max` without `CAP_NET_ADMIN`; the `start` line prints the size obtained.
+
+Off by default. Enable it per host in the inventory entry, not in git:
+
+```yaml
+mirror_usage_enabled: true
+mirror_usage_interface: nic0
+mirror_usage_router_macs:
+  - 30:de:4b:fa:f0:d9          # the ER605's LAN MAC, lowercase
+mirror_usage_names:
+  "aa:bb:cc:dd:ee:ff": living-room-tv
+```
+
+The role checks the router MACs, the name map and the interface name (letters,
+digits, underscores and dashes, at most 15), installs the script and the unit,
+waits for a metrics file written after the restart and prints the link speed
+from it. Where a host has it disabled and a unit is left over, the role stops
+and removes the unit, `/opt/mirror-usage` and the metrics file; the data
+directory with the ledger stays.
+
+**The ledger.** Read it on t7920 (the ledger is root-owned; days and months
+are IST):
+
+```bash
+sudo /usr/bin/python3 /opt/mirror-usage/mirror-usage.py --data-dir /var/lib/mirror-usage --report devices
+sudo /usr/bin/python3 /opt/mirror-usage/mirror-usage.py --data-dir /var/lib/mirror-usage --report hour
+sudo /usr/bin/python3 /opt/mirror-usage/mirror-usage.py --data-dir /var/lib/mirror-usage --report day --days 14
+sudo /usr/bin/python3 /opt/mirror-usage/mirror-usage.py --data-dir /var/lib/mirror-usage --report month
+```
+
+`--report devices` lists every device in the last `--days` (default 30) by total,
+with name, hostname, IP, MAC, download, upload and last seen. `--report hour`
+(default 1 day), `day` (default 30) and `month` (default 365) show download,
+upload, total and the number of devices per period.
 
 ### `opnsense_exporter`
 

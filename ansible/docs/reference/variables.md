@@ -307,6 +307,26 @@ inventory, not in `host_vars` in git.
 | `internet_probe_data_dir` | `/var/lib/internet-probe` | the ledger `outages.db`, never pruned or removed by the role |
 | `internet_probe_textfile` | `{{ alloy_textfile_dir }}/internet-probe.prom` | the metrics file Alloy reads |
 
+## Home device usage (port mirror)
+
+`roles/mirror_usage/defaults/main.yml`
+
+| Variable | Default | Notes |
+|---|---|---|
+| `mirror_usage_enabled` | `false` | **the switch**; set it in the host's inventory entry, not in git |
+| `mirror_usage_interface` | `nic0` | the NIC the router's mirror port is cabled to; letters, digits, underscores and dashes, at most 15; the unit brings it up and turns ARP and IPv6 off |
+| `mirror_usage_router_macs` | `[]` | the router's LAN MAC address(es), lowercase with colons; required when enabled |
+| `mirror_usage_local_cidrs` | `10.10.0.0/24`, `192.168.0.0/16`, `10.10.1.0/24`, `10.10.2.0/24` | IPv4 ranges that are LAN, never counted as internet |
+| `mirror_usage_names` | `{}` | device names by MAC (`"aa:bb:cc:dd:ee:ff": tv`); letters, digits, dots, underscores and dashes; otherwise the DHCP hostname is used |
+| `mirror_usage_site` | `home` | the `site` label |
+| `mirror_usage_textfile_every` | `15` | seconds between metrics writes, the Alloy scrape interval |
+| `mirror_usage_flush_every` | `60` | seconds between ledger flushes |
+| `mirror_usage_stale_days` | `7` | a device unseen this long leaves the metrics; it stays in the ledger |
+| `mirror_usage_rcvbuf` | `33554432` | receive buffer of the capture socket in bytes; the unit sets `net.core.rmem_max` to it and passes `--rcvbuf`; at least 212992 |
+| `mirror_usage_home` | `/opt/mirror-usage` | the script |
+| `mirror_usage_data_dir` | `/var/lib/mirror-usage` | the ledger `usage.db`, never pruned or removed by the role |
+| `mirror_usage_textfile` | `{{ alloy_textfile_dir }}/mirror-usage.prom` | the metrics file Alloy reads |
+
 ## Network history (90-day tier, PostgreSQL, nethist)
 
 `roles/network_history/defaults/main.yml`. Run by `playbooks/network-history.yml`; see
