@@ -1,0 +1,62 @@
+# Managed by ansible/roles/mirror_usage. Do not edit by hand.
+# Counts internet usage per device from the port mirror on {{ mirror_usage_interface }} (site "{{ mirror_usage_site }}"):
+# textfile metrics for Alloy, event lines in the journal, a ledger in {{ mirror_usage_data_dir }}.
+[Unit]
+Description=Home internet usage per device from the port mirror on {{ mirror_usage_interface }}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# "+" runs these commands with full privileges. The link must be up to receive;
+# ARP and IPv6 are turned off so the host never sends on the mirror port (TX stays 0);
+# net.core.rmem_max is raised so the capture socket can get the buffer it asks for
+# (the unit has no CAP_NET_ADMIN for SO_RCVBUFFORCE); GRO and LRO are turned off so
+# packet counts are wire packets ("-" lets a NIC that refuses still start).
+ExecStartPre=+/usr/sbin/ip link set dev {{ mirror_usage_interface }} up
+ExecStartPre=+/usr/sbin/ip link set dev {{ mirror_usage_interface }} arp off
+ExecStartPre=+/usr/sbin/sysctl -q -w net.ipv6.conf.{{ mirror_usage_interface }}.disable_ipv6=1
+ExecStartPre=+/usr/sbin/sysctl -q -w net.core.rmem_max={{ mirror_usage_rcvbuf }}
+ExecStartPre=-+/usr/sbin/ethtool -K {{ mirror_usage_interface }} gro off lro off
+ExecStart=/usr/bin/python3 {{ mirror_usage_home }}/mirror-usage.py \
+  --interface {{ mirror_usage_interface }} \
+{% for m in mirror_usage_router_macs %}
+  --router-mac {{ m }} \
+{% endfor %}
+{% for c in mirror_usage_local_cidrs %}
+  --local-cidr {{ c }} \
+{% endfor %}
+{% for mac, name in mirror_usage_names.items() | sort %}
+  --name {{ mac }}={{ name }} \
+{% endfor %}
+  --site {{ mirror_usage_site }} \
+  --textfile {{ mirror_usage_textfile }} \
+  --textfile-every {{ mirror_usage_textfile_every }} \
+  --flush-every {{ mirror_usage_flush_every }} \
+  --stale-days {{ mirror_usage_stale_days }} \
+  --rcvbuf {{ mirror_usage_rcvbuf }} \
+  --data-dir {{ mirror_usage_data_dir }}
+Restart=always
+RestartSec=5
+
+# Root so it can open a packet socket and write the root-owned textfile
+# directory. CAP_NET_RAW is the only capability kept; the filesystem is
+# read-only apart from the two paths it writes. Nothing here needs a credential.
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_PACKET AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+StateDirectory={{ mirror_usage_data_dir | basename }}
+ReadWritePaths={{ mirror_usage_textfile | dirname }}
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

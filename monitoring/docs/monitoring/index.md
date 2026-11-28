@@ -41,13 +41,15 @@ What is collected, where it is displayed, and what alerts on it.
 | Container stdout/stderr | `loki.source.docker` | Services and Logs |
 | Per-client router traffic, connections, router log (remote site) | `tplink-router-poll`, textfile and journal | Router TPLink Blr |
 | Household internet usage, PPPoE reconnects and ER605 health (home) | `er605-poll` over SNMPv3, textfile and container log | Home ISP |
+| Internet usage per home device (from the ER605 port mirror) | `mirror-usage` on t7920, textfile | Internet and Usage |
 | OPNsense host, interfaces, firewall, gateways, services | node_exporter plugin and `opnsense-exporter`, scraped by the central Alloy | Prometheus jobs `opnsense-node`, `opnsense-api`; see [Routers and firewall](routers.md) |
 
 ## What is deliberately not collected
 
-- **Per-client usage on the home LAN.** The ER605 forwards most traffic in
-  hardware past its own counters; a port mirror is planned. See
-  [Routers and firewall](routers.md#er605-home-router).
+- **Traffic between two devices on the same home switch, and the router's
+  own traffic.** Per-device home usage comes from the ER605 port mirror, which
+  only sees what crosses the router. See
+  [Routers and firewall](routers.md#per-device-usage-port-mirror).
 - **The central LXC being down.** Grafana dies with it. Needs an external
   dead-man's-switch.
 

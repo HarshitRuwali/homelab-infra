@@ -50,7 +50,7 @@ Three tiers sit behind them, plus the logs and the device ledgers:
 | Tier | Keeps | Resolution | Where | Read by |
 |---|---|---|---|---|
 | Prometheus | every metric | 15 s, 7 days | `prometheus.service` on the central host, `127.0.0.1:9090` | all dashboards, alert rules; Grafana datasource `prometheus` |
-| `prometheus-network.service` | only the network metrics (internet probe, ER605, OPNsense, TP-Link, tailnet and guest NICs) | 30 s, 90 days, capped at 4 GB | a second Prometheus on `127.0.0.1:9091` that federates `/federate` from the first | the four network dashboards by default, through the `ds` variable; Grafana datasource `prometheus-90d` |
+| `prometheus-network.service` | only the network metrics (internet probe, ER605, home device mirror, OPNsense, TP-Link, tailnet and guest NICs) | 30 s, 90 days, capped at 4 GB | a second Prometheus on `127.0.0.1:9091` that federates `/federate` from the first | the four network dashboards by default, through the `ds` variable; Grafana datasource `prometheus-90d` |
 | `net-history` | one row per IST day per key, forever, plus monthly views and every outage | 1 day, 1 month | PostgreSQL database `net_history` on the memory LXC, written hourly by `net-history.timer` | the "Monthly history (permanent)" row of those dashboards through the datasource `net-history`; `nethist` and the agent skill |
 | Loki | journal lines, including the outage events | 30 days | `loki.service` | the Loki panels; `net-history` copies outage events into PostgreSQL |
 | Device ledgers | hourly usage and every outage, on the device's host | 1 hour, forever | `usage.db`, `outages.db`, `segflows` state | `--report` of each poller; the ER605 ledger can seed `wan_daily` |
