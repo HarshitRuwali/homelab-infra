@@ -62,19 +62,23 @@ check "getting-started has no install.md anchors" lacks 'install\.md#' docs/gett
 
 # Prometheus config is valid (needs docker; skipped if unavailable). Both the
 # Compose file and the config the installer writes into the LXC are checked.
-if command -v docker >/dev/null 2>&1 && docker image inspect prom/prometheus:v2.53.3 >/dev/null 2>&1; then
+# The image is read from the Compose file, so a version bump cannot leave this
+# check pointing at an image nobody has (it used to skip silently after one).
+PROM_IMAGE="$(sed -n 's|^ *image: *\(prom/prometheus:[^ ]*\).*|\1|p' docker-compose.yml)"
+check "Compose names a pinned prom/prometheus image" test -n "$PROM_IMAGE"
+if command -v docker >/dev/null 2>&1 && docker image inspect "$PROM_IMAGE" >/dev/null 2>&1; then
   check "promtool accepts prometheus.yml" \
-    docker run --rm --entrypoint promtool -v "$ROOT/prometheus:/p:ro" prom/prometheus:v2.53.3 check config /p/prometheus.yml
+    docker run --rm --entrypoint promtool -v "$ROOT/prometheus:/p:ro" "$PROM_IMAGE" check config /p/prometheus.yml
   promdir="$(mktemp -d)"
   chmod 0755 "$promdir"
   sed -n "/prometheus\.yml <<'EOF'/,/^EOF\$/p" scripts/lxc-install.sh | sed '1d;$d' > "$promdir/prometheus.yml"
   chmod 0644 "$promdir/prometheus.yml"
   check "installer heredoc is not empty" test -s "$promdir/prometheus.yml"
   check "promtool accepts the installer's prometheus.yml" \
-    docker run --rm --entrypoint promtool -v "$promdir:/p:ro" prom/prometheus:v2.53.3 check config /p/prometheus.yml
+    docker run --rm --entrypoint promtool -v "$promdir:/p:ro" "$PROM_IMAGE" check config /p/prometheus.yml
   rm -rf "$promdir"
 else
-  echo "skip promtool check (docker image prom/prometheus:v2.53.3 not present)"
+  echo "skip promtool check (docker image $PROM_IMAGE not present)"
 fi
 
 if [[ "$fails" -ne 0 ]]; then
