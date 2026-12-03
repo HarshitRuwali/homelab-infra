@@ -84,6 +84,36 @@ bucket versioning.
 | `NEXTCLOUD_EXCLUDE_PREVIEWS` | Set to 0 only if regenerating previews after a restore is unacceptable. They are large and Nextcloud rebuilds them. |
 | `IMMICH_SYNC_DIRS` | `thumbs` and `encoded-video` are excluded because Immich regenerates them. Add them only if you want a restore to be instantly fast rather than instantly complete. `backups` is excluded too: it holds Immich's own nightly database dump, which duplicates this module's `pg_dumpall` (the restore path documented here) and, being a fresh file every night, was re-uploaded in full and then moved into `_deleted/`. Add it back only if you want Immich's native dump as a second copy. |
 | `RESTIC_PRUNE_DAY` | Empty disables prune entirely (repo grows). |
+| `EXTRA_BACKUP_PATHS` | Empty by default. Absolute paths, space or colon separated, that other tooling fills on this host; see [Extra paths](#extra-paths). |
+
+## Extra paths
+
+`EXTRA_BACKUP_PATHS` adds paths to the nightly restic backup, for files that
+something else puts on this host. Each path that exists is bind-mounted
+read-only at the same path in the runner and backed up in the same snapshot as
+the staging dumps and Nextcloud, under the same retention. A path that is
+relative or missing is warned about (`sudo s3-backup preflight` shows it) and
+skipped: an extra path can never stop the main backup (`/` is refused). Paths
+cannot contain spaces. The restic excludes for Nextcloud (`*/cache`, `*/uploads`,
+`nextcloud.log*`, `updater-*/backups`) apply to the whole run, so they also drop
+a directory of those names inside an extra path. `install.sh` creates `/var/lib/s3-backup/extra` as the conventional
+parent; every subdirectory keeps its own owner and mode.
+
+`restic backup` finds its parent snapshot by host alone (`--group-by host`), so adding
+or removing a path does not make the next run re-read everything.
+
+Today's user is the permanent network history: the `network_history` Ansible
+role dumps that database on a workstation and copies it into
+`/var/lib/s3-backup/extra/net-history` on this host over SSH. To turn it on
+here, after `sudo ./install.sh` (re-run it with the flags you installed with,
+for example `--secrets aws`), add one line to `/etc/s3-backup/backup.env`:
+
+```bash
+EXTRA_BACKUP_PATHS="/var/lib/s3-backup/extra/net-history"
+```
+
+Then `sudo s3-backup preflight` lists it under "extra backup paths". The
+restore is in [Restore](restore.md#e-a-file-from-an-extra-path).
 
 ## Immich comparison
 

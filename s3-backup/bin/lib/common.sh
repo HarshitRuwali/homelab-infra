@@ -47,6 +47,7 @@ load_config() {
   : "${NEXTCLOUD_MAINTENANCE_MODE:=dumps_only}"
   : "${NEXTCLOUD_EXCLUDE_PREVIEWS:=1}"
   : "${STAGING_DIR:=/var/lib/s3-backup/staging}"; : "${STAGING_KEEP:=2}"
+  : "${EXTRA_BACKUP_PATHS:=}"
   : "${RUNNER_IMAGE:=s3-backup-runner:1.0.0}"
   : "${LOCK_FILE:=/var/lock/s3-backup.lock}"
   : "${RCLONE_TRANSFERS:=8}"; : "${RCLONE_CHECKERS:=16}"; : "${RCLONE_BWLIMIT:=}"

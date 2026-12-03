@@ -625,6 +625,42 @@ check '[[ $(grep -c "^create-secret$" "$FAKE_DOCKER_STATE/secret-writes") -eq 1 
       "secret was never re-created"
 
 echo
+echo "== EXTRA_BACKUP_PATHS =="
+XA="$T/extra/net-history"; XB="$T/extra/other"
+mkdir -p "$XA" "$XB"; echo dump > "$XA/net_history-20260101T000000Z.dump"
+XENV="$T/extra.env"
+{ cat "$T/backup.env"; echo "EXTRA_BACKUP_PATHS=\"$XA:$T/extra/missing relative/path $XB/ / //\""; } > "$XENV"
+chmod 600 "$XENV"
+printf 'fakepassword\n' > "$T/restic-password"; chmod 600 "$T/restic-password"   # earlier suites remove it
+rm -rf "$FAKE_DOCKER_STATE"; mkdir -p "$FAKE_DOCKER_STATE"; : > "$FAKE_DOCKER_LOG"
+"$BK" --config "$XENV" run >"$T/extra.log" 2>&1
+RC=$?
+check '[[ $RC -eq 0 ]]' "a run with a missing and a relative extra path still succeeds"
+[[ $RC -ne 0 ]] && { echo "--- output ---"; cat "$T/extra.log"; }
+check 'grep -E "restic .*backup " "$FAKE_DOCKER_LOG" | grep -qF -- " $XA"' \
+      "an existing extra path is passed to restic backup"
+check 'grep -E "restic .*backup " "$FAKE_DOCKER_LOG" | grep -qF -- " $XB"' \
+      "  ...a trailing slash is normalised, and a second path works"
+check 'grep -qF -- "-v $XA:$XA:ro" "$FAKE_DOCKER_LOG"' \
+      "  ...and is bind-mounted read-only at the same path"
+check 'grep -E "restic .*backup " "$FAKE_DOCKER_LOG" | grep -qE -- "--group-by host( |$)"' \
+      "restic backup finds its parent by host alone, so a changed path set does not re-read everything"
+check '! grep -E "restic .*backup " "$FAKE_DOCKER_LOG" | grep -qE -- "extra/missing|relative/path"' \
+      "a missing or relative path is not passed to restic"
+check 'grep -q "extra/missing does not exist, skipping" "$T/extra.log"' "  ...the missing one is warned about"
+check 'grep -q "relative/path. is not an absolute path" "$T/extra.log"' "  ...and so is the relative one"
+check 'grep -qF "EXTRA_BACKUP_PATHS: '"'"'/'"'"' is the filesystem root" "$T/extra.log" && grep -qF "EXTRA_BACKUP_PATHS: '"'"'//'"'"' is the filesystem root" "$T/extra.log"' "  ...and an entry of / or // is skipped with a warning"
+check '! grep -qE -- "-v :|-v ::| :ro" "$FAKE_DOCKER_LOG"' "  ...and never becomes an empty mount"
+check '[[ -f "$FAKE_DOCKER_STATE/backup-ran" ]]' "  ...and the backup itself ran"
+
+: > "$FAKE_DOCKER_LOG"
+run_backup run
+check '! grep -E "restic .*backup " "$FAKE_DOCKER_LOG" | grep -qF -- "/extra/"' \
+      "with EXTRA_BACKUP_PATHS unset nothing extra is backed up"
+"$BK" --config "$XENV" preflight >"$T/extra.log" 2>&1
+check 'grep -q "extra backup paths: $XA" "$T/extra.log"' "preflight lists the extra paths it will back up"
+
+echo
 echo "== scratch containers are removed with their volumes =="
 # A database image declares a VOLUME, so `docker rm -f` without -v leaks one
 # anonymous volume per scratch container. Every removal under bin/ must use -v.
