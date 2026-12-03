@@ -36,17 +36,17 @@ Settings live in `.env.example`, which the installer copies to
 | `MEDIA_ROOT` | `/mnt/storage` | The media share on the host |
 | `MEDIA_UID`, `MEDIA_GID` | `100000` | Owner of the files on the share |
 | `QBT_WEBUI_PORT` | `8081` | qBittorrent WebUI port, on `127.0.0.1` and the tailnet only |
-| `PLEX_TUNNEL_METRICS_PORT` | `20241` | Plex tunnel metrics port, on `127.0.0.1` only |
-| `PLEX_TUNNEL_MEM_LIMIT` | `128m` | Memory cap for plex-tunnel. The host has no swap; raise it if the service is killed for memory |
-| `GLUETUN_MEM_LIMIT` | `192m` | Memory cap for gluetun. The host has no swap; raise it if the service is killed for memory |
-| `QBT_MEM_LIMIT` | `512m` | Memory cap for qbittorrent. The host has no swap; raise it if the service is killed for memory |
-| `PROWLARR_MEM_LIMIT` | `384m` | Memory cap for prowlarr. The host has no swap; raise it if the service is killed for memory |
-| `RADARR_MEM_LIMIT` | `512m` | Memory cap for radarr. The host has no swap; raise it if the service is killed for memory |
-| `SONARR_MEM_LIMIT` | `512m` | Memory cap for sonarr. The host has no swap; raise it if the service is killed for memory |
-| `FLARESOLVERR_MEM_LIMIT` | `2g` | Memory cap for flaresolverr. The host has no swap; raise it if the service is killed for memory |
-| `GLUETUN_MUSIC_MEM_LIMIT` | `192m` | Memory cap for gluetun-music. The host has no swap; raise it if the service is killed for memory |
-| `SOCKSEEK_MEM_LIMIT` | `1g` | Memory cap for sockseek. The host has no swap; raise it if the service is killed for memory |
-| `WALKMAN_MEM_LIMIT` | `1g` | Memory cap for walkman. The host has no swap; raise it if the service is killed for memory |
+| `QBT_MEM_LIMIT` | `512m` | Memory cap for `qbittorrent` |
+| `GLUETUN_MEM_LIMIT` | `192m` | Memory cap for `gluetun` |
+| `PLEX_TUNNEL_MEM_LIMIT` | `128m` | Memory cap for `plex-tunnel` |
+| `PROWLARR_MEM_LIMIT` | `384m` | Memory cap for `prowlarr` |
+| `RADARR_MEM_LIMIT` | `512m` | Memory cap for `radarr` |
+| `SONARR_MEM_LIMIT` | `512m` | Memory cap for `sonarr` |
+| `FLARESOLVERR_MEM_LIMIT` | `2g` | Memory cap for `flaresolverr` |
+| `GLUETUN_MUSIC_MEM_LIMIT` | `192m` | Memory cap for `gluetun-music` |
+| `SOCKSEEK_MEM_LIMIT` | `1g` | Memory cap for `sockseek` |
+| `WALKMAN_MEM_LIMIT` | `1g` | Memory cap for `walkman` |
+| `PLEX_TUNNEL_METRICS_PORT` | `20241` | Loopback port of the `plex-tunnel` metrics endpoint that its healthcheck queries |
 
 To change a value before the first install, edit `.env.example`. After the
 first install, edit `MEDIA_DIR/.env` and run the installer again.

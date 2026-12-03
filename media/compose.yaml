@@ -30,11 +30,17 @@
 
 name: media
 
-# Limits and logs. Every service except Plex has a memory cap (`mem_limit`,
-# honoured by Docker Compose v2 and later) and size-capped json-file logs through the
+# Limits and logs. Every service except Plex has a memory cap (`mem_limit`, honoured by
+# Docker Compose v2 and later) and size-capped json-file logs through the
 # x-logging anchor. The host has no swap, so an uncapped container can take RAM
 # from its neighbours (Immich, Nextcloud). Caps are sized from 7-day peaks with
-# headroom and can be raised per host in .env. New services must set both.
+# headroom and can be raised per host in .env (see .env.example). New services
+# must set both; tests/compose-test.sh fails if one does not.
+#
+# Transcoding: the VM has no /dev/dri, so Plex cannot use hardware transcoding
+# and a transcode runs in software on the VM's vCPUs. Plex's nightly maintenance
+# (Butler: library scan, analysis, thumbnails) runs 02:00 to 05:00 IST and uses
+# about one core; that is expected, not a fault.
 
 x-logging: &default-logging
   driver: json-file
@@ -46,8 +52,8 @@ services:
   plex:
     image: plexinc/pms-docker:latest
     container_name: plex
-    # No memory cap on Plex: the transcoder needs room on a bad night and Plex
-    # never came near one (peak about 1 GiB, almost all page cache).
+    # No memory cap on Plex: a transcode needs room, and Plex never came near
+    # one (peak about 1 GiB, almost all page cache).
     logging: *default-logging
     network_mode: host
     restart: unless-stopped

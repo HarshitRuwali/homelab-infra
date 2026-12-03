@@ -47,7 +47,7 @@ fi
 
 # One python call prints a line per finding: "PASS <text>" or "FAIL <text>".
 echo
-echo "== exposure and isolation of the rendered stack =="
+echo "== exposure, isolation, limits and logs of the rendered stack =="
 while IFS= read -r line; do
   case "$line" in
     PASS\ *) ok "${line#PASS }" ;;
@@ -132,6 +132,33 @@ whole = sorted(n for n, s in services.items() if n != "plex"
                and any(v.get("source") == root or v.get("target") == "/data/share"
                        for v in s.get("volumes", [])))
 say(root is not None and not whole, f"no service except plex mounts the whole MEDIA_ROOT (found: {whole})")
+
+# 8. Every service but Plex has a memory cap, and every service has rotated
+#    json-file logs. The host has no swap, so an uncapped container can take
+#    RAM from its neighbours. Plex is left uncapped on purpose: a transcode
+#    needs room, and its peak is about 1 GiB, almost all page cache.
+UNCAPPED = {"plex"}
+for name, svc in sorted(services.items()):
+    mem = svc.get("mem_limit")
+    if name in UNCAPPED:
+        say(not mem, f"{name} has no memory limit (found: {mem!r})")
+        continue
+    say(bool(mem) and str(mem) not in ("0", "0b"),
+        f"{name} has a memory limit (found: {mem!r})")
+    log = svc.get("logging") or {}
+    opts = log.get("options") or {}
+    say(log.get("driver") == "json-file" and bool(opts.get("max-size")) and bool(opts.get("max-file")),
+        f"{name} rotates its logs (json-file with max-size and max-file; found: {log!r})")
+
+# 9. The two services that had no health state have a healthcheck.
+for name in ("qbittorrent", "plex-tunnel"):
+    hc = services[name].get("healthcheck") or {}
+    say(bool(hc.get("test")) and not hc.get("disable"), f"{name} has a healthcheck")
+
+# 10. plex-tunnel shares the host network, so its metrics endpoint must stay on
+#    loopback (cloudflared's default is 0.0.0.0:20241).
+metrics = services["plex-tunnel"].get("environment", {}).get("TUNNEL_METRICS", "")
+say(metrics.startswith("127.0.0.1:"), f"plex-tunnel metrics listen on loopback (found: {metrics!r})")
 PY
 )
 
