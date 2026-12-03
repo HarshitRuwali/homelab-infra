@@ -79,6 +79,18 @@ spec = importlib.util.spec_from_file_location("probe", SCRIPT)
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 
+# The older restart tests use fake clocks with long silences between "processes"; they are about
+# closed_by=restart, so a gap must not trigger there. The gap tests pass a real threshold.
+_Monitor = probe.Monitor
+
+
+def _monitor(*a, **k):
+    k.setdefault("gap_threshold", 1e12)
+    return _Monitor(*a, **k)
+
+
+probe.Monitor = _monitor
+
 TMP = tempfile.mkdtemp()
 T0 = 1_800_000_000.0
 TARGETS = [("tcp", "1.1.1.1", 443), ("tcp", "8.8.8.8", 443), ("dns", "1.1.1.1", 53), ("http", "x.example", 80)]
@@ -130,6 +142,11 @@ def rows(d):
 
 def events(logs):
     return [line.split(" ", 1)[0] for line in logs]
+
+
+def nogap(logs):
+    """The journal lines without probe_gap (the tests restart after fake silences)."""
+    return [ln for ln in logs if not ln.startswith("probe_gap ")]
 
 
 # --------------------------------------------------------- state machine ---
@@ -202,7 +219,7 @@ mon2 = fake(probe.Monitor("home", TARGETS, led2, 2, 5, log=logs2.append))
 mon2.startup(T0 + 100)
 r = rows(d)
 check(r[0][2] == T0 + 100 and r[0][3] == 100 and r[0][5] == "restart", f"restart must close the row: {r}")
-check(len(logs2) == 1 and logs2[0].startswith("outage_end ") and "closed_by=restart" in logs2[0], f"restart line: {logs2}")
+check(len(nogap(logs2)) == 1 and nogap(logs2)[0].startswith("outage_end ") and "closed_by=restart" in nogap(logs2)[0], f"restart line: {logs2}")
 snap = take(mon2, T0 + 100)
 check(snap["outages"] == 1 and snap["down_seconds"] == 100 and snap["outage_active"] == 0, f"restored totals: {snap}")
 check(snap["last"][3] == "upstream", "last outage restored from the ledger")
@@ -520,7 +537,7 @@ feed(mon, T0 + 1015 + 700, bad(), GW)
 feed(mon, T0 + 1020 + 700, bad(), GW)  # insert fails again, 10+ minutes later
 other.execute("ROLLBACK")
 other.close()
-errs = [ln for ln in logs if ln.startswith("ledger_error ") and "op=health" not in ln]
+errs = [ln for ln in logs if ln.startswith("ledger_error ") and "op=health" not in ln and "op=heartbeat" not in ln]
 check(len(errs) == 3 and any("op=close" in e for e in errs), f"the same op is logged again after 10 minutes: {errs}")
 
 # ------------------------------------------------------------ http timeout ---
@@ -632,7 +649,7 @@ check(lanm["opnsense"]["up"] == 0 and lanm["opnsense"]["active"] == 1 and lanm["
       f"per-target LAN state: {lanm}")
 text = probe.render("home", mid)
 check('internet_probe_lan_outage_active{site="home",name="opnsense"} 1' in text and
-      'internet_probe_lan_up{site="home",name="opnsense",target="10.0.0.114:80"} 0' in text, "LAN series rendered with name and target")
+      'internet_probe_lan_up{site="home",name="opnsense",target="10.0.0.114:80",kind="tcp"} 0' in text, "LAN series rendered with name and target")
 check(not any(ln.startswith("internet_probe_lan_rtt_seconds") and 'name="opnsense"' in ln for ln in text.splitlines()),
       "LAN RTT omitted when failed")
 check(take(mon, T0 + 21)["lan"][0]["up"] == 0 and take(mon, T0 + 40)["lan"][0]["up"] == 1, "lan_up window is textfile_every")
@@ -658,7 +675,7 @@ mon2 = fake(probe.Monitor("home", TARGETS, led2, 2, 5, log=logs2.append, lan_tar
 mon2.startup(T0 + 100)
 r = lan_rows(d)
 check(r[1][4] == T0 + 100 and r[1][5] == 75 and r[1][6] == "restart" and r[0][6] == "probe", f"restart closes the open LAN row: {r}")
-check(len(logs2) == 1 and logs2[0].startswith("lan_up ") and "closed_by=restart" in logs2[0] and "name=opnsense" in logs2[0], f"restart line: {logs2}")
+check(len(nogap(logs2)) == 1 and nogap(logs2)[0].startswith("lan_up ") and "closed_by=restart" in nogap(logs2)[0] and "name=opnsense" in nogap(logs2)[0], f"restart line: {logs2}")
 t2 = {l["name"]: l for l in take(mon2, T0 + 100)["lan"]}
 check(t2["sw"]["outages"] == 1 and t2["sw"]["down_seconds"] == 15 and t2["opnsense"]["outages"] == 1
       and t2["opnsense"]["down_seconds"] == 75, f"LAN counters restored per name: {t2}")
@@ -764,8 +781,8 @@ sys.argv = old_argv
 check(rc == 0 and "name" in out_buf.getvalue(), "--report lan runs through main()")
 
 # The flag parser.
-check(probe.parse_lan_target("er605=10.10.0.1:80") == ("er605", "10.10.0.1", 80), "parse a LAN target")
-check(probe.parse_lan_target("a-b-1=host.example:443") == ("a-b-1", "host.example", 443), "parse a hostname target")
+check(probe.parse_lan_target("er605=10.10.0.1:80") == ("er605", "10.10.0.1", 80, "tcp"), "parse a LAN target")
+check(probe.parse_lan_target("a-b-1=host.example:443") == ("a-b-1", "host.example", 443, "tcp"), "parse a hostname target")
 for bad_spec in ["Bad_Name=1.2.3.4:80", "=1.2.3.4:80", "noequals", "x=hostonly", "x=h:notaport", "UPPER=1.2.3.4:80"]:
     try:
         probe.parse_lan_target(bad_spec)
@@ -797,20 +814,29 @@ jenv.filters["select"] = lambda seq, test, *a: [x for x in seq if jenv.tests[tes
 jenv.filters["map"] = lambda seq, f, *a: [jenv.filters[f](x, *a) for x in seq]
 
 
-def accepts(site, lans, paths=()):
+jenv.filters["float"] = float
+
+
+def accepts(site, lans, paths=(), gap=60):
     return all(jenv.compile_expression(c)(internet_probe_site=site, internet_probe_lan_targets=list(lans),
-                                          internet_probe_paths=list(paths)) for c in conds)
+                                          internet_probe_paths=list(paths), internet_probe_gap_threshold=gap) for c in conds)
 
 
-check(len(conds) == 5, f"the settings assert must have the site, two LAN and two path conditions: {conds}")
+check(len(conds) == 6, f"the settings assert must have the site, the gap threshold, two LAN and two path conditions: {conds}")
+check(accepts("home", [], gap=46) and accepts("home", [], gap="120") and not accepts("home", [], gap=45) and not accepts("home", [], gap=10),
+      "the role assert must require a gap threshold above 45 s (heartbeat spacing plus 15 s)")
 check(accepts("home", []) and accepts("home", ["er605=10.10.0.1:80", "tailnet-x=100.1.1.1:22", "a=host.example:443"]),
       "valid LAN targets must pass the role assert")
+DNS_LANS = ["adguard-resolve=dns:10.10.0.124:53", "er605-resolve=dns:10.10.0.1:53", "opnsense-resolve=dns:10.10.50.1:53", "w=tcp:10.0.0.1:80"]
+check(accepts("home", DNS_LANS), "dns: and tcp: LAN targets must pass the role assert")
+for bad_kind in (["x=udp:1.1.1.1:53"], ["x=dns:1.1.1.1"], ["x=DNS:1.1.1.1:53"], ["x=dns:1.1.1.1:53", "x=tcp:2.2.2.2:80"], ["x=dns :1.1.1.1:53"]):
+    check(not accepts("home", bad_kind), f"the role assert must reject {bad_kind}")
 for bad_lan in (["Bad=1.2.3.4:80"], ["noequals"], ["x=hostonly"], ["x=h:port"], ["x=1.2.3.4:80", "x=5.6.7.8:80"],
                 ["x=1.2.3.4 :80"], ["=1.2.3.4:80"], ["a b=1.2.3.4:80"]):
     check(not accepts("home", bad_lan), f"the role assert must reject {bad_lan}")
 check(not accepts("Home", []), "the role assert must reject a bad site")
 # The same strings the role accepts are the ones the script accepts, and the reverse for the bad ones.
-for good_lan in ["er605=10.10.0.1:80", "a=host.example:443"]:
+for good_lan in ["er605=10.10.0.1:80", "a=host.example:443"] + DNS_LANS:
     probe.parse_lan_target(good_lan)
 check("until:" in TASKS_TEXT and "internet_probe_marker" in TASKS_TEXT and
       TASKS_TEXT.index("internet_probe_marker") < TASKS_TEXT.index("flush_handlers") < TASKS_TEXT.index("until:"),
@@ -901,7 +927,7 @@ mon2.startup(T0 + 100)
 r = path_rows(d)
 check([x[1] for x in r] == ["wan2", "wan1"] and r[1][3] == T0 + 100 and r[1][4] == 75 and r[1][5] == "restart" and r[0][5] == "probe",
       f"restart closes the open path row: {r}")
-check(len(logs2) == 1 and logs2[0].startswith("path_up ") and "closed_by=restart" in logs2[0] and "name=wan1" in logs2[0], f"restart line: {logs2}")
+check(len(nogap(logs2)) == 1 and nogap(logs2)[0].startswith("path_up ") and "closed_by=restart" in nogap(logs2)[0] and "name=wan1" in nogap(logs2)[0], f"restart line: {logs2}")
 pm = {x["name"]: x for x in take(mon2, T0 + 100)["paths"]}
 check(pm["wan2"]["outages"] == 1 and pm["wan2"]["down_seconds"] == 15 and pm["wan1"]["outages"] == 1 and pm["wan1"]["down_seconds"] == 75,
       f"path counters restored per name: {pm}")
@@ -986,6 +1012,391 @@ for gp in GOOD_PATHS:
     probe.parse_path(gp)
 tmpl = (ROLE / "templates" / "internet-probe.service.j2").read_text()
 check("--path {{ t }}" in tmpl and "internet_probe_paths" in (ANSIBLE / "docs" / "reference" / "variables.md").read_text(), "the paths variable is documented and in the unit")
+
+# ------------------------------------------------------ heartbeat and gaps ---
+def gap_rows(d):
+    return sqlite3.connect(os.path.join(d, "outages.db")).execute(
+        "SELECT site, start, end, duration, cause, boot_time FROM gaps ORDER BY id").fetchall()
+
+
+def restart(d, now, boot_time, boot_id="A", lans=(), confirm=2):
+    """A new process on an existing ledger directory, started at wall time `now`."""
+    logs = []
+    led = probe.Ledger(d)
+    mon = fake(probe.Monitor("home", TARGETS, led, confirm, 5, log=logs.append, lan_targets=lans, hostname="rpi5", gap_threshold=60.0))
+    mon.startup(now, boot_time=boot_time, boot_id=boot_id)
+    return mon, led, logs
+
+
+def hb_value(d):
+    return sqlite3.connect(os.path.join(d, "outages.db")).execute("SELECT value FROM meta WHERE key='heartbeat'").fetchone()[0]
+
+
+d = os.path.join(TMP, "gaps")
+mon, led, logs = restart(d, T0, T0 - 5000)
+check(gap_rows(d) == [] and nogap(logs) == logs and not [l for l in logs if l.startswith("probe_gap")], f"a fresh ledger has no gap: {logs}")
+check(hb_value(d) == T0, "start-up stores the first heartbeat")
+beats = []
+orig_set = led.heartbeat_set
+led.heartbeat_set = lambda wall, boot_id: (beats.append(wall), orig_set(wall, boot_id))[1]
+for i in range(0, 101, 5):  # 21 rounds over 100 s
+    feed(mon, T0 + i, good(), GW)
+check(beats == [T0 + 30, T0 + 60, T0 + 90] and hb_value(d) == T0 + 90 and led.writes == 0,
+      f"the heartbeat is written at most every 30 s and is not a transition write: {beats} writes={led.writes}")
+led.db.close()
+# The host booted after the last heartbeat: a reboot or a power cut.
+BOOT = T0 + 300
+mon, led, logs = restart(d, T0 + 400, BOOT)
+check(gap_rows(d) == [("home", T0 + 90, T0 + 400, 310.0, "host_boot", BOOT)], f"host_boot gap row: {gap_rows(d)}")
+check(logs == [f"probe_gap site=home hostname=rpi5 start={probe._iso(T0 + 90)} end={probe._iso(T0 + 400)} seconds=310 cause=host_boot boot_time={probe._iso(BOOT)}"],
+      f"probe_gap line: {logs}")
+snap = take(mon, T0 + 400)
+gtext = probe.render("home", snap)
+check(snap["down_seconds"] == 0 and snap["outages"] == 0, "a gap is not downtime and not an outage")
+check('internet_probe_gaps_total{site="home",cause="host_boot"} 1' in gtext and 'internet_probe_gaps_total{site="home",cause="probe_restart"} 0' in gtext
+      and f'internet_probe_host_boot_time_seconds{{site="home"}} {int(BOOT)}' in gtext.splitlines()
+      and "# TYPE internet_probe_gaps_total counter" in gtext and "# TYPE internet_probe_host_boot_time_seconds gauge" in gtext,
+      "gap counter (both causes) and boot time are rendered")
+led.db.close()
+# Only the probe stopped: the host booted before the last heartbeat.
+mon, led, logs = restart(d, T0 + 800, T0 - 5000)
+check(gap_rows(d)[-1] == ("home", T0 + 400, T0 + 800, 400.0, "probe_restart", T0 - 5000) and "cause=probe_restart" in logs[0], f"probe_restart gap: {gap_rows(d)} {logs}")
+check(take(mon, T0 + 800)["gaps"] == {"host_boot": 1, "probe_restart": 1}, "the gap counters are seeded from the ledger and never go down")
+led.db.close()
+# A restart inside the threshold is no gap; the threshold is configurable.
+mon, led, logs = restart(d, T0 + 800 + 59, T0 - 5000)
+check(logs == [] and len(gap_rows(d)) == 2 and take(mon, T0 + 860)["gaps"] == {"host_boot": 1, "probe_restart": 1}, f"59 s of silence is not a gap: {logs}")
+led.db.close()
+mon = fake(probe.Monitor("home", TARGETS, probe.Ledger(d), 2, 5, log=logs.append, gap_threshold=10))
+mon.startup(T0 + 859 + 11, boot_time=T0 - 5000, boot_id="A")
+check(len(gap_rows(d)) == 3 and mon.gaps["probe_restart"] == 2, "a lower --gap-threshold finds a shorter gap")
+mon.ledger.db.close()
+# A new kernel boot id is a gap and a host boot even when the clock shows hardly any silence (a host without an RTC).
+mon, led, logs = restart(d, T0 + 870 + 5, T0 - 5000, boot_id="B")
+check(gap_rows(d)[-1][4] == "host_boot" and logs and "cause=host_boot" in logs[0], f"a changed boot id is a host_boot gap: {gap_rows(d)[-1]} {logs}")
+led.db.close()
+mon, led, logs = restart(d, T0 + 880 + 5, T0 - 5000, boot_id="B")
+check(logs == [], "the same boot id again is no gap")
+led.db.close()
+# A clock that went backwards gives no negative gap.
+mon, led, logs = restart(d, T0 - 10_000, T0 - 20_000, boot_id="B")
+check(logs == [] and all(r[3] >= 0 for r in gap_rows(d)), "a clock step back is not a gap")
+led.db.close()
+
+# A gap and a still-open outage are not double counted: rows left open end at the last heartbeat (closed_by=gap),
+# so a 2 h power cut is not added to the downtime of an outage, a LAN target or a path that was open when it began.
+d = os.path.join(TMP, "gap-open")
+logs = []
+led = probe.Ledger(d)
+mon = fake(probe.Monitor("home", TARGETS, led, 2, 5, log=logs.append, lan_targets=LANS, paths=PATHS, hostname="rpi5", gap_threshold=60.0))
+mon.startup(T0, boot_time=T0 - 5000, boot_id="A")
+for i in range(2, 9):  # rounds from T0+10 to T0+40: everything down, the heartbeat is written at T0+30
+    r = bad()
+    r[("lan", "opnsense")] = DOWN
+    r[("lan", "sw")] = (True, 0.003) if i < 7 else DOWN  # sw goes down at T0+35, after the last heartbeat
+    for k in (("path", "wan1", "tcp", "1.0.0.1:443"), ("path", "wan1", "dns", "8.8.4.4:53"), ("path", "wan2", "tcp", "149.112.112.112:443")):
+        r[k] = DOWN
+    feed(mon, T0 + 5 * i, r, GW)
+check(hb_value(d) == T0 + 30, f"the heartbeat before the power cut: {hb_value(d)}")
+led.db.close()
+logs = []
+led = probe.Ledger(d)
+mon = fake(probe.Monitor("home", TARGETS, led, 2, 5, log=logs.append, lan_targets=LANS, paths=PATHS, hostname="rpi5", gap_threshold=60.0))
+mon.startup(T0 + 7240, boot_time=T0 + 7100, boot_id="A")  # two hours later, the host booted in between
+snap = take(mon, T0 + 7240)
+check([(r[1], r[2], r[3], r[5]) for r in rows(d)] == [(T0 + 10, T0 + 30, 20.0, "gap")] and snap["down_seconds"] == 20 and snap["outages"] == 1,
+      f"the open outage ends at the last heartbeat, not at the restart: {rows(d)} down={snap['down_seconds']}")
+check([(r[1], r[3], r[4], r[5], r[6]) for r in lan_rows(d)] == [("opnsense", T0 + 10, T0 + 30, 20.0, "gap"), ("sw", T0 + 35, T0 + 35, 0.0, "gap")],
+      f"LAN rows end at the heartbeat, or at their own start when that is later: {lan_rows(d)}")
+check([(r[1], r[2], r[3], r[4], r[5]) for r in path_rows(d)][:1] == [("wan1", T0 + 10, T0 + 30, 20.0, "gap")]
+      and {r[1] for r in path_rows(d)} == {"wan1", "wan2"} and all(r[5] == "gap" for r in path_rows(d)), f"path rows end at the heartbeat: {path_rows(d)}")
+lanm = {l["name"]: l for l in snap["lan"]}
+pm = {p_["name"]: p_ for p_ in snap["paths"]}
+check(lanm["opnsense"]["down_seconds"] == 20 and lanm["sw"]["down_seconds"] == 0 and pm["wan1"]["down_seconds"] == 20, f"LAN and path downtime exclude the gap: {lanm} {pm}")
+check(len(gap_rows(d)) == 1 and gap_rows(d)[0][4] == "host_boot" and gap_rows(d)[0][1] == T0 + 30 and snap["gaps"]["host_boot"] == 1
+      and events(logs)[0] == "probe_gap" and sorted(events(logs)[1:]) == ["lan_up", "lan_up", "outage_end", "path_up", "path_up"],
+      f"one gap and the closed rows: {gap_rows(d)} {events(logs)}")
+check(all("closed_by=gap" in l for l in logs if not l.startswith("probe_gap")), f"the journal lines say closed_by=gap: {logs}")
+check(f"end={probe._iso(T0 + 30)} duration_seconds=20 cause=upstream closed_by=gap" in [l for l in logs if l.startswith("outage_end")][0], f"outage_end line: {logs}")
+led.db.close()
+d_after = d
+d = os.path.join(TMP, "gap-open-keep")
+import shutil
+shutil.copytree(d_after, d)
+# --report outages lists the gaps after the outages, and says so when there are only gaps.
+rep = probe.report_outages(os.path.join(d, "outages.db"), 30, T0 + 8000)
+check("gaps (the probe was not running; not counted as downtime)" in rep and "host_boot" in rep and "closed_by" in rep and " gap" in rep, f"report with gaps: {rep}")
+d2 = os.path.join(TMP, "gap-only")
+mon, led, logs = restart(d2, T0, T0 - 5000)
+led.db.close()
+mon, led, logs = restart(d2, T0 + 500, T0 + 200)
+led.db.close()
+rep = probe.report_outages(os.path.join(d2, "outages.db"), 30, T0 + 2000)
+check(rep.startswith("no outages in the last 30 days") and "host_boot" in rep, f"gaps-only report: {rep}")
+check("gaps" not in probe.report_outages(os.path.join(TMP, "report", "outages.db"), 30, T0) if os.path.exists(os.path.join(TMP, "report", "outages.db")) else True, "no gaps section without gaps")
+# A heartbeat that cannot be written is logged (rate-limited) and does not flip ledger_ok.
+d = os.path.join(TMP, "gap-locked")
+mon, led, logs = restart(d, T0, T0 - 5000)
+other = sqlite3.connect(os.path.join(d, "outages.db"), isolation_level=None)
+other.execute("BEGIN EXCLUSIVE")
+led.db.execute("PRAGMA busy_timeout=50")
+for i in range(0, 130, 5):
+    feed(mon, T0 + i, good(), GW)
+check(mon.ledger_ok == 1 and len([l for l in logs if l.startswith("ledger_error ") and "op=heartbeat" in l]) == 1,
+      f"a failed heartbeat is logged once and does not flip ledger_ok: {logs}")
+other.execute("ROLLBACK")
+other.close()
+feed(mon, T0 + 200, good(), GW)
+check(hb_value(d) == T0 + 200, "the heartbeat resumes once the ledger is writable")
+led.db.close()
+# No ledger: nothing to compare, nothing crashes.
+mon = fake(probe.Monitor("home", TARGETS, None, 2, 5, log=logs.append))
+mon.startup(T0, boot_time=T0 - 1, boot_id="A")
+feed(mon, T0, good(), GW)
+check(take(mon, T0)["gaps"] == {"host_boot": 0, "probe_restart": 0}, "without a ledger there are no gaps")
+# The host readers.
+bt = os.path.join(TMP, "stat")
+open(bt, "w").write("cpu  1 2 3\nbtime 1790000123\nprocesses 5\n")
+check(probe.read_boot_time(bt) == 1790000123.0 and probe.read_boot_time(os.path.join(TMP, "none")) is None, "btime is read from /proc/stat")
+open(bt, "w").write("cpu  1 2 3\n")
+check(probe.read_boot_time(bt) is None and probe.read_boot_id(os.path.join(TMP, "none")) == "", "missing readings are None or empty")
+check(probe.read_boot_time() is not None and probe.read_boot_id() != "", "the real /proc readings exist on this host")
+
+# ---------------------------------------------------------- DNS LAN targets ---
+dns_mode = {"v": "ok"}
+dsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+dsock.bind(("127.0.0.1", 0))
+dsock.settimeout(0.2)
+dstop = threading.Event()
+dseen = []
+
+
+def dns_server():
+    while not dstop.is_set():
+        try:
+            data, addr = dsock.recvfrom(512)
+        except OSError:
+            continue
+        dseen.append(data)
+        v = dns_mode["v"]
+        if v == "silent":
+            continue
+        qid = data[:2]
+        flags, an = {"ok": (0x8180, 1), "nxdomain": (0x8183, 0), "servfail": (0x8182, 0), "empty": (0x8180, 0), "refused": (0x8185, 0)}[v]
+        body = data[12:]
+        ans = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([1, 1, 1, 1]) if an else b""
+        dsock.sendto(qid + struct.pack(">HHHHH", flags, 1, an, 0, 0) + body + ans, addr)
+
+
+dth = threading.Thread(target=dns_server, daemon=True)
+dth.start()
+dport = dsock.getsockname()[1]
+for v, want in (("ok", True), ("nxdomain", False), ("servfail", False), ("empty", False), ("refused", False)):
+    dns_mode["v"] = v
+    ok, rtt = probe.dns_probe("127.0.0.1", dport, 1.0, "one.one.one.one", require_answer=True)
+    check(ok is want and (rtt is not None) == want, f"require_answer with {v}: {(ok, rtt)}")
+    check(probe.dns_probe("127.0.0.1", dport, 1.0, "one.one.one.one")[0] is True, f"the plain dns probe still accepts any RCODE ({v})")
+t0 = time.monotonic()
+dns_mode["v"] = "servfail"
+probe.dns_probe("127.0.0.1", dport, 2.0, "one.one.one.one", require_answer=True)
+check(time.monotonic() - t0 < 1.0, "a SERVFAIL fails at once instead of waiting for the timeout")
+dns_mode["v"] = "silent"
+t0 = time.monotonic()
+check(probe.dns_probe("127.0.0.1", dport, 0.3, "one.one.one.one", require_answer=True) == (False, None) and time.monotonic() - t0 < 1.0, "a timeout fails")
+# Through run_round: a dns LAN target next to a tcp one, results keyed ("lan", name).
+dns_mode["v"] = "ok"
+lans = [("resolve", "127.0.0.1", dport, "dns"), ("web", "127.0.0.1", closed_port)]
+res, _gw = probe.run_round([], f"127.0.0.1:{closed_port}", 0.5, "one.one.one.one", {}, lans)
+check(res[("lan", "resolve")][0] is True and res[("lan", "web")][0] is True, f"dns answers and a refused tcp port are both up: {res}")
+dns_mode["v"] = "nxdomain"
+res, _gw = probe.run_round([], f"127.0.0.1:{closed_port}", 0.5, "one.one.one.one", {}, lans)
+check(res[("lan", "resolve")] == (False, None) and res[("lan", "web")][0] is True, f"NXDOMAIN is down while the tcp port stays up: {res}")
+dstop.set()
+dth.join(1)
+dsock.close()
+# The dns target in the state machine and the metrics: its own ledger rows, kind label, never the internet.
+d = os.path.join(TMP, "lan-dns")
+logs = []
+led = probe.Ledger(d)
+DLANS = [("adguard-resolve", "10.0.0.124", 53, "dns"), ("sw", "10.0.0.100", 80)]
+mon = fake(probe.Monitor("home", TARGETS, led, 2, 5, log=logs.append, lan_targets=DLANS))
+mon.startup(T0)
+for i, bad_dns in enumerate([False, True, True, True, False]):
+    r = good()
+    r[("lan", "adguard-resolve")] = (False, None) if bad_dns else (True, 0.004)
+    r[("lan", "sw")] = (True, 0.003)
+    feed(mon, T0 + 5 * i, r, GW)
+    if i == 3:
+        mid = take(mon, T0 + 15)
+check(events(logs) == ["lan_down", "lan_up"] and "name=adguard-resolve target=10.0.0.124:53" in logs[0], f"dns LAN events: {logs}")
+check(lan_rows(d) == [("home", "adguard-resolve", "10.0.0.124:53", T0 + 5, T0 + 20, 15, "probe")], f"dns LAN ledger row: {lan_rows(d)}")
+check(mid["up"] == 1 and mid["outage_active"] == 0 and mid["outages"] == 0, "a failing dns LAN target never changes the internet state")
+mtext = probe.render("home", mid)
+check('internet_probe_lan_up{site="home",name="adguard-resolve",target="10.0.0.124:53",kind="dns"} 0' in mtext
+      and 'internet_probe_lan_up{site="home",name="sw",target="10.0.0.100:80",kind="tcp"} 1' in mtext
+      and 'internet_probe_lan_failures_total{site="home",name="adguard-resolve",target="10.0.0.124:53",kind="dns"} 3' in mtext
+      and 'internet_probe_lan_outage_active{site="home",name="adguard-resolve"} 1' in mtext, f"kind label on the LAN series: {mtext}")
+led.db.close()
+# The flag parser.
+check(probe.parse_lan_target("adguard-resolve=dns:10.10.0.124:53") == ("adguard-resolve", "10.10.0.124", 53, "dns"), "parse a dns LAN target")
+check(probe.parse_lan_target("x=tcp:10.0.0.1:80") == ("x", "10.0.0.1", 80, "tcp") and probe.parse_lan_target("dns=dns:1.1.1.1:53") == ("dns", "1.1.1.1", 53, "dns"),
+      "an explicit tcp kind, and a name that is also a kind")
+check(probe.parse_lan_target("x=dns:80") == ("x", "dns", 80, "tcp"), "a host called dns with a port is still a tcp target")
+for bad_spec in ["x=udp:1.1.1.1:53", "x=dns:1.1.1.1", "x=dns:h:port", "x=dns:"]:
+    try:
+        probe.parse_lan_target(bad_spec)
+        check(False, f"{bad_spec!r} must be rejected")
+    except ValueError:
+        pass
+check(probe.lan_parts(("a", "h", 1)) == ("a", "h", 1, "tcp"), "a 3-tuple LAN target means tcp")
+sys.argv = ["internet-probe.py", "--data-dir", os.path.join(TMP, "badflag"), "--site", "t", "--lan-target", "a=dns:1.1.1.1:53", "--lan-target", "a=tcp:2.2.2.2:2"]
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        probe.main()
+    check(False, "main() must reject a repeated LAN name across kinds")
+except SystemExit as e:
+    check(e.code == 2, "a repeated LAN name is rejected whatever the kind")
+sys.argv = old_argv
+
+
+# ---------------------------------------------- clock sync, counters, threshold ---
+# 2. A start-up before the clock is synchronized does not evaluate the gap, close rows or export the boot time;
+#    probing goes on, and the evaluation runs once the clock is set (or after the wait, logging clock_unsynced).
+d = os.path.join(TMP, "sync")
+mon, led, logs = restart(d, T0, T0 - 5000)
+feed(mon, T0 + 10, bad(), GW)
+feed(mon, T0 + 15, bad(), GW)
+feed(mon, T0 + 30, bad(), GW)
+led.db.close()                       # the outage is open at T0+10 and the last heartbeat is T0+30
+sync = {"v": False}
+btime = {"v": T0 - 90_000}           # btime read from a clock that is still wrong
+logs = []
+led = probe.Ledger(d)
+mon = fake(probe.Monitor("home", TARGETS, led, 2, 5, log=logs.append, hostname="rpi5", gap_threshold=60.0,
+                         synced=lambda: sync["v"], boot_reader=lambda: btime["v"]))
+mon.startup(T0 + 40, boot_id="A")   # the unsynced clock says T0+40 although two hours have passed
+check(gap_rows(d) == [] and logs == [] and hb_value(d) == T0 + 30 and rows(d)[0][2] is None,
+      f"unsynced start-up: no gap, no closing, the old heartbeat kept: {gap_rows(d)} {logs} {hb_value(d)} {rows(d)}")
+for i, t in enumerate((T0 + 45, T0 + 50)):                      # probing and tracking go on meanwhile
+    feed(mon, t, good() if i == 0 else bad(), GW)
+check(mon.rounds == 2 and hb_value(d) == T0 + 30 and gap_rows(d) == [], "rounds run while the clock is unsynced, the heartbeat is not overwritten")
+btext = probe.render("home", take(mon, T0 + 51))
+check("internet_probe_host_boot_time_seconds" not in btext and 'internet_probe_gaps_total{site="home",cause="host_boot"} 0' in btext,
+      "the boot time is not exported before the clock is synchronized")
+feed(mon, T0 + 55, bad(), GW)                                   # a new outage starts and opens a second row meanwhile
+feed(mon, T0 + 60, bad(), GW)
+sync["v"] = True
+btime["v"] = T0 + 7100                                          # the right btime now
+feed(mon, T0 + 7300, good(), GW)
+check(len(gap_rows(d)) == 1 and gap_rows(d)[0] == ("home", T0 + 30, T0 + 7300, 7270.0, "host_boot", T0 + 7100),
+      f"the gap is evaluated with the synchronized clock and the re-read btime: {gap_rows(d)}")
+check([(r[1], r[2], r[5]) for r in rows(d)][0] == (T0 + 10, T0 + 30, "gap") and rows(d)[1][5] == "probe",
+      f"only the row the dead process left open is closed; the outage that began meanwhile is its own row, ended by the probe: {rows(d)}")
+check(hb_value(d) == T0 + 7300, "the heartbeat resumes with the synchronized time")
+ctext = probe.render("home", take(mon, T0 + 7301))
+check(f'internet_probe_host_boot_time_seconds{{site="home"}} {int(T0 + 7100)}' in ctext.splitlines()
+      and 'internet_probe_gaps_total{site="home",cause="host_boot"} 1' in ctext, "the boot time and the gap counter are exported after the evaluation")
+btime["v"] = T0 + 7100 + 1
+check(take(mon, T0 + 7302)["boot_time"] == T0 + 7100, "a one second wobble of btime does not move the exported boot time")
+btime["v"] = T0 + 7100 + 400
+check(take(mon, T0 + 7303)["boot_time"] == T0 + 7500, "a later clock step does")
+led.db.close()
+# Never synchronized: after SYNC_WAIT the evaluation runs anyway and says so.
+d = os.path.join(TMP, "sync-never")
+mon, led, logs = restart(d, T0, T0 - 5000)
+led.db.close()
+logs = []
+led = probe.Ledger(d)
+mon = fake(probe.Monitor("home", TARGETS, led, 2, 5, log=logs.append, hostname="rpi5", gap_threshold=60.0, synced=lambda: False,
+                         boot_reader=lambda: T0 - 5000))
+mon.startup(T0 + 500, boot_id="A")
+feed(mon, T0 + 505, good(), GW)
+check(logs == [] and gap_rows(d) == [], "still waiting inside the wait")
+feed(mon, T0 + 500 + probe.SYNC_WAIT + 1, good(), GW)
+check(logs[0].startswith("clock_unsynced site=home") and logs[1].startswith("probe_gap ") and len(gap_rows(d)) == 1,
+      f"after the wait the gap is evaluated and clock_unsynced is logged: {logs}")
+led.db.close()
+# A clock that stepped back never gives a gap that ends before it starts, even with a changed boot id.
+d = os.path.join(TMP, "sync-back")
+mon, led, logs = restart(d, T0 + 1000, T0 - 5000)
+led.db.close()
+mon, led, logs = restart(d, T0 + 400, T0 - 5000, boot_id="B")
+check(gap_rows(d)[-1][2] >= gap_rows(d)[-1][1] and gap_rows(d)[-1][3] == 0.0, f"gap end >= start under a stepped clock: {gap_rows(d)}")
+led.db.close()
+
+# 5. The gap counter never goes down: it moves only when the gap was stored, and is not exported while it cannot be read.
+d = os.path.join(TMP, "gap-count")
+mon, led, logs = restart(d, T0, T0 - 5000)
+led.db.close()
+logs = []
+led = probe.Ledger(d)
+led.gap_insert = lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked"))
+mon = fake(probe.Monitor("home", TARGETS, led, 2, 5, log=logs.append, hostname="rpi5", gap_threshold=60.0))
+mon.startup(T0 + 500, boot_time=T0 + 300, boot_id="A")
+check(mon.gaps == {"host_boot": 0, "probe_restart": 0} and any(l.startswith("probe_gap ") for l in logs) and gap_rows(d) == [],
+      f"a gap that could not be stored is logged but not counted: {mon.gaps} {gap_rows(d)}")
+led.db.close()
+logs = []
+led = probe.Ledger(d)
+mon, led0, _l = restart(os.path.join(TMP, "gap-count2"), T0, T0 - 5000)
+led0.db.close()
+led0 = probe.Ledger(os.path.join(TMP, "gap-count2"))
+led0.gap_counts = lambda site: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error"))
+logs = []
+mon = fake(probe.Monitor("home", TARGETS, led0, 2, 5, log=logs.append, hostname="rpi5", gap_threshold=60.0))
+mon.startup(T0 + 500, boot_time=T0 + 300, boot_id="A")
+check(mon.gaps is None and "internet_probe_gaps_total" not in probe.render("home", take(mon, T0 + 501)),
+      "an unreadable gap count is not exported (not 0)")
+del led0.gap_counts
+check(take(mon, T0 + 502)["gaps"] == {"host_boot": 1, "probe_restart": 0} and 'internet_probe_gaps_total{site="home",cause="host_boot"} 1' in probe.render("home", take(mon, T0 + 503)),
+      "once the ledger can be read the counter comes back with the stored value")
+led0.db.close()
+led.db.close()
+
+inter = (REPO / "monitoring" / "grafana" / "dashboards" / "fleet" / "inter-lan.json").read_text()
+check("DNS reply time" in inter and "TCP connect time (kind tcp" in inter, "the inter-LAN RTT panel describes both the tcp and the dns kind")
+
+# 6. --gap-threshold must exceed the heartbeat spacing plus 15 s.
+for bad_gap in ("45", "10", "0"):
+    sys.argv = ["internet-probe.py", "--data-dir", os.path.join(TMP, "badgap"), "--site", "t", "--gap-threshold", bad_gap]
+    err = io.StringIO()
+    real_round = probe.run_round
+    probe.run_round = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("polling started"))  # a missing check must fail the test, not loop
+    try:
+        with contextlib.redirect_stderr(err):
+            probe.main()
+        check(False, f"main() must reject --gap-threshold {bad_gap}")
+    except RuntimeError:
+        check(False, f"main() must reject --gap-threshold {bad_gap}, it started polling")
+    except SystemExit as e:
+        check(e.code == 2 and "--gap-threshold" in err.getvalue(), f"--gap-threshold {bad_gap} is rejected: {e.code} {err.getvalue()!r}")
+    probe.run_round = real_round
+sys.argv = old_argv
+unit_text = (ROLE / "templates" / "internet-probe.service.j2").read_text()
+check("After=network-online.target time-sync.target" in unit_text and "Wants=network-online.target time-sync.target" in unit_text,
+      "the unit waits for time-sync.target")
+check(probe.SYNC_FILE == "/run/systemd/timesync/synchronized" and "synced=clock_synced" in SCRIPT.read_text(), "main() wires clock_synced")
+# The sync check is daemon independent: the kernel's ntp_adjtime state (chrony and timesyncd), or the timesyncd flag file.
+real_adj = probe._ntp_adjtime
+nofile = os.path.join(TMP, "no-such-flag")
+flag = os.path.join(TMP, "flag")
+open(flag, "w").close()
+try:
+    probe._ntp_adjtime = lambda: (0, 0x2001)                      # TIME_OK, STA_PLL set, STA_UNSYNC clear: chrony or timesyncd has set it
+    check(probe.clock_synced(nofile) is True, "kernel synchronized (TIME_OK, STA_UNSYNC clear) is synced without the flag file")
+    probe._ntp_adjtime = lambda: (probe.TIME_ERROR, 0x2001)       # TIME_ERROR
+    check(probe.clock_synced(nofile) is False, "TIME_ERROR is unsynced")
+    probe._ntp_adjtime = lambda: (0, probe.STA_UNSYNC)           # STA_UNSYNC set
+    check(probe.clock_synced(nofile) is False, "STA_UNSYNC set is unsynced")
+    probe._ntp_adjtime = lambda: (probe.TIME_ERROR, probe.STA_UNSYNC)
+    check(probe.clock_synced(flag) is True, "the timesyncd flag file alone is enough")
+    probe._ntp_adjtime = lambda: None                             # ctypes or the call unavailable
+    check(probe.clock_synced(nofile) is False and probe.clock_synced(flag) is True, "without ntp_adjtime it falls back to the flag file, then to unsynced (the timeout)")
+finally:
+    probe._ntp_adjtime = real_adj
+st = real_adj()
+check(st is None or (isinstance(st[0], int) and isinstance(st[1], int)), f"the real ntp_adjtime call returns (state, status) or None: {st}")
 
 # ------------------------------------------------------------- role tasks ---
 tasks = (ROLE / "tasks" / "main.yml").read_text()

@@ -58,6 +58,9 @@ KEEP_DAYS = int(os.environ.get("KEEP_DAYS", "400"))
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))  # Asia/Kolkata has no DST
 UTC = datetime.timezone.utc
 GZIP_AFTER_DAYS = 2
+UPTIME_WRAP = 2 ** 32  # hrSystemUptime ticks (1/100 s) in 497 days
+WRAP_POLLS = 4         # polls before 2^32 within which a drop of the uptime may be the wrap
+REBOOT_SLACK = 15  # seconds: clock and tick jitter allowed when comparing uptime with the time since the last poll
 ERROR_EVERY = 600  # poll_error lines: at most one per 10 minutes
 BACKLOG_HOURS = 72  # a usage line for an hour closed longer ago than this is not logged
 
@@ -103,6 +106,8 @@ HELP = {
     "er605_cpu_percent": ("gauge", "ER605 CPU load per core (HOST-RESOURCES hrProcessorLoad)."),
     "er605_memory_bytes": ("gauge", "ER605 memory by state: total, used, cached, buffers (HOST-RESOURCES hrStorage)."),
     "er605_uptime_seconds": ("gauge", "ER605 uptime (HOST-RESOURCES hrSystemUptime, else sysUpTime); restarts from zero on a reboot."),
+    "er605_boot_time_seconds": ("gauge", "Unix time the ER605 last booted, fixed when first seen or when a reboot is detected, so it only changes on a reboot."),
+    "er605_reboots_total": ("counter", "Router reboots seen by the poller, restored from the ledger at start-up."),
     "er605_if_up": ("gauge", "1 if the interface is operationally up (IF-MIB ifOperStatus)."),
     "er605_wan_info": ("gauge", "One series per configured WAN: its port, PPPoE session interface and ISP label. Always 1."),
     "er605_wan_up": ("gauge", "1 if the WAN port is up and, for PPPoE, its session interface exists and is up; 0 otherwise, also when the interface is missing."),
@@ -131,7 +136,11 @@ CREATE TABLE IF NOT EXISTS wan_events (
     id INTEGER PRIMARY KEY, wan TEXT NOT NULL, down_at REAL NOT NULL,
     up_at REAL, duration REAL                       -- NULL while the WAN is still down
 );
-CREATE TABLE IF NOT EXISTS reboots (id INTEGER PRIMARY KEY, at REAL NOT NULL);  -- boot time
+CREATE TABLE IF NOT EXISTS reboots (
+    id INTEGER PRIMARY KEY, at REAL NOT NULL,       -- boot time: poll time minus hrSystemUptime
+    detected_at REAL,                               -- the poll that saw it; NULL on rows from before this column
+    uptime_before REAL                              -- hrSystemUptime seconds at the previous poll; NULL if unknown
+);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value);
 """
 
@@ -232,9 +241,10 @@ def _esc(v):
     return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def render(sample, status, reconnects=None):
+def render(sample, status, reconnects=None, reboots=None):
     """The textfile. `status` is {"success", "duration", "last_ok"}; `reconnects`
-    maps a WAN name to its reconnect count. A failed poll writes only the poll
+    maps a WAN name to its reconnect count; `reboots` is (count, boot_time or
+    None) from Ledger.reboot_info(). A failed poll writes only the poll
     status and the last good timestamp, so Grafana shows a gap in the counters
     instead of a frozen value."""
     series = {}
@@ -266,6 +276,10 @@ def render(sample, status, reconnects=None):
         host_up = v.get("hr_uptime_cs") if v.get("hr_uptime_cs") is not None else v["uptime_cs"]
         if host_up is not None:
             add("er605_uptime_seconds", "%.10g" % (host_up / 100))
+        if reboots is not None:
+            if reboots[1] is not None:
+                add("er605_boot_time_seconds", "%.0f" % reboots[1])
+            add("er605_reboots_total", reboots[0])
         roles = [(w["interface"], "wan") for w in v["wans"].values()] + [("eth0", "lan")] + \
                 [(w["pppoe"], "pppoe") for w in v["wans"].values() if w["pppoe"]]
         for iface, role in roles:
@@ -467,6 +481,9 @@ class Ledger:
         self.db = sqlite3.connect(path)
         migrate(self.db)
         self.db.executescript(LEDGER_SCHEMA)
+        for col in ("detected_at", "uptime_before"):  # reboots from before these columns existed
+            if not _col(self.db, "reboots", col):
+                self.db.execute("ALTER TABLE reboots ADD COLUMN %s REAL" % col)
         self.db.commit()
 
     def state(self):
@@ -478,6 +495,14 @@ class Ledger:
                 self.db.execute("DELETE FROM state WHERE key = ?", (k,))
             else:
                 self.db.execute("INSERT OR REPLACE INTO state VALUES (?,?)", (k, v))
+
+    def reboot_info(self):
+        """(reboots in the ledger, boot time of the router or None). The boot
+        time is stored when the router is first seen and again on each reboot,
+        so it does not wobble with the poll timing."""
+        n = self.db.execute("SELECT count(*) FROM reboots").fetchone()[0]
+        row = self.db.execute("SELECT value FROM state WHERE key = 'boot_time'").fetchone()
+        return n, (row[0] if row else None)
 
     def reconnect_counts(self):
         return dict(self.db.execute("SELECT wan, count(*) FROM reconnects GROUP BY wan"))
@@ -510,13 +535,41 @@ class Ledger:
         # it never counts as a reboot. Neither forces a counter reset: bytes are
         # always booked with counter_delta, where a counter that went down is a
         # reset and the new value is the traffic since.
-        reboot = hr_cs is not None and "hr_uptime_cs" in st and hr_cs < st["hr_uptime_cs"]
+        #
+        # A reboot is proven by uptime alone, never by a poll gap: either the
+        # uptime went below the previous reading, or (also when no previous
+        # reading is stored) it is smaller than the time since the last
+        # successful poll in the ledger, so the router booted after that poll.
+        prev_hr = st.get("hr_uptime_cs")
+        polls = [v for k, v in st.items() if k.endswith(":ts")]
+        last_poll = st.get("last_poll_ts") or (max(polls) if polls else None)
+        reboot = False
+        # hrSystemUptime is a 32-bit tick counter (hundredths of a second): it wraps to zero
+        # after about 497 days. A drop from within a few polls of 2^32 that is no bigger than
+        # the time since the last poll is that wrap, not a reboot.
+        wrapped = False
+        if hr_cs is not None and prev_hr is not None and hr_cs < prev_hr and prev_hr >= UPTIME_WRAP - WRAP_POLLS * STEP * 100:
+            elapsed_cs = ((now - last_poll) * 100 if last_poll is not None else WRAP_POLLS * STEP * 100) + REBOOT_SLACK * 100
+            wrapped = 0 <= hr_cs + UPTIME_WRAP - prev_hr <= elapsed_cs
+        if hr_cs is not None and not wrapped:
+            if prev_hr is not None and hr_cs < prev_hr:
+                reboot = True
+            elif last_poll is not None and hr_cs / 100 + REBOOT_SLACK < now - last_poll:
+                reboot = True
         agent_restart = up_cs is not None and "uptime_cs" in st and up_cs < st["uptime_cs"]
         if reboot:
             at = now - hr_cs / 100
-            self.db.execute("INSERT INTO reboots (at) VALUES (?)", (at,))
-            lines.append(logfmt("router_reboot", at=iso(at)))
-        new = {"uptime_cs": up_cs, "hr_uptime_cs": hr_cs}
+            before = prev_hr / 100 if prev_hr is not None else None
+            self.db.execute("INSERT INTO reboots (at, detected_at, uptime_before) VALUES (?,?,?)", (at, now, before))
+            extra = {"detected_at": iso(now)}
+            if before is not None:
+                extra["uptime_before_seconds"] = int(before)
+            if last_poll is not None:
+                extra["previous_poll"] = iso(last_poll)
+            lines.append(logfmt("router_reboot", at=iso(at), **extra))
+        new = {"uptime_cs": up_cs, "hr_uptime_cs": hr_cs, "last_poll_ts": now}
+        if hr_cs is not None and (reboot or "boot_time" not in st):
+            new["boot_time"] = now - hr_cs / 100
         for name, w in sample["wans"].items():
             k = lambda x, n=name: "%s:%s" % (n, x)  # noqa: E731  this WAN's state key
             if w["present"]:
@@ -791,7 +844,7 @@ def run(data_dir=None, once=False, wans=None):
                 print(logfmt("poll_error", error=str(error) or type(error).__name__), flush=True)
             try:
                 write_prom(render(sample, {"success": sample is not None, "duration": time.time() - start,
-                                           "last_ok": last_ok}, ledger.reconnect_counts()))
+                                           "last_ok": last_ok}, ledger.reconnect_counts(), ledger.reboot_info()))
             except OSError as e:
                 if start - last_error >= ERROR_EVERY:
                     last_error = start

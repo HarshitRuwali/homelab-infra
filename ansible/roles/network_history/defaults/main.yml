@@ -28,14 +28,15 @@ network_history_memory_max: 256M
 # selectors keep only tailscale0, the Proxmox guest NICs and the t7920 uplink.
 # tests/network-history-test.py checks every dashboard metric is matched here.
 network_history_federation_selectors:
-  - '{__name__=~"internet_probe_(up|down_seconds_total|outages_total|outage_seconds|last_outage_end_timestamp_seconds|last_outage_duration_seconds|timestamp_seconds|ledger_ok|gateway_up|gateway_rtt_seconds|target_rtt_seconds|failed_rounds_total|rounds_total|target_failures_total)"}'
+  - '{__name__=~"internet_probe_(up|down_seconds_total|outages_total|outage_seconds|last_outage_end_timestamp_seconds|last_outage_duration_seconds|timestamp_seconds|ledger_ok|gateway_up|gateway_rtt_seconds|target_rtt_seconds|failed_rounds_total|rounds_total|target_failures_total|host_boot_time_seconds|gaps_total)"}'
   - '{__name__=~"internet_probe_lan_(up|down_seconds_total|outages_total|rtt_seconds)"}'
   - '{__name__=~"internet_probe_path_(up|rtt_seconds|failures_total|outage_active|down_seconds_total|outages_total)"}'
-  - '{__name__=~"er605_(if_octets_total|if_errors_total|if_discards_total|if_up|wan_info|wan_up|pppoe_session_seconds|pppoe_reconnects_total|pppoe_octets_total|uptime_seconds|last_scrape_timestamp_seconds|cpu_percent|memory_bytes)"}'
+  - '{__name__=~"er605_(if_octets_total|if_errors_total|if_discards_total|if_up|wan_info|wan_up|pppoe_session_seconds|pppoe_reconnects_total|pppoe_octets_total|uptime_seconds|boot_time_seconds|reboots_total|last_scrape_timestamp_seconds|cpu_percent|memory_bytes)"}'
   - '{__name__=~"opnsense_interfaces_(received|transmitted)_bytes_total",interface=~"LAN|TENANT|DMZ|LAB|LEASE|WAN"}'
   - '{__name__=~"opnsense_segflow_(bytes_total|packets_total|flows_total|lag_seconds|last_run_timestamp_seconds|run_duration_seconds|capture_interfaces)"}'
   - '{__name__=~"tplink_router_(poll_success|poll_timestamp_seconds|client_info|uptime_seconds|wan_online|cpu_percent|memory_bytes|log_forwarding|wan_bytes_total|wifi_client_bytes_total|wifi_client_signal_dbm|wifi_client_link_rate_bits|wifi_client_retransmissions_total)"}'
   - '{__name__=~"mirror_usage_(bytes_total|link_speed_mbps|kernel_drops_total|devices)"}'
+  - '{__name__="node_boot_time_seconds",host=~"t7920|rpi5"}'
   - '{__name__=~"node_network_(receive|transmit)_bytes_total",device=~"tailscale0|(tap|veth)[0-9]+i[0-9]+"}'
   - '{__name__=~"node_network_(receive|transmit)_bytes_total",host="t7920",device="nic1"}'
   - '{__name__="fleet_pve_guest_nic_info"}'
