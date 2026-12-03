@@ -297,8 +297,9 @@ inventory, not in `host_vars` in git.
 | `internet_probe_interval` | `5` | seconds between rounds |
 | `internet_probe_timeout` | `2` | seconds each probe may take |
 | `internet_probe_confirm_rounds` | `2` | consecutive failed rounds that confirm an outage; fewer are a blip |
+| `internet_probe_gap_threshold` | `60` | seconds of silence since the last heartbeat that make a gap at start-up (power cut, reboot or stopped probe); a changed kernel boot id always does. Must be more than 45 (the heartbeat spacing plus 15 s); the role refuses less |
 | `internet_probe_targets` | `[]` | `KIND:HOST:PORT` targets (`tcp`, `dns`, `http`); setting any replaces the built-in set, empty keeps it |
-| `internet_probe_lan_targets` | `[]` | `NAME=HOST:PORT` LAN targets (inter-LAN connectivity), set per host in the inventory; up when a TCP connect succeeds or is refused, never decides internet up/down |
+| `internet_probe_lan_targets` | `[]` | `NAME=[KIND:]HOST:PORT` LAN targets (inter-LAN connectivity), `KIND` `tcp` (default) or `dns`, set per host in the inventory; tcp is up when a connect succeeds or is refused, dns when the server answers an A query for `internet_probe_dns_name` with NOERROR and an answer (for example `adguard-resolve=dns:10.10.0.124:53`); never decides internet up/down |
 | `internet_probe_paths` | `[]` | named internet paths, `NAME=KIND:HOST:PORT[,KIND:HOST:PORT...]` with `KIND` `tcp` or `dns`, set per host in the inventory; the role refuses malformed entries and repeated names; a path is up when any of its targets answers, and it never decides internet up/down |
 | `internet_probe_gateway` | `""` | `HOST:PORT` of the gateway to probe; empty follows the default route, port 80 |
 | `internet_probe_dns_name` | `one.one.one.one` | the name the `dns` probes ask for |

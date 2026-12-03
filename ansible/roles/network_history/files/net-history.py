@@ -24,8 +24,14 @@ and listed by `SELECT * FROM net.catalog`:
   internet_daily, lan_daily, path_daily, wan_daily, segment_daily, segflow_daily,
   client_daily, guest_daily, tailnet_daily, outage_events
 Views: monthly_internet, monthly_lan, monthly_path, monthly_wan, monthly_segment,
-  monthly_segflow, monthly_client, monthly_guest, monthly_tailnet, coverage,
-  catalog, catalog_columns.
+  monthly_segflow, monthly_client, monthly_guest, monthly_tailnet, power_events,
+  coverage, catalog, catalog_columns.
+
+outage_events also holds two kinds that are not outages: probe_gap (the internet
+probe was silent from its last heartbeat to its start-up; cause host_boot or
+probe_restart) and router_reboot (the ER605 booted). net.power_events joins a
+router reboot with host_boot gaps of the same site that booted within 10 minutes
+of it: a home power cut.
 
 Coverage: the 90-day store and the central Prometheus only know the days since their first
 sample. For every table and day the aggregator takes the store that covers most of the day
@@ -232,6 +238,29 @@ OUTAGE_COLUMNS = [
     ("recorded_at", "timestamptz NOT NULL DEFAULT now()", "When net-history stored or last updated the event."),
 ]
 
+OUTAGE_KINDS = ("internet", "lan", "path", "wan", "probe_gap", "router_reboot")
+POWER_WINDOW_SECONDS = 600  # a router reboot and a host boot this close together are one power event
+
+# What migration 3 changed on net.outage_events: the kind check, one new column and these comments.
+OUTAGE_COMMENTS_V3 = {
+    "kind": ("internet: the site lost the internet; lan: a LAN target was unreachable; path: a per-WAN probe path was down; "
+             "wan: an ER605 WAN port or PPPoE session was down; probe_gap: the internet probe was not running (power cut, host reboot or "
+             "probe restart), not an outage; router_reboot: the ER605 rebooted, not an outage."),
+    "name": ("internet for internet outages; the LAN target, path or WAN name otherwise; the probe's hostname for probe_gap; "
+             "er605 for router_reboot."),
+    "started_at": ("When the outage started (first failed round). probe_gap: the last heartbeat the probe stored before the silence. "
+                   "router_reboot: the router's boot time (a router reboot has no known span: started_at = ended_at = boot time, duration 0)."),
+    "ended_at": "When the outage ended. probe_gap: when the probe started again. router_reboot: the router's boot time.",
+    "duration_seconds": "Outage length in seconds. probe_gap: seconds of silence. router_reboot: 0.",
+    "cause": ("Probe's cause label for internet outages (for example gateway or upstream). probe_gap: host_boot (the host booted after "
+              "the last heartbeat: reboot or power cut) or probe_restart (only the process stopped). NULL for the other kinds."),
+    "closed_by": ("probe; restart when the poller restarted during the outage (the end is then the restart time); gap when the probe was not running "
+                  "(power cut or reboot) while the outage was open (the end is the last heartbeat before the silence, so the time the probe was off is not "
+                  "counted as downtime); NULL for wan, probe_gap and router_reboot."),
+    "boot_time": ("probe_gap: when the probe's host booted, if known; router_reboot: the router's boot time; NULL for the other kinds. "
+                  "net.power_events compares these across a router reboot and the home probe hosts."),
+}
+
 EXAMPLES = {
     "internet_daily": "SELECT day, site, round(down_seconds::numeric / 60, 1) AS down_min, outages, round(availability::numeric * 100, 3) AS pct, coverage FROM net.internet_daily WHERE outages > 0 ORDER BY day DESC LIMIT 30",
     "lan_daily": "SELECT day, site, name, down_seconds, outages FROM net.lan_daily WHERE outages > 0 ORDER BY day DESC LIMIT 30",
@@ -243,6 +272,7 @@ EXAMPLES = {
     "guest_daily": "SELECT day, guest, pg_size_pretty(sent_bytes + received_bytes) AS total FROM net.guest_daily ORDER BY day DESC, sent_bytes + received_bytes DESC LIMIT 20",
     "tailnet_daily": "SELECT day, host, pg_size_pretty(received_bytes + transmitted_bytes) AS total FROM net.tailnet_daily ORDER BY day DESC, 3 DESC LIMIT 20",
     "outage_events": "SELECT site, kind, name, started_at, ended_at, round(duration_seconds) AS seconds, cause FROM net.outage_events WHERE kind IN ('internet', 'wan') ORDER BY started_at DESC LIMIT 20",
+    "power_events": "SELECT started_at, ended_at, round(duration_seconds) AS seconds, hosts, router_booted_at FROM net.power_events ORDER BY started_at DESC LIMIT 20",
     "monthly_internet": "SELECT month, site, outages, round(down_seconds::numeric / 3600, 2) AS down_hours, round(availability::numeric * 100, 3) AS pct FROM net.monthly_internet ORDER BY month DESC, site",
     "monthly_lan": "SELECT month, site, name, outages, round(availability::numeric * 100, 3) AS pct FROM net.monthly_lan ORDER BY month DESC, site, name",
     "monthly_path": "SELECT month, site, name, outages, round(availability::numeric * 100, 3) AS pct FROM net.monthly_path ORDER BY month DESC, site, name",
@@ -378,8 +408,61 @@ def migration_2():
     return s
 
 
+POWER_COLUMNS = [
+    ("site", "Site label of the probing hosts and the router."),
+    ("started_at", "The earliest last heartbeat among the hosts that booted: the power was lost, or the hosts went down, after this moment."),
+    ("ended_at", "The latest boot among the router and the hosts. Boots happen after power returns, so the supply was back up to a minute or two earlier."),
+    ("duration_seconds", "ended_at minus started_at: an upper bound on how long the site was without power (heartbeat spacing at the start, boot time at the end)."),
+    ("router_booted_at", "When the ER605 booted. If it rebooted again within the window (a power flap), the first boot: one row covers the whole flap."),
+    ("hosts", "The probe hosts (comma separated) that booted within the window of the router: the ones that lost power with it."),
+    ("host_count", "How many probe hosts that is."),
+]
+
+
+def migration_3():
+    """probe_gap and router_reboot kinds on outage_events, boot_time, and the power_events view."""
+    s = []
+    s.append("ALTER TABLE net.outage_events DROP CONSTRAINT outage_events_kind_check")
+    s.append("ALTER TABLE net.outage_events ADD CONSTRAINT outage_events_kind_check CHECK (kind IN (%s))"
+             % ", ".join(q(k) for k in OUTAGE_KINDS))
+    s.append("ALTER TABLE net.outage_events ADD COLUMN boot_time timestamptz")
+    s.append("COMMENT ON TABLE net.outage_events IS " + q(
+        "Every closed internet, LAN, per-WAN path and ER605 WAN outage, kept forever, plus the probe_gap and router_reboot events that tell a power cut "
+        "or reboot from an ISP outage (see net.power_events), collected from the internet-probe and er605-poll journal lines in Loki "
+        "(unique per site, kind, name, started_at)."))
+    for c, d in OUTAGE_COMMENTS_V3.items():
+        s.append("COMMENT ON COLUMN net.outage_events.%s IS %s" % (c, q(d)))
+    w = POWER_WINDOW_SECONDS
+    s.append(
+        "CREATE VIEW net.power_events AS "
+        # router reboots closer than the window to the previous one are one cluster (a power flap reboots it twice)
+        "WITH r AS (SELECT site, started_at, sum(CASE WHEN prev IS NULL OR started_at - prev > interval '%d seconds' THEN 1 ELSE 0 END) "
+        "OVER (PARTITION BY site ORDER BY started_at) AS grp FROM (SELECT site, started_at, lag(started_at) OVER (PARTITION BY site ORDER BY started_at) AS prev "
+        "FROM net.outage_events WHERE kind = 'router_reboot') x), "
+        "ev AS (SELECT site, grp, min(started_at) AS first_boot, max(started_at) AS last_boot FROM r GROUP BY site, grp), "
+        # each host_boot gap belongs to the nearest cluster within the window, so it is listed once
+        "m AS (SELECT DISTINCT ON (g.site, g.name, g.started_at) ev.site, ev.grp, ev.first_boot, ev.last_boot, g.name, g.started_at AS gap_start, g.boot_time "
+        "FROM ev JOIN net.outage_events g ON g.kind = 'probe_gap' AND g.cause = 'host_boot' AND g.site = ev.site AND g.boot_time IS NOT NULL "
+        "AND greatest(0, extract(epoch FROM ev.first_boot - g.boot_time), extract(epoch FROM g.boot_time - ev.last_boot)) <= %d "
+        "ORDER BY g.site, g.name, g.started_at, greatest(0, extract(epoch FROM ev.first_boot - g.boot_time), extract(epoch FROM g.boot_time - ev.last_boot)), ev.first_boot) "
+        "SELECT site, min(gap_start) AS started_at, greatest(last_boot, max(boot_time)) AS ended_at, "
+        "extract(epoch FROM greatest(last_boot, max(boot_time)) - min(gap_start))::double precision AS duration_seconds, "
+        "first_boot AS router_booted_at, string_agg(DISTINCT name, ', ' ORDER BY name) AS hosts, count(DISTINCT name)::integer AS host_count "
+        "FROM m GROUP BY site, grp, first_boot, last_boot" % (w, w))
+    s.append("COMMENT ON VIEW net.power_events IS " + q(
+        "House power cuts: a router_reboot and at least one probe_gap with cause host_boot at the same site whose boot times are within "
+        "%d minutes of each other. A router reboot with no host boot is a router restart, crash or firmware update; an internet "
+        "outage with neither is the ISP or the line. Built from net.outage_events." % (POWER_WINDOW_SECONDS // 60)))
+    for c, d in POWER_COLUMNS:
+        s.append("COMMENT ON COLUMN net.power_events.%s IS %s" % (c, q(d)))
+    s.append("DROP VIEW net.catalog")
+    s += catalog_statements()
+    return s
+
+
 MIGRATIONS = [(1, "initial schema: daily tables, monthly views, coverage, catalog", migration_1),
-              (2, "coverage on the daily tables, partial_days on the monthly views", migration_2)]
+              (2, "coverage on the daily tables, partial_days on the monthly views", migration_2),
+              (3, "outage_events kinds probe_gap and router_reboot, boot_time, the power_events view", migration_3)]
 
 SCHEMA_VERSION_DDL = ("CREATE TABLE IF NOT EXISTS net.schema_version (version integer PRIMARY KEY, "
                       "description text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())")
@@ -823,21 +906,35 @@ LOGFMT = re.compile(r'(\w+)=("([^"]*)"|\S*)')
 
 def parse_outage_line(line):
     """One journal line -> an outage_events dict, or None. Handles the internet-probe
-    lines outage_end, lan_up and path_up and the er605-poll line wan_up."""
+    lines outage_end, lan_up, path_up and probe_gap and the er605-poll lines wan_up and
+    router_reboot. A probe_gap is stored from its last heartbeat (start) to the probe's
+    start-up (end), named after the probe's host; a router_reboot has no known span, so
+    start = end = the boot time (at=), no duration."""
     line = line.strip()
     event = line.split(" ", 1)[0]
-    if event not in ("outage_end", "lan_up", "path_up", "wan_up"):
+    if event not in ("outage_end", "lan_up", "path_up", "wan_up", "probe_gap", "router_reboot"):
         return None
     kv = {m.group(1): (m.group(3) if m.group(3) is not None else m.group(2)) for m in LOGFMT.finditer(line)}
     try:
         dur = float(kv["duration_seconds"]) if kv.get("duration_seconds") else None
+        if event == "router_reboot":
+            boot = parse_when(kv["at"])
+            return {"site": kv.get("site", "home"), "kind": "router_reboot", "name": "er605", "target": "",
+                    "started_at": boot, "ended_at": boot, "duration_seconds": 0.0, "cause": None, "closed_by": None,
+                    "boot_time": boot}
+        if event == "probe_gap":
+            started, ended = parse_when(kv["start"]), parse_when(kv["end"])
+            return {"site": kv["site"], "kind": "probe_gap", "name": kv.get("hostname") or "probe", "target": "",
+                    "started_at": started, "ended_at": ended, "duration_seconds": float(kv["seconds"]) if kv.get("seconds") else (ended - started).total_seconds(),
+                    "cause": kv.get("cause"), "closed_by": None,
+                    "boot_time": parse_when(kv["boot_time"]) if kv.get("boot_time") else None}
         if event == "wan_up":  # at= is the recovery time; the outage started duration_seconds earlier
             ended = parse_when(kv["at"])
             if dur is None or not kv.get("wan"):
                 return None
             return {"site": kv.get("site", "home"), "kind": "wan", "name": kv["wan"], "target": "",
                     "started_at": ended - dt.timedelta(seconds=dur), "ended_at": ended, "duration_seconds": dur,
-                    "cause": None, "closed_by": None}
+                    "cause": None, "closed_by": None, "boot_time": None}
         started = parse_when(kv["start"])
         ended = parse_when(kv["end"]) if kv.get("end") else None
         site = kv["site"]
@@ -845,11 +942,12 @@ def parse_outage_line(line):
         return None
     if event == "outage_end":
         return {"site": site, "kind": "internet", "name": "internet", "target": "", "started_at": started, "ended_at": ended,
-                "duration_seconds": dur, "cause": kv.get("cause"), "closed_by": kv.get("closed_by")}
+                "duration_seconds": dur, "cause": kv.get("cause"), "closed_by": kv.get("closed_by"), "boot_time": None}
     if not kv.get("name"):
         return None
     return {"site": site, "kind": "lan" if event == "lan_up" else "path", "name": kv["name"], "target": kv.get("target", ""),
-            "started_at": started, "ended_at": ended, "duration_seconds": dur, "cause": None, "closed_by": kv.get("closed_by")}
+            "started_at": started, "ended_at": ended, "duration_seconds": dur, "cause": None, "closed_by": kv.get("closed_by"),
+            "boot_time": None}
 
 
 def fetch_outage_events(queries, loki_url, now, days):
@@ -874,13 +972,13 @@ def fetch_outage_events(queries, loki_url, now, days):
     return list(events.values())
 
 
-OUTAGE_COLS = ["site", "kind", "name", "target", "started_at", "ended_at", "duration_seconds", "cause", "closed_by"]
+OUTAGE_COLS = ["site", "kind", "name", "target", "started_at", "ended_at", "duration_seconds", "cause", "closed_by", "boot_time"]
 
 
 def upsert_outages(cur, events):
     sql = ("INSERT INTO net.outage_events (%s) VALUES (%s) ON CONFLICT (site, kind, name, started_at) DO UPDATE SET "
            "target = EXCLUDED.target, ended_at = EXCLUDED.ended_at, duration_seconds = EXCLUDED.duration_seconds, "
-           "cause = EXCLUDED.cause, closed_by = EXCLUDED.closed_by, recorded_at = now()"
+           "cause = EXCLUDED.cause, closed_by = EXCLUDED.closed_by, boot_time = EXCLUDED.boot_time, recorded_at = now()"
            % (", ".join(OUTAGE_COLS), ", ".join(["%s"] * len(OUTAGE_COLS))))
     for ev in events:
         cur.execute(sql, [ev[c] for c in OUTAGE_COLS])
@@ -1007,11 +1105,6 @@ def table_counts(conn):
     return counts
 
 
-def loki_queries(args):
-    return ['{unit="internet-probe.service"} |~ "^(outage_end|lan_up|path_up) "',
-            '%s |~ "^wan_up "' % args.er605_selector]
-
-
 def sources(args):
     """[(name, Prom)]: the 90-day store first (it wins ties), then the central Prometheus."""
     out = [("90d", Prom(args.prometheus))]
@@ -1072,8 +1165,8 @@ def fill_unknown_coverage(conn, srcs, now):
 
 
 def loki_queries(args):
-    return ['{unit="internet-probe.service"} |~ "^(outage_end|lan_up|path_up) "',
-            '%s |~ "^wan_up "' % args.er605_selector]
+    return ['{unit="internet-probe.service"} |~ "^(outage_end|lan_up|path_up|probe_gap) "',
+            '%s |~ "^(wan_up|router_reboot) "' % args.er605_selector]
 
 
 def run(args, conn, now):
