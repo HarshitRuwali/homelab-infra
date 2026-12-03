@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# music-sync: download the Spotify playlists listed in Music/playlists.txt and
+# better copies of the old Walkman backup from Soulseek, then rebuild the
+# Walkman folder (MP3 320). Run nightly by media-music.timer; safe to run by hand.
+#
+# See docs/music.md for the folder layout and the one-time setup.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: music-sync [options]
+
+  --dry-run          show what would be fetched and built; download and write no files
+  --no-fetch         skip the Spotify playlists
+  --no-upgrades      skip the search for better copies of Backup songs
+  --retry-not-found  search again for songs Soulseek did not have last time
+                     (done automatically on Sundays)
+  -h, --help         this text
+
+Environment: MEDIA_DIR (default /opt/media).
+EOF
+}
+
+DRY=0 FETCH=1 UPGRADES=1 RETRY=0
+[ "$(date +%u)" = 7 ] && RETRY=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --no-fetch) FETCH=0 ;;
+    --no-upgrades) UPGRADES=0 ;;
+    --retry-not-found) RETRY=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "music-sync: unknown option $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+MEDIA_DIR=${MEDIA_DIR:-/opt/media}
+MEDIA_ROOT=$(sed -n 's/^MEDIA_ROOT=//p' "$MEDIA_DIR/.env" | tail -1)
+MUSIC="$MEDIA_ROOT/Music"
+PLAYLISTS="$MUSIC/playlists.txt"
+CONF="$MEDIA_DIR/config/sockseek/sockseek.conf"
+
+compose() { docker compose --project-directory "$MEDIA_DIR" -f "$MEDIA_DIR/compose.yaml" --profile music "$@"; }
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+# Folder names must be valid on exFAT and on the Walkman's FAT.
+fat_name() { printf '%s' "$1" | tr '<>:"/\\|?*' '_________' | sed 's/[ .]*$//; s/^ *//'; }
+
+[ -f "$CONF" ] || { echo "music-sync: $CONF is missing (docs/music.md, setup)" >&2; exit 1; }
+
+sockseek_run() { # sockseek_run <args...>; a partly failed run is normal (songs not found)
+  local listen=(--no-listen) port
+  port=$(docker exec gluetun-music cat /tmp/gluetun/forwarded_port 2>/dev/null || true)
+  [[ "$port" =~ ^[0-9]+$ ]] && listen=(--listen-port "$port")
+  # --print jobs lists what would be fetched without searching or downloading.
+  (( DRY )) && listen+=(--print jobs)
+  # --regex: drop the characters exFAT and the Walkman's FAT reject from artist
+  # and title, which Sockseek uses for the file name ("What: Is?" -> "What  Is").
+  # </dev/null: compose run would otherwise read the caller's stdin (playlists.txt).
+  compose run --rm -T sockseek "$@" "${listen[@]}" --regex '[<>:"/\\|?*]+; ' </dev/null \
+    || log "sockseek finished with failures (exit $?)"
+}
+
+if (( FETCH || UPGRADES )); then
+  log "starting the music VPN tunnel"
+  compose up -d gluetun-music >/dev/null
+  for _ in $(seq 1 60); do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' gluetun-music 2>/dev/null)" = healthy ] && break
+    sleep 5
+  done
+  [ "$(docker inspect -f '{{.State.Health.Status}}' gluetun-music)" = healthy ] \
+    || { log "gluetun-music is not healthy; nothing downloaded"; exit 1; }
+fi
+
+if (( FETCH )) && [ -f "$PLAYLISTS" ]; then
+  # Lines: "Folder name | https://open.spotify.com/playlist/...". # starts a comment.
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    [[ "$line" == *"|"* ]] || continue
+    folder=$(fat_name "$(printf '%s' "${line%%|*}" | sed 's/^ *//; s/ *$//')")
+    url=$(printf '%s' "${line#*|}" | tr -d ' \r')
+    [ -n "$folder" ] && [ -n "$url" ] || continue
+    log "playlist: $folder"
+    sockseek_run "$url" --output-dir "/music/Spotify/$folder" \
+      --name-format '{sartist( - )stitle|artist( - )title|slsk-filename}' \
+      --index-path "/music/.walkman/index/$folder.csv"
+  done < "$PLAYLISTS"
+fi
+
+if (( UPGRADES )); then
+  (( DRY )) || compose run --rm -T walkman plan-upgrades </dev/null
+  skip=(--skip-not-found)
+  (( RETRY )) && skip=()
+  for list in "$MUSIC"/.walkman/upgrades/*.txt; do
+    [ -s "$list" ] || continue
+    group=$(basename "$list" .txt)
+    log "upgrades: Backup/$group"
+    # {line} names each download after its line in the list; walkman.py maps
+    # the line back to the original song through <group>.map.tsv.
+    sockseek_run "/music/.walkman/upgrades/$group.txt" --input-type list \
+      --output-dir "/music/Upgrades/$group" --name-format '{line}' \
+      --index-path "/music/.walkman/index/upgrade-$group.csv" --strict-title "${skip[@]}"
+  done
+fi
+
+if (( DRY )); then
+  compose run --rm -T walkman convert --dry-run </dev/null
+else
+  compose run --rm -T walkman convert </dev/null
+fi
+log "done"

@@ -1,5 +1,5 @@
 site_name: Media stack
-site_description: Plex with a Cloudflare tunnel, and qBittorrent behind a ProtonVPN WireGuard tunnel, as one Docker Compose stack.
+site_description: Plex with a Cloudflare tunnel, qBittorrent behind a ProtonVPN WireGuard tunnel, and Prowlarr, Radarr and Sonarr, as one Docker Compose stack.
 site_author: Harshit Ruwali
 site_url: https://harshitruwali.github.io/homelab-infra/media/
 
@@ -62,6 +62,8 @@ nav:
   - Home: index.md
   - Setup: setup.md
   - Secrets: secrets.md
+  - Prowlarr, Radarr, Sonarr: arr.md
+  - Music for the Walkman: music.md
   - Operations: operations.md
   - Security: security.md
   - Migration: migration.md

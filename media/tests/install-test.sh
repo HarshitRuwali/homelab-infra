@@ -8,9 +8,13 @@
 #
 #   - qBittorrent.conf is seeded when missing and never touched when present
 #   - the compose file is validated before anything is installed
-#   - --no-tailscale-serve removes an existing serve
+#   - --no-tailscale-serve removes an existing serve for every WebUI port
+#   - the arr services need no secret: they start and are served without one
+#   - the media/movies and media/tv folders and the arr config dirs are created
 #   - a MEDIA_DIR that disagrees with the installed .env is refused
 #   - the verify step polls the WebUI and checks IPv4 exit addresses
+#   - music (docs/music.md): the tunnel, the build and the nightly timer are
+#     set up only when the second key and sockseek.conf both exist
 #
 #   ./tests/install-test.sh
 #
@@ -43,9 +47,11 @@ case "$*" in
   *" config -q")             [[ -z "${FAKE_CONFIG_FAIL:-}" ]] || { echo "fake: compose invalid" >&2; exit 1; } ;;
   "inspect "*)               echo healthy ;;
   "exec gluetun wget "*)     echo "${FAKE_VPN_IP-198.51.100.7}" ;;
+  "exec gluetun-music wget "*) echo "${FAKE_MUSIC_IP-198.51.100.9}" ;;
 esac
 exit 0'
 fake findmnt 'exit 0'
+fake systemctl 'echo "systemctl $*" >> "$FAKE_LOG"; exit 0'
 fake ss 'exit 0'
 fake sleep 'exit 0'
 # sudo without privileges: run the command, dropping -o/-g from install.
@@ -91,11 +97,12 @@ newdir() {
 inst() {
   local d="$1"; shift
   out="$T/out.$RANDOM"
-  FAKE_LOG="$LOG" FAKE_STATE="$T/state" PATH="$BIN:$PATH" MEDIA_DIR="$d" \
+  mkdir -p "$T/units"   # /etc/systemd/system exists on a real host
+  FAKE_LOG="$LOG" FAKE_STATE="$T/state" PATH="$BIN:$PATH" MEDIA_DIR="$d" UNIT_DIR="$T/units" \
     ./install.sh "$@" > "$out" 2>&1
   rc=$?
 }
-reset() { rm -rf "$T/state"; mkdir -p "$T/state"; unset FAKE_CONFIG_FAIL FAKE_VPN_IP FAKE_HOST_IP FAKE_HOST_IP_EMPTY FAKE_WEBUI_REFUSALS; : > "$LOG"; }
+reset() { rm -rf "$T/state"; mkdir -p "$T/state"; unset FAKE_CONFIG_FAIL FAKE_VPN_IP FAKE_MUSIC_IP FAKE_HOST_IP FAKE_HOST_IP_EMPTY FAKE_WEBUI_REFUSALS; : > "$LOG"; }
 has()   { grep -qE -e "$1" "$out"; }
 line()  { grep -nE -e "$1" "$out" | head -1 | cut -d: -f1; }
 check() { # check <description> <command...>
@@ -135,12 +142,118 @@ check "an invalid compose file is reported" has 'compose\.yaml does not validate
 echo
 echo "== --no-tailscale-serve =="
 reset; d="$(newdir ts-on)"; inst "$d"
-check "the default publishes the WebUI" has 'tailscale serve --bg --tcp 8081 tcp://127\.0\.0\.1:8081'
-check "the default does not remove a serve" nothas 'serve --tcp 8081 off'
+for port in 8081 9696 7878 8989; do
+  check "the default publishes port $port" has "tailscale serve --bg --tcp $port tcp://127\\.0\\.0\\.1:$port"
+  check "the default does not remove a serve for $port" nothas "serve --tcp $port off"
+done
 reset; d="$(newdir ts-off)"; inst "$d" --no-tailscale-serve
-check "--no-tailscale-serve prints the serve off action" has 'tailscale serve --tcp 8081 off'
+for port in 8081 9696 7878 8989; do
+  check "--no-tailscale-serve prints the serve off action for $port" has "tailscale serve --tcp $port off"
+done
 check "--no-tailscale-serve does not publish the WebUI" nothas 'serve --bg'
 check "dry run does not run tailscale" test -z "$(grep '^tailscale' "$LOG")"
+
+reset; d="$(newdir ts-novpn)"; rm "$d/secrets/wireguard_private_key"; inst "$d"
+check "without the VPN key the qBittorrent WebUI is not published" nothas 'tailscale serve --bg --tcp 8081 '
+for port in 9696 7878 8989; do
+  check "without the VPN key port $port is still published" has "tailscale serve --bg --tcp $port tcp://127\\.0\\.0\\.1:$port"
+done
+
+echo
+echo "== the arr services =="
+reset; d="$(newdir arr-dry)"; inst "$d"
+for c in prowlarr radarr sonarr; do
+  check "dry run creates config/$c" has "install -d -m 0750 -o 100000 -g 100000 .*/config/$c\$"
+done
+check "dry run creates media/movies on the share" has "mkdir -p $T/share/media/movies\$"
+check "dry run creates media/tv on the share" has "mkdir -p $T/share/media/tv\$"
+# exFAT refuses chown and chmod, so the share folders get neither.
+check "share folders are made without owner or mode" nothas "install -d .*$T/share/media/"
+check "dry run starts the arr services and flaresolverr" has 'up -d .*prowlarr radarr sonarr flaresolverr'
+check "dry run creates no media folder" test ! -e "$T/share/media"
+reset; d="$(newdir arr-nosecret)"; rm "$d/secrets/wireguard_private_key"
+inst "$d"
+check "without secrets the arr services are still started" has 'up -d plex prowlarr radarr sonarr flaresolverr$'
+check "without the VPN key gluetun is not started" nothas 'up -d .*gluetun'
+reset; d="$(newdir arr-apply)"
+inst "$d" --apply --no-tailscale-serve
+check "--apply succeeds with the arr services" test "$rc" -eq 0
+for c in prowlarr radarr sonarr; do
+  check "--apply created config/$c" test -d "$d/config/$c"
+done
+check "--apply created media/movies" test -d "$T/share/media/movies"
+check "--apply created media/tv" test -d "$T/share/media/tv"
+for port in 9696 7878 8989; do
+  check "verify polls the WebUI on $port" grep -q "curl .*http://127.0.0.1:$port/" "$LOG"
+done
+check "verify checks flaresolverr from inside prowlarr" \
+  grep -q 'docker exec prowlarr curl -fsS -m 10 http://flaresolverr:8191/' "$LOG"
+check "verify reports flaresolverr" has 'flaresolverr answers from prowlarr'
+
+# musicdir <name>: like newdir, with the second key and sockseek.conf in place.
+musicdir() {
+  local d; d="$(newdir "$1")"
+  echo dummy > "$d/secrets/wireguard_music_private_key"
+  mkdir -p "$d/config/sockseek"; echo 'username = x' > "$d/config/sockseek/sockseek.conf"
+  printf '%s' "$d"
+}
+
+echo
+echo "== music: not set up =="
+reset; d="$(newdir music-none)"; rm -rf "$T/share/Music"; inst "$d"
+check "dry run creates config/sockseek" has "install -d -m 0750 -o 100000 -g 100000 .*/config/sockseek\$"
+check "dry run creates Music on the share without owner or mode" has "mkdir -p $T/share/Music\$"
+check "dry run installs walkman.py" has 'install -m 0644 .*/music/walkman\.py .*/music/walkman\.py'
+check "dry run installs the Dockerfile" has 'install -m 0644 .*/music/Dockerfile .*/music/Dockerfile'
+check "dry run installs music-sync executable" has 'install -m 0755 .*/music/music-sync .*/music-sync$'
+check "dry run installs both systemd units" has "install -m 0644 .*media-music\.timer $T/units/media-music\.timer"
+check "dry run reloads systemd" has 'systemctl daemon-reload'
+check "without the key and conf the music tunnel is not started" nothas 'up -d gluetun-music'
+check "without the key and conf nothing is built" nothas 'build walkman sockseek'
+check "without the key and conf the timer is not enabled" nothas 'enable --now media-music\.timer'
+check "the missing key is named" has 'no .*wireguard_music_private_key'
+check "the missing conf is named" has 'no .*sockseek\.conf'
+check "the timer is disabled when music is not set up" has 'systemctl disable --now media-music\.timer'
+reset; d="$(newdir music-keyonly)"; echo dummy > "$d/secrets/wireguard_music_private_key"; inst "$d"
+check "the key without sockseek.conf leaves the tunnel off" nothas 'up -d gluetun-music'
+reset; d="$(newdir music-confonly)"; mkdir -p "$d/config/sockseek"; echo x > "$d/config/sockseek/sockseek.conf"; inst "$d"
+check "sockseek.conf without the key leaves the tunnel off" nothas 'up -d gluetun-music'
+reset; d="$(newdir music-emptykey)"; : > "$d/secrets/wireguard_music_private_key"
+mkdir -p "$d/config/sockseek"; echo x > "$d/config/sockseek/sockseek.conf"; inst "$d"
+check "an empty key counts as missing" nothas 'up -d gluetun-music'
+
+echo
+echo "== music: set up =="
+reset; d="$(musicdir music-ready)"; rm -rf "$T/units"; inst "$d"
+check "dry run exits 0" test "$rc" -eq 0
+check "the compose file is also validated with the music profile" grep -q -- '--profile music config -q' "$LOG"
+check "dry run builds walkman and sockseek with the music profile" has 'profile music build walkman sockseek'
+check "dry run starts gluetun-music with the music profile" has 'profile music up -d gluetun-music'
+check "dry run enables the timer" has 'systemctl enable --now media-music\.timer'
+check "dry run does not disable the timer" nothas 'systemctl disable'
+main_start_plain() { grep -E 'up -d .*flaresolverr$' "$out" | grep -vqE 'gluetun-music|sockseek|walkman'; }
+check "the main start line does not include the music services" main_start_plain
+check "dry run touches no unit" test ! -e "$T/units/media-music.timer"
+reset; d="$(musicdir music-apply)"
+inst "$d" --apply --no-tailscale-serve
+check "--apply succeeds with music set up" test "$rc" -eq 0
+check "--apply installed walkman.py" test -f "$d/music/walkman.py"
+check "--apply installed music-sync as 0755" test "$(stat -c %a "$d/music-sync")" = 755
+check "--apply installed the units" test -f "$T/units/media-music.service" -a -f "$T/units/media-music.timer"
+check "--apply reloaded systemd" grep -q '^systemctl daemon-reload' "$LOG"
+check "--apply enabled the timer" grep -q '^systemctl enable --now media-music.timer' "$LOG"
+check "verify waits for gluetun-music" grep -q 'docker inspect -f .* gluetun-music' "$LOG"
+check "verify reports the music exit address" has 'music traffic exits via the VPN'
+check "--apply kept sockseek.conf" test "$(cat "$d/config/sockseek/sockseek.conf")" = 'username = x'
+reset; d="$(musicdir music-sameip)"
+FAKE_MUSIC_IP=203.0.113.5 inst "$d" --apply --no-tailscale-serve
+check "a music exit address equal to the host's fails" test "$rc" -ne 0
+check "the failure names gluetun-music" has 'gluetun-music has no VPN exit address'
+reset; d="$(newdir music-apply-none)"
+inst "$d" --apply --no-tailscale-serve
+check "--apply without music succeeds and skips the music check" test "$rc" -eq 0
+check "--apply without music disables the timer" grep -q '^systemctl disable --now media-music.timer' "$LOG"
+check "--apply without music does not check its exit address" nothas 'music traffic exits'
 
 echo
 echo "== MEDIA_DIR must match the installed .env =="

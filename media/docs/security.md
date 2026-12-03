@@ -10,25 +10,29 @@ the public internet (the torrent client) cannot reach it except through a VPN.
 | Plex | Host network, `:32400` | The host's LAN | Plex's own sign-in protects it. Local clients find it on the LAN |
 | Plex, remote | Nothing: `plex-tunnel` dials out to Cloudflare | The internet, through the tunnel | No router port is forwarded. The tunnel's ingress is `http://localhost:32400`, and Plex authentication still applies |
 | qBittorrent WebUI | `127.0.0.1:8081`, published by gluetun | The host, and the tailnet through `tailscale serve` | Never the LAN, never the internet |
+| Prowlarr, Radarr, Sonarr WebUIs | `127.0.0.1:9696`, `127.0.0.1:7878`, `127.0.0.1:8989` | The host, and the tailnet through `tailscale serve` | Never the LAN, never the internet. Each app requires a Forms login (see [Prowlarr, Radarr and Sonarr](arr.md)) |
+| FlareSolverr | `:8191` on the compose network only | `prowlarr`, and other containers on that network | Publishes nothing on the host. It is an unauthenticated headless browser, so it is never exposed |
 | BitTorrent port | The VPN's forwarded port, inside the tunnel | The internet, through ProtonVPN | The only inbound path for torrent peers |
 
-`compose.yaml` publishes exactly one port, and it is bound to `127.0.0.1`.
+`compose.yaml` publishes four ports (gluetun's for qBittorrent, and one each
+for Prowlarr, Radarr and Sonarr), all bound to `127.0.0.1`.
 `tests/compose-test.sh` fails if any service publishes a port on another
-address.
+address, or if a service other than those four publishes one.
 
-### The WebUI on the tailnet
+### The WebUIs on the tailnet
 
-`install.sh` runs:
+For each WebUI port (8081, 9696, 7878 and 8989), `install.sh` runs:
 
 ```bash
 tailscale serve --bg --tcp 8081 tcp://127.0.0.1:8081
 ```
 
-This makes the WebUI reachable from the tailnet on TCP 8081 without binding it
-to any LAN address. It is a plain TCP forward, so the WebUI login still applies.
-Pass `--no-tailscale-serve` to `install.sh` to skip it; if `tailscale` is
-installed, the installer then also removes an existing serve for that port
-(`tailscale serve --tcp 8081 off`).
+This makes the WebUI reachable from the tailnet on that TCP port without
+binding it to any LAN address. It is a plain TCP forward, so each app's login
+still applies. qBittorrent's is published only when the VPN key exists. Pass
+`--no-tailscale-serve` to `install.sh` to skip them; if `tailscale` is
+installed, the installer then also removes an existing serve for each port
+(for example `tailscale serve --tcp 8081 off`).
 
 ### Why port 8081
 
@@ -88,6 +92,45 @@ that way:
 Do not add another container to `network_mode: service:gluetun`, and do not
 publish the port on anything but `127.0.0.1`, without revisiting this.
 
+### Why the arr services are not in gluetun's namespace
+
+Anything in gluetun's namespace is "localhost" to qBittorrent and can call its
+API without a login. Prowlarr, Radarr and Sonarr talk to the internet
+(indexers, metadata) and run application code that handles untrusted data, so
+they stay on the compose default network. They reach qBittorrent at
+`gluetun:8081`, which arrives from the Docker bridge, not from `127.0.0.1`
+inside the namespace, so they must use the WebUI login.
+`tests/compose-test.sh` fails if any service other than `qbittorrent` uses
+`network_mode: service:gluetun`. (`sockseek` is in `gluetun-music`'s namespace,
+not gluetun's; see below.)
+
+Their indexer and metadata traffic leaves through the host's address, not the
+VPN. Only the BitTorrent traffic is behind the tunnel.
+
+## Music services
+
+The `music` profile ([Music for the Walkman](music.md)) adds `gluetun-music`,
+`sockseek` and `walkman`. None of them publishes a port.
+
+- **A second tunnel, not gluetun's namespace.** Sockseek talks to the Soulseek
+  network and handles untrusted peers. Anything in gluetun's namespace is
+  "localhost" to qBittorrent and can call its API without a login (see above), so
+  Sockseek gets `gluetun-music` instead: its own ProtonVPN WireGuard tunnel and
+  key, with the same firewall behaviour, and no qBittorrent in it. Soulseek also
+  never uses the host's address.
+- **`walkman` has no network** (`network_mode: none`) and only mounts
+  `MEDIA_ROOT/Music`.
+- **Credentials.** `MEDIA_DIR/config/sockseek/sockseek.conf` holds the Soulseek
+  login and the Spotify client secret and refresh token. It is created by hand,
+  mode `0600`, owned by `MEDIA_UID`, and the container mounts its directory
+  read-only. `install.sh` never writes it.
+- **No whole-share mount.** `sockseek` and `walkman` mount only `MEDIA_ROOT/Music`.
+- **The second key** is a compose secret like the first, in the root-only
+  `MEDIA_DIR/secrets`.
+
+`tests/compose-test.sh` fails if a music service publishes a port, if `sockseek`
+joins any namespace but `gluetun-music`'s, or if `walkman` has a network.
+
 ## Plex Remote Access
 
 Plex runs on the host network. If Remote Access is enabled in Plex (in
@@ -114,7 +157,10 @@ variable in `docker inspect` output. `.env` holds no secrets.
 
 ## File ownership
 
-qBittorrent and Plex run as `MEDIA_UID:MEDIA_GID` (default `100000:100000`),
+qBittorrent, Prowlarr, Radarr, Sonarr and Plex run as `MEDIA_UID:MEDIA_GID` (default `100000:100000`),
 the owner of the media share, so files written by the stack have the same owner
 as the rest of the share and nothing runs as root against it. Plex mounts the
-share read-only.
+share read-only. The share also holds personal data, so no other service
+mounts it whole: qBittorrent mounts only `Torrent`, and Radarr and Sonarr mount
+only `Torrent` and `media`. `tests/compose-test.sh` fails if any service other
+than Plex mounts `MEDIA_ROOT` itself.

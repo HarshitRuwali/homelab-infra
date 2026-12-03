@@ -11,15 +11,18 @@ command on that host. The installer is a dry run unless you pass `--apply`.
 | The media share mounted at `MEDIA_ROOT` (default `/mnt/storage`), with a `Torrent` directory in it | `findmnt /mnt/storage` and `ls /mnt/storage/Torrent` |
 | `/dev/net/tun`, which gluetun needs for WireGuard | `ls -l /dev/net/tun` |
 | root, or a user with `sudo` | The installer runs its privileged steps through `sudo` unless it is already root |
-| `tailscale`, logged in (optional) | `tailscale status`. Without it, or with `--no-tailscale-serve`, the qBittorrent WebUI stays on `127.0.0.1` only |
+| `tailscale`, logged in (optional) | `tailscale status`. Without it, or with `--no-tailscale-serve`, the WebUIs stay on `127.0.0.1` only |
 
 The media share must be owned by `MEDIA_UID:MEDIA_GID` (default
 `100000:100000`), so that downloads get the same owner as the rest of it.
 
 The installer checks all of this before it changes anything and stops with a
-message if a requirement is missing. It also stops if the WebUI port
-(`QBT_WEBUI_PORT`, default `8081`) is already taken by something other than
-this stack.
+message if a requirement is missing. It also stops if a WebUI port is already
+taken by something other than this stack: `QBT_WEBUI_PORT` (default `8081`),
+and the fixed `9696` (Prowlarr), `7878` (Radarr) and `8989` (Sonarr).
+
+Radarr and Sonarr import into `MEDIA_ROOT/media/movies` and
+`MEDIA_ROOT/media/tv`; the installer creates both if they are missing.
 
 ## 1. Review the settings
 
@@ -33,6 +36,17 @@ Settings live in `.env.example`, which the installer copies to
 | `MEDIA_ROOT` | `/mnt/storage` | The media share on the host |
 | `MEDIA_UID`, `MEDIA_GID` | `100000` | Owner of the files on the share |
 | `QBT_WEBUI_PORT` | `8081` | qBittorrent WebUI port, on `127.0.0.1` and the tailnet only |
+| `PLEX_TUNNEL_METRICS_PORT` | `20241` | Plex tunnel metrics port, on `127.0.0.1` only |
+| `PLEX_TUNNEL_MEM_LIMIT` | `128m` | Memory cap for plex-tunnel. The host has no swap; raise it if the service is killed for memory |
+| `GLUETUN_MEM_LIMIT` | `192m` | Memory cap for gluetun. The host has no swap; raise it if the service is killed for memory |
+| `QBT_MEM_LIMIT` | `512m` | Memory cap for qbittorrent. The host has no swap; raise it if the service is killed for memory |
+| `PROWLARR_MEM_LIMIT` | `384m` | Memory cap for prowlarr. The host has no swap; raise it if the service is killed for memory |
+| `RADARR_MEM_LIMIT` | `512m` | Memory cap for radarr. The host has no swap; raise it if the service is killed for memory |
+| `SONARR_MEM_LIMIT` | `512m` | Memory cap for sonarr. The host has no swap; raise it if the service is killed for memory |
+| `FLARESOLVERR_MEM_LIMIT` | `2g` | Memory cap for flaresolverr. The host has no swap; raise it if the service is killed for memory |
+| `GLUETUN_MUSIC_MEM_LIMIT` | `192m` | Memory cap for gluetun-music. The host has no swap; raise it if the service is killed for memory |
+| `SOCKSEEK_MEM_LIMIT` | `1g` | Memory cap for sockseek. The host has no swap; raise it if the service is killed for memory |
+| `WALKMAN_MEM_LIMIT` | `1g` | Memory cap for walkman. The host has no swap; raise it if the service is killed for memory |
 
 To change a value before the first install, edit `.env.example`. After the
 first install, edit `MEDIA_DIR/.env` and run the installer again.
@@ -76,11 +90,11 @@ cd media
 
 1. runs the preflight checks above;
 2. validates `compose.yaml` against a scratch directory holding empty stand-in secrets, before anything is installed, so a broken file never replaces the installed copy;
-3. creates `MEDIA_DIR`, `MEDIA_DIR/secrets` (mode 0700, root) and the `config/plex`, `config/qbittorrent` and `transcode` directories (owned by `MEDIA_UID:MEDIA_GID`);
+3. creates `MEDIA_DIR`, `MEDIA_DIR/secrets` (mode 0700, root) and the `config/plex`, `config/qbittorrent`, `config/prowlarr`, `config/radarr`, `config/sonarr` and `transcode` directories (owned by `MEDIA_UID:MEDIA_GID`), and `media/movies` and `media/tv` on the share if they are missing (plain `mkdir`, no owner or mode, because an exFAT share refuses both);
 4. copies `compose.yaml` to `MEDIA_DIR` and creates `MEDIA_DIR/.env` if it is not there yet;
 5. seeds `MEDIA_DIR/config/qbittorrent/qBittorrent/qBittorrent.conf` if it does not exist (see below);
-6. pulls the images and starts the services whose secrets are in place;
-7. publishes the qBittorrent WebUI on the tailnet with `tailscale serve`, if the VPN key exists and `tailscale` is installed. With `--no-tailscale-serve` it skips that and, if `tailscale` is installed, removes an existing serve for the WebUI port (`tailscale serve --tcp 8081 off`);
+6. pulls the images and starts the services whose secrets are in place, and always Prowlarr, Radarr, Sonarr and FlareSolverr, which need none;
+7. publishes the WebUIs on the tailnet with `tailscale serve` if `tailscale` is installed: qBittorrent's (only if the VPN key exists) and Prowlarr's, Radarr's and Sonarr's. With `--no-tailscale-serve` it skips that and, if `tailscale` is installed, removes an existing serve for each of those ports (for example `tailscale serve --tcp 8081 off`);
 8. verifies the result.
 
 ### The qBittorrent configuration file
@@ -113,17 +127,21 @@ not hold:
 
 - Plex answers on `http://127.0.0.1:32400/identity`.
 - When the VPN key exists: gluetun becomes healthy, its public IPv4 address differs from the host's (the installer stops if it cannot determine the host's address), and the qBittorrent WebUI answers `200` on `127.0.0.1:8081`. Plex and the WebUI are polled for up to about two minutes, since both can take a while to start.
+- Always: Prowlarr, Radarr and Sonarr answer on `127.0.0.1:9696`, `:7878` and `:8989` with `200`, `301`, `302` or `401` (they redirect to a login page), and FlareSolverr answers from inside the `prowlarr` container (`docker exec prowlarr curl http://flaresolverr:8191/`).
 
 To check by hand:
 
 ```bash
-docker compose -p media ps                      # four services running, gluetun healthy
+docker compose -p media ps                      # every service running, gluetun healthy
 docker exec gluetun wget -qO- https://ipv4.icanhazip.com   # the VPN exit address
 curl -4s https://ipv4.icanhazip.com                        # the host's address; must differ from the line above
 ```
 
 Open the qBittorrent WebUI at `http://127.0.0.1:8081` on the host, or over the
-tailnet at the host's tailnet name on port 8081.
+tailnet at the host's tailnet name on port 8081. Prowlarr, Radarr and Sonarr
+are on ports 9696, 7878 and 8989 the same way. They start unconfigured: follow
+[Prowlarr, Radarr and Sonarr](arr.md) to wire them to qBittorrent, an indexer
+and Plex.
 
 If you are moving an existing Plex library and torrents in, do that before the
 first start. See [Migration](migration.md).

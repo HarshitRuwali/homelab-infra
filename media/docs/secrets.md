@@ -1,6 +1,6 @@
 # Secrets
 
-The stack needs two secret files. They live on the host, outside this
+The stack needs two secret files, and the optional music job a third. They live on the host, outside this
 repository, in `MEDIA_DIR/secrets` (default `/opt/media/secrets`). The
 directory is mode `0700` and each file is mode `0600`, owned by `root:root`.
 `install.sh` creates the directory with those permissions and never overwrites
@@ -13,6 +13,7 @@ ticket, a log or a command line.**
 |---|---|---|
 | `plex-tunnel.env` | `plex-tunnel`, as an `env_file` | One line: `TUNNEL_TOKEN=<token>` |
 | `wireguard_private_key` | `gluetun`, as a compose secret | The WireGuard private key, and nothing else |
+| `wireguard_music_private_key` | `gluetun-music`, as a compose secret | Optional: a second WireGuard private key for the music job |
 
 ## plex-tunnel.env
 
@@ -44,6 +45,14 @@ To get it:
 
 Any server will do. gluetun picks a P2P server that supports port forwarding
 itself, because the stack sets `PORT_FORWARD_ONLY=on`.
+
+## wireguard_music_private_key
+
+Optional. Used by `gluetun-music`, the second tunnel of the music job (see
+[Music for the Walkman](music.md)). Same format as `wireguard_private_key`: only the
+`PrivateKey` value, with no prefix and no other lines. Create a separate Proton
+WireGuard configuration for it with NAT-PMP enabled, because one key cannot hold two
+tunnels. Without it, `install.sh` leaves the music tunnel and its timer off.
 
 ## Writing a secret file without exposing it
 
