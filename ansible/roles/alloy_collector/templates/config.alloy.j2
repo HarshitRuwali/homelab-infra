@@ -522,6 +522,59 @@ loki.process "pve_firewall" {
 }
 {% endif %}
 
+{% if alloy_router_syslog_port | default('', true) | string | length > 0 %}
+
+// --- Syslog from the home router (TP-Link ER605) --------------------------
+// The router cannot run Alloy; its "Remote Log" setting sends BSD syslog over
+// UDP. Only the host with alloy_router_syslog_port set opens this (the central
+// node, see group_vars/central), on ONE address, alloy_router_syslog_address:
+// the assert at the top of tasks/main.yml refuses an empty or wildcard value,
+// so the port does not answer on the sandbox leg. It is a separate listener
+// from the firewall's: UDP rather than TCP, another port, other labels.
+//
+// Reference: https://grafana.com/docs/alloy/latest/reference/components/loki/loki.source.syslog/
+// (listener block: `protocol` is "tcp" or "udp"; `syslog_format` is "rfc5424"
+// (default), "rfc3164" or "raw"). Checked against the v1.22.0 tag.
+//
+// A datagram that does not parse in the chosen format is dropped, with only a
+// log line and loki_source_syslog_parsing_errors_total to show for it. If the
+// router's lines turn out not to be valid RFC 3164, set
+// alloy_router_syslog_format to raw: the listener then keeps the line as sent
+// (minus the <PRI> header, which it still reads for the severity).
+//
+// Every stream carries the same static labels, set here, and nothing from the
+// message text: host and role are written explicitly because loki.write's
+// external_labels would otherwise stamp them with THIS host's identity.
+// `level` is the one label taken from the message, and only when it is one of
+// the eight RFC 5424 severity names as Alloy spells them (emergency, alert,
+// critical, error, warning, notice, informational, debug; the short forms
+// emerg, crit, err and info never occur). It comes from the PRI number, which
+// has 8 possible values, so the sender cannot mint streams: at most nine label
+// sets exist.
+loki.relabel "router_syslog" {
+  rule {
+    source_labels = ["__syslog_message_severity"]
+    regex         = "^(emergency|alert|critical|error|warning|notice|informational|debug)$"
+    target_label  = "level"
+    replacement   = "$1"
+  }
+
+  forward_to = []
+}
+
+loki.source.syslog "router" {
+  listener {
+    address       = "{{ alloy_router_syslog_address }}:{{ alloy_router_syslog_port }}"
+    protocol      = "udp"
+    syslog_format = "{{ alloy_router_syslog_format }}"
+    labels        = {job = "er605-syslog", source = "er605", host = "er605", role = "router"}
+  }
+
+  relabel_rules = loki.relabel.router_syslog.rules
+  forward_to    = [loki.write.central.receiver]
+}
+{% endif %}
+
 {% for t in alloy_extra_scrape_targets | default([]) %}
 
 // --- Extra scrape target: {{ t.job }} ({{ t.address }}) ---------------------
