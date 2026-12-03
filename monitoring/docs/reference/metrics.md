@@ -557,6 +557,20 @@ Written by `net-history.py` (the `network_history` role) on the central host to
 | `net_history_run_success` | gauge | none | 1 if the last run succeeded, 0 if Prometheus, Loki or the database failed |
 | `net_history_rows` | gauge | `table` | rows stored in each table of schema `net` in PostgreSQL (`internet_daily`, `lan_daily`, `path_daily`, `wan_daily`, ..., `outage_events`); written only after a successful run, so absent after any failed run (Prometheus, Loki or the database failing) |
 
+### Network history backup
+
+Written by `net-history-backup` (the `network_history` role, off by default, installed
+where `network_history_backup_enabled` is set) to `net-history-backup.prom` on the
+workstation after every nightly run, successful or not.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `net_history_backup_last_run_timestamp_seconds` | gauge | none | Unix time the last run ended |
+| `net_history_backup_last_run_success` | gauge | none | 1 only if the last run dumped, verified and copied off-site, else 0 |
+| `net_history_backup_last_success_timestamp_seconds` | gauge | none | Unix time of the last fully successful run; a failed run keeps the previous value, so it is absent only before the first success; the `fleet-net-history-backup-stale` rule reads it; the deploy seeds it with the deploy time on a host that has no metrics file yet, and switching the backup off removes the file |
+| `net_history_backup_size_bytes` | gauge | none | size of the dump the last run wrote, 0 when the dump failed |
+| `net_history_backup_offsite_copy_success` | gauge | none | 1 when the last run copied the dump to cloud-services and the far side's sha256 matched, else 0 |
+
 The 90-day tier (`prometheus-network.service`) holds the same metrics as the
 central Prometheus for the network dashboards, copied by federation, so it adds
 no metric names of its own except `up{job="federate-central"}` inside that store.

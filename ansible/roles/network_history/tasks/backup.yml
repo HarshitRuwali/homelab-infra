@@ -1,0 +1,224 @@
+---
+# Nightly dump of the history database, copied to cloud-services for the s3-backup
+# module. Runs on the client host; see defaults/main.yml. Fact-free: it needs no
+# gathered facts.
+
+- name: Install the history database backup
+  when: network_history_backup_enabled | bool
+  become: true
+  block:
+    - name: Refuse a backup that has nowhere to go or no reader password
+      ansible.builtin.assert:
+        that:
+          - network_history_client_enabled | bool
+          - network_history_backup_ssh_dest is match('^[A-Za-z0-9._-]+@[A-Za-z0-9._:-]+$')
+          - network_history_backup_ssh_host_fingerprint is match('^SHA256:[A-Za-z0-9+/]+$')
+          - network_history_backup_ssh_key | length > 0
+          - network_history_backup_remote_dir is match('^/[A-Za-z0-9_./-]+$')
+          - network_history_backup_remote_incoming_dir is match('^/[A-Za-z0-9_./-]+$')
+          - network_history_backup_remote_incoming_dir != network_history_backup_remote_dir
+          - not (network_history_backup_remote_incoming_dir | regex_search('^' ~ network_history_backup_remote_dir ~ '(/|$)'))
+          - network_history_backup_dir is match('^/[A-Za-z0-9_./-]+$')
+          - network_history_backup_keep | int >= 1
+          - network_history_backup_remote_keep | int >= 1
+        fail_msg: >-
+          network_history_backup_enabled needs network_history_client_enabled (the reader password
+          and image), network_history_backup_ssh_dest (user@host), network_history_backup_ssh_host_fingerprint
+          (SHA256:... of the cloud-services ed25519 host key), absolute paths with only letters, digits and
+          ._/- in them (the incoming directory must be outside the destination directory, so an interrupted
+          copy is never backed up), and keep counts of at least 1.
+        quiet: true
+
+    # A dedicated key is supported by pointing network_history_backup_ssh_key at it; say so
+    # clearly instead of letting the first nightly run fail on a missing file.
+    - name: Check that the SSH key exists
+      ansible.builtin.stat:
+        path: "{{ network_history_backup_ssh_key }}"
+      register: nh_backup_key
+
+    - name: Fail if the SSH key is missing
+      ansible.builtin.fail:
+        msg: >-
+          network_history_backup_ssh_key {{ network_history_backup_ssh_key }} does not exist on
+          {{ inventory_hostname }}. Create it (ssh-keygen -t ed25519 -N '' -f {{ network_history_backup_ssh_key }}),
+          authorise its .pub on the cloud-services user, or point the variable at an existing key.
+          A key restricted to this copy is described in ansible/docs/reference/playbooks.md.
+      when: not nh_backup_key.stat.exists
+
+    - name: Ensure the backup directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop:
+        - "{{ network_history_backup_dir }}"
+
+    - name: Ensure the backup config directory exists
+      ansible.builtin.file:
+        path: "{{ network_history_backup_config_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The host key is pinned, not trusted on first use. ssh-keyscan only fetches
+    # the key; it is written to known_hosts only when its fingerprint is exactly
+    # the one given in the inventory.
+    - name: Fetch the cloud-services host key
+      ansible.builtin.command:
+        argv:
+          - ssh-keyscan
+          - -t
+          - ed25519
+          - -p
+          - "{{ network_history_backup_ssh_port }}"
+          - "{{ network_history_backup_ssh_dest.split('@')[-1] }}"
+      register: nh_backup_hostkey
+      changed_when: false
+      check_mode: false
+
+    - name: Read the fetched key's fingerprint
+      ansible.builtin.command:
+        argv: [ssh-keygen, -l, -f, "-"]
+        stdin: "{{ nh_backup_hostkey.stdout }}"
+      register: nh_backup_hostkey_fp
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse a host key that is not the pinned one
+      ansible.builtin.assert:
+        that:
+          - nh_backup_hostkey_fp.stdout.split() | length > 1
+          - nh_backup_hostkey_fp.stdout.split()[1] == network_history_backup_ssh_host_fingerprint
+        fail_msg: >-
+          {{ network_history_backup_ssh_dest.split('@')[-1] }} presented a host key whose fingerprint is
+          {{ nh_backup_hostkey_fp.stdout.split()[1] | default('unknown') }}, not
+          {{ network_history_backup_ssh_host_fingerprint }}. Nothing was written. If the host key legitimately
+          changed, read the new fingerprint on the host itself and update the inventory.
+        quiet: true
+
+    - name: Pin the host key
+      ansible.builtin.copy:
+        content: "{{ nh_backup_hostkey.stdout | trim }}\n"
+        dest: "{{ network_history_backup_config_dir }}/known_hosts"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # Only on a host that has never run the backup: seed the series with the deploy
+    # time, so the stale alert (which treats no data as fine) still fires when the
+    # backup never succeeds within its window after being enabled. force: false never
+    # replaces a file the script has written.
+    - name: Seed the last-success metric with the deploy time
+      ansible.builtin.copy:
+        content: |
+          # HELP net_history_backup_last_success_timestamp_seconds Unix time of the last fully successful run (kept across failed runs).
+          # TYPE net_history_backup_last_success_timestamp_seconds gauge
+          net_history_backup_last_success_timestamp_seconds {{ now(utc=true).timestamp() | int }}
+        dest: "{{ network_history_backup_textfile }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Install the backup script
+      ansible.builtin.template:
+        src: net-history-backup.sh.j2
+        dest: "{{ network_history_backup_script }}"
+        owner: root
+        group: root
+        mode: "0755"
+        validate: /usr/bin/bash -n %s
+
+    - name: Install the backup service and timer
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - net-history-backup.service
+        - net-history-backup.timer
+      notify: Reload systemd for net-history
+
+    # The destination directory on cloud-services belongs to the SSH user, so the
+    # nightly copy needs no sudo. s3-backup runs as root and reads it.
+    - name: Create the destination and incoming directories on cloud-services
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ network_history_backup_ssh_dest.split('@')[0] }}"
+        mode: "0700"
+      loop:
+        - "{{ network_history_backup_remote_dir }}"
+        - "{{ network_history_backup_remote_incoming_dir }}"
+      delegate_to: "{{ network_history_backup_remote_host }}"
+
+    - name: Check that s3-backup is told to include that directory
+      ansible.builtin.shell: |
+        set -eu
+        grep -E '^[[:space:]]*EXTRA_BACKUP_PATHS=' /etc/s3-backup/backup.env \
+          | grep -qF -- {{ network_history_backup_remote_dir | quote }}
+      delegate_to: "{{ network_history_backup_remote_host }}"
+      register: nh_backup_s3_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Warn when s3-backup does not include it yet
+      ansible.builtin.debug:
+        msg: >-
+          {{ network_history_backup_remote_host }}: /etc/s3-backup/backup.env does not set EXTRA_BACKUP_PATHS to
+          include {{ network_history_backup_remote_dir }}, so the dump reaches that VM but not S3. Re-run
+          install.sh from s3-backup/ there with the flags you originally installed with, then add the line
+          (s3-backup/docs/operations.md, "Extra paths").
+      when: nh_backup_s3_check.rc != 0
+
+    - name: Flush handlers so the unit files are loaded
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable the backup timer
+      ansible.builtin.systemd:
+        name: net-history-backup.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
+
+# Only where the client is enabled and the backup is not: those are the hosts this could ever
+# have been installed on, so a monitored host with neither never needs sudo for this play.
+- name: Remove the history database backup where it is not enabled
+  when: network_history_client_enabled | bool and not (network_history_backup_enabled | bool)
+  become: true
+  block:
+    - name: Look for an installed backup timer
+      ansible.builtin.stat:
+        path: /etc/systemd/system/net-history-backup.timer
+      register: nh_backup_installed
+
+    - name: Stop and disable the backup timer
+      ansible.builtin.systemd:
+        name: net-history-backup.timer
+        state: stopped
+        enabled: false
+      when: nh_backup_installed.stat.exists and not ansible_check_mode
+
+    # Left behind, the metrics would keep the stale alert evaluating a frozen value.
+    - name: Remove the backup metrics file
+      ansible.builtin.file:
+        path: "{{ network_history_backup_textfile }}"
+        state: absent
+
+    - name: Remove the backup units and script
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/net-history-backup.timer
+        - /etc/systemd/system/net-history-backup.service
+        - "{{ network_history_backup_script }}"
+      when: nh_backup_installed.stat.exists
+      notify: Reload systemd for net-history

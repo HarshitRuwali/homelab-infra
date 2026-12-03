@@ -375,6 +375,26 @@ inventory, not in `host_vars` in git.
 | `network_history_client_image` | `postgres:16-alpine` | the pinned image `nethist` runs `psql` from |
 | `network_history_skill_dirs` | `[.claude/skills, .agents/skills]` | skill directories under the home that get `network-history/SKILL.md` |
 | `network_history_hermes_skill_dir` | `.hermes/skills` | added to the list when it exists on the client |
+| `network_history_backup_enabled` | `false` | **the switch for the off-site backup of the history database**; set it in the client host's local inventory entry (needs `network_history_client_enabled`) |
+| `network_history_backup_dir` | `/var/backups/net-history` | local dumps, root 0700 |
+| `network_history_backup_keep` | `30` | newest dumps kept locally |
+| `network_history_backup_remote_keep` | `14` | newest dumps kept on cloud-services |
+| `network_history_backup_image` | `{{ network_history_client_image }}` | the pinned image `pg_dump` and `pg_restore --list` run from |
+| `network_history_backup_password_file` | `{{ network_history_client_home }}/.config/net-history/reader.password` | the reader password `nethist` already uses |
+| `network_history_backup_statement_timeout` | `"0"` | the `statement_timeout` the dump session sets (the reader role's default is 30 s) |
+| `network_history_backup_container_user` | `"65534:65534"` | the user the dump container runs as; the pgpass file is chowned to it |
+| `network_history_backup_script` | `/usr/local/sbin/net-history-backup` | the installed script |
+| `network_history_backup_config_dir` | `/etc/net-history-backup` | holds the pinned `known_hosts` |
+| `network_history_backup_textfile` | `{{ alloy_textfile_dir }}/net-history-backup.prom` | the metrics file Alloy reads |
+| `network_history_backup_oncalendar` | `"*-*-* 00:30:00 UTC"` | when the dump runs; must be well before `s3-backup.timer` on cloud-services (01:30 UTC plus up to 30 min) |
+| `network_history_backup_random_delay` | `15min` | `RandomizedDelaySec` of the timer |
+| `network_history_backup_ssh_dest` | `""` | **required when enabled**: `user@host` of cloud-services (the user needs no sudo) |
+| `network_history_backup_ssh_host_fingerprint` | `""` | **required when enabled**: `SHA256:...` of its ed25519 host key; the deploy fails when `ssh-keyscan` returns another key, and only a matching key is pinned |
+| `network_history_backup_ssh_port` | `22` | its SSH port |
+| `network_history_backup_ssh_key` | `{{ network_history_client_home }}/.ssh/infra-worker` | the private key the root-run service uses (`IdentitiesOnly`); the deploy fails when the file does not exist; a key made for this copy can be used instead, see [playbooks](playbooks.md#network_history) |
+| `network_history_backup_remote_host` | `cloud-services` | inventory name of that host, where the destination directory is created |
+| `network_history_backup_remote_incoming_dir` | `/var/lib/s3-backup/extra/.incoming-net-history` | where a copy is written before it is moved into place; it must be outside the destination directory (so s3-backup never sees a half-written file); part files older than a day are removed |
+| `network_history_backup_remote_dir` | `/var/lib/s3-backup/extra/net-history` | the destination directory, owned by the SSH user; `EXTRA_BACKUP_PATHS` on cloud-services must include it |
 
 ## OPNsense API exporter
 

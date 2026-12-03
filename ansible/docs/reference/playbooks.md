@@ -18,7 +18,7 @@ A reference list. For what a playbook or a role *is*, see
 | `mirror-usage.yml` | `monitored` | `mirror-usage`, if its script or unit changed | home internet usage per device from the ER605 port mirror (capture, ledger, metrics); inert except where `mirror_usage_enabled` is set |
 | `opnsense-exporter.yml` | `monitored` | the `opnsense-exporter` container, when its compose file changed | OPNsense API metrics; inert except where `opnsense_exporter_enabled` is set |
 | `er605-snmp.yml` | `monitored` | the `er605-snmp` and `er605-poll` containers, when the compose file changed (the poller also when its script changed) | household ISP monitoring from the ER605 over SNMPv3; inert except where `er605_snmp_enabled` is set |
-| `network-history.yml` | `central`, then `monitored` for the client | `prometheus-network` and `grafana-server` (when its datasource file changed) | the 90-day network metrics tier, the permanent PostgreSQL history and its Grafana datasources; `nethist` and the agent skill where `network_history_client_enabled` is set |
+| `network-history.yml` | `central`, then `monitored` for the client | `prometheus-network` and `grafana-server` (when its datasource file changed) | the 90-day network metrics tier, the permanent PostgreSQL history and its Grafana datasources; `nethist` and the agent skill where `network_history_client_enabled` is set; the nightly off-site dump where `network_history_backup_enabled` is set |
 | `dashboards.yml` | `central` | only if the provider config changed | Grafana dashboards; prunes ones deleted from git |
 | `central-alerting.yml` | `central` | **`grafana-server`** | alert rules, Matrix relay |
 | `unattended-upgrades.yml` | `autoupdate` | nothing | patching policy |
@@ -172,6 +172,7 @@ name `network_history_db_host`, which must be in the inventory).
 | Installs the aggregator | `/opt/net-history/net-history.py` and a virtualenv holding the pure-python `pg8000` (pinned); `net-history.service` runs hourly from `net-history.timer` and two minutes after boot. It upserts today and the two days before on every run. The role does not back-fill 90 days: it runs the aggregator once with `--backfill 7` (the central Prometheus keeps 7 days, and the 90-day store starts empty), which also records that a back-fill happened, so the timer's runs stay at three days. To recompute more, run the aggregator by hand with `--backfill N`; each day is taken from the store that covers it best |
 | Writes metrics | `net_history_last_run_timestamp_seconds`, `net_history_run_success` and `net_history_rows{table}` to the textfile directory |
 | Installs `nethist` and the skill | where `network_history_client_enabled` is set: `~/.local/bin/nethist`, the reader password in `~/.config/net-history/reader.password` (copied from the central host, or placed by hand), and `SKILL.md` in `~/.claude/skills/network-history/`, `~/.agents/skills/network-history/` and, when `~/.hermes/skills` exists, `~/.hermes/skills/network-history/` |
+| Backs up the database off-site | where `network_history_backup_enabled` is set (off by default; needs the client): `net-history-backup.timer` runs at 00:30 UTC (up to 15 minutes of jitter, `Persistent=true`), before `s3-backup.timer` on cloud-services starts at 01:30. `/usr/local/sbin/net-history-backup` runs `pg_dump -Fc --schema=net` of `net_history` as `net_history_reader` in a locked-down `postgres:16-alpine` container (the password reaches it only as a 0400 pgpass file in the unit's private runtime directory, never in an argument or the environment; `statement_timeout` is lifted for that session only), verifies the file with `pg_restore --list` and a full decode (`pg_restore -f /dev/null`), moves it into `/var/backups/net-history` atomically, keeps the newest 30, streams it to a part file in `network_history_backup_remote_incoming_dir` (outside every backed-up path, so an interrupted copy is never uploaded; part files older than a day are removed) on cloud-services over SSH (key `network_history_backup_ssh_key`, `BatchMode`, `IdentitiesOnly`, strict host-key checking against `/etc/net-history-backup/known_hosts`), checks its sha256 there, moves it into `network_history_backup_remote_dir` and keeps the newest 14. The deploy pins that host key: `ssh-keyscan` fetches it and it is written only when its fingerprint equals `network_history_backup_ssh_host_fingerprint`. The deploy fails when `network_history_backup_ssh_key` does not exist. It seeds `net-history-backup.prom` with the deploy time on a host that has no such file (so the stale alert counts from the day the backup was enabled), and where the client is enabled but the backup is not it removes the units, the script and that file. It also creates the destination and incoming directories on cloud-services (owned by the SSH user) and warns when `/etc/s3-backup/backup.env` there does not list it in `EXTRA_BACKUP_PATHS`. State is in `net_history_backup_*` metrics and the `fleet-net-history-backup-stale` alert; the restore is in [Retention](https://harshitruwali.github.io/homelab-infra/monitoring/operations/retention/#restore-the-network-history) |
 
 Tables in schema `net` (all documented with `COMMENT`; `SELECT * FROM net.catalog` lists them with an example query each):
 `internet_daily`, `lan_daily`, `path_daily`, `wan_daily` (one row per WAN), `segment_daily`, `segflow_daily`, `client_daily` (Wi-Fi clients of a TP-Link router, and home devices from the port mirror with `router = 'er605-mirror'`; the mirror rows take their `coverage` from the first sample of `mirror_usage_bytes_total`, not from the router metric),
@@ -183,6 +184,28 @@ Enable the client in the workstation's inventory entry (Docker is needed there; 
 ```yaml
 network_history_client_enabled: true
 ```
+
+Enable the off-site backup on the same host, in the gitignored `inventory/hosts.local.yml` (the fingerprint comes from
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` run on cloud-services; the SSH port and the destination directories have defaults in the [variable reference](variables.md)):
+
+```yaml
+network_history_backup_enabled: true
+network_history_backup_ssh_dest: <user>@<cloud-services address>
+network_history_backup_ssh_host_fingerprint: SHA256:<fingerprint>
+```
+
+One-time on cloud-services, from the checkout of `s3-backup/`: re-run `install.sh` with the flags you originally installed with, then add
+`EXTRA_BACKUP_PATHS="/var/lib/s3-backup/extra/net-history"` to `/etc/s3-backup/backup.env` and check `sudo s3-backup preflight`
+([s3-backup operations](https://harshitruwali.github.io/homelab-infra/s3-backup/operations/#extra-paths)). Run the playbook, then
+`sudo systemctl start net-history-backup.service` once and check `journalctl -u net-history-backup.service`.
+
+By default the service uses `network_history_backup_ssh_key` (`~/.ssh/infra-worker`), the key already used for Ansible. To give
+this copy a key of its own, create one on the workstation (`ssh-keygen -t ed25519 -N '' -f ~/.ssh/net-history-backup`), append its
+`.pub` to the cloud-services user's `authorized_keys` prefixed with `restrict,from="<workstation address>"` (`restrict` turns off
+port, agent and X11 forwarding and the pty; `from` limits the source), and set `network_history_backup_ssh_key` to the private
+file. A `command=` forced command is not usable yet: the copy sends a different shell command every night (it carries the
+checksum), so pinning it needs a receiver script on cloud-services that is not part of this change. The deploy does not edit
+`authorized_keys`.
 
 Coverage: neither Prometheus store reaches back past its first sample, so for every table and day `net-history` computes the value
 from the store that covers most of that day (the 90-day store wins ties; `--central-prometheus` is the other one) and stores the

@@ -1,0 +1,17 @@
+# Managed by ansible/roles/network_history. Do not edit by hand.
+[Unit]
+Description=Nightly net-history dump and off-site copy
+
+[Timer]
+# {{ network_history_backup_oncalendar }}, plus up to {{ network_history_backup_random_delay }} of jitter. The s3-backup timer on
+# cloud-services (which runs on UTC) starts at 01:30 (up to 30 min of jitter, so by 02:00) and uploads whatever is
+# in the extra directory then. The dump takes seconds, so starting here leaves about an hour of
+# margin for a slow run or an SSH retry, and the copy lands before the upload reads it.
+OnCalendar={{ network_history_backup_oncalendar }}
+RandomizedDelaySec={{ network_history_backup_random_delay }}
+# Catch up after downtime instead of skipping a night.
+Persistent=true
+Unit=net-history-backup.service
+
+[Install]
+WantedBy=timers.target
