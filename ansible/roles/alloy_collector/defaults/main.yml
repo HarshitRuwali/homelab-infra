@@ -79,6 +79,12 @@ alloy_router_syslog_address: ""
 # Switch to it if the router's lines turn out not to be valid RFC 3164.
 alloy_router_syslog_format: rfc3164
 
+# Derived, not a setting: true when the router listener is on and its port is
+# below 1024, which needs the CAP_NET_BIND_SERVICE drop-in (tasks/main.yml).
+alloy_router_syslog_low_port: >-
+  {{ (alloy_router_syslog_port | default('', true) | string | length) > 0
+     and (alloy_router_syslog_port | int) < 1024 }}
+
 # Rule labels (field 4 of a filterlog line) whose lines are dropped on arrival
 # at the syslog listener. For volume that carries no decision, such as the
 # firewall's own outbound traffic. Empty keeps everything. Set it in

@@ -207,6 +207,34 @@
   when: alloy_gomemlimit_effective_mib | int == 0
   notify: Restart alloy
 
+# --- Router syslog on a port below 1024 -----------------------------------
+# Some routers (the ER605) send their log to UDP 514 and have no port setting.
+# Alloy runs as the unprivileged alloy user, so the unit gets one ambient
+# capability, CAP_NET_BIND_SERVICE: binding low ports, nothing else. Present
+# only while the router listener uses such a port.
+- name: Let Alloy bind the router syslog port below 1024
+  ansible.builtin.copy:
+    content: |
+      # Managed by ansible/roles/alloy_collector.
+      #
+      # The router syslog listener uses UDP {{ alloy_router_syslog_port }}, below 1024.
+      # Set by alloy_router_syslog_port; removed when it is 1024 or above, or empty.
+      [Service]
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+    dest: /etc/systemd/system/alloy.service.d/30-bind-low-port.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: alloy_router_syslog_low_port | bool
+  notify: Restart alloy
+
+- name: Remove the low-port drop-in when no listener needs it
+  ansible.builtin.file:
+    path: /etc/systemd/system/alloy.service.d/30-bind-low-port.conf
+    state: absent
+  when: not (alloy_router_syslog_low_port | bool)
+  notify: Restart alloy
+
 # Alloy's WAL and storage path are created by the packaged unit as the alloy
 # user. Once the unit runs as root, root-owned WAL segments appear alongside
 # them. Root can still write those, so nothing breaks now; the hazard is only

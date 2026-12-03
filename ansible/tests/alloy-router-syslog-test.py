@@ -14,7 +14,8 @@ Layer one renders config.alloy.j2 with jinja2 the way Ansible does and checks:
     from __syslog_message_severity, allowed only for the eight RFC names
   * raw keeps the same pipeline (the listener still reads the PRI header)
   * the tasks assert refuses an empty or wildcard address, and group_vars/central
-    sets 5515 on 10.10.0.129
+    sets 514 on 10.10.0.129, and a port below 1024 (only) gets the
+    CAP_NET_BIND_SERVICE drop-in
   * alloy.env.j2 enables the experimental stability level only for raw
 
 Layer two (needs the `alloy` binary; skipped, loudly, without it) runs
@@ -91,15 +92,15 @@ def test_text():
 
     full = (ROLE / "templates" / "config.alloy.j2").read_text()
     check("0.0.0.0:{{ alloy_router" not in full and "0.0.0.0" not in render_router(
-        alloy_router_syslog_port=5515, alloy_router_syslog_address="10.10.0.129"),
+        alloy_router_syslog_port=514, alloy_router_syslog_address="10.10.0.129"),
           "the router listener must not contain 0.0.0.0")
 
     off = render_router()
     check("loki.source.syslog" not in off and "er605" not in off, "an empty port still renders a router listener")
     check("loki.source.syslog" not in render_router(alloy_router_syslog_port=""), "empty port renders a listener")
 
-    on = render_router(alloy_router_syslog_port=5515, alloy_router_syslog_address="10.10.0.129")
-    check('address       = "10.10.0.129:5515"' in on, "the listener does not bind the configured address and port")
+    on = render_router(alloy_router_syslog_port=514, alloy_router_syslog_address="10.10.0.129")
+    check('address       = "10.10.0.129:514"' in on, "the listener does not bind the configured address and port")
     check('protocol      = "udp"' in on, "the listener is not udp")
     check('syslog_format = "rfc3164"' in on, "the listener does not use the chosen syslog_format")
     check('labels        = {job = "er605-syslog", source = "er605", host = "er605", role = "router"}' in on,
@@ -124,10 +125,10 @@ def test_text():
           "__syslog_message_msg" not in on, "a router label is built from free text")
 
     # The other formats.
-    r5424 = render_router(alloy_router_syslog_port=5515, alloy_router_syslog_address="10.10.0.129",
+    r5424 = render_router(alloy_router_syslog_port=514, alloy_router_syslog_address="10.10.0.129",
                           alloy_router_syslog_format="rfc5424")
     check('syslog_format = "rfc5424"' in r5424, "rfc5424 is not rendered")
-    raw = render_router(alloy_router_syslog_port=5515, alloy_router_syslog_address="10.10.0.129",
+    raw = render_router(alloy_router_syslog_port=514, alloy_router_syslog_address="10.10.0.129",
                         alloy_router_syslog_format="raw")
     check('syslog_format = "raw"' in raw and "loki.process" not in raw and "forward_to    = [loki.write.central.receiver]" in raw,
           "raw is not wired straight to loki.write.central")
@@ -145,7 +146,7 @@ def test_text():
         out = e.from_string(envfile).render(alloy_listen_addr="127.0.0.1:12345", alloy_gomemlimit_effective_mib=96,
                                             alloy_config_path="/c", monitor_hostname="h", monitor_role="r",
                                             prometheus_remote_write_url="u", loki_write_url="l",
-                                            collector_basic_auth_required=False, alloy_router_syslog_port=5515,
+                                            collector_basic_auth_required=False, alloy_router_syslog_port=514,
                                             alloy_router_syslog_format=fmt)
         check(("--stability.level=experimental" in out) == flag,
               fmt + ": experimental stability flag " + ("missing" if flag else "present"))
@@ -157,8 +158,26 @@ def test_text():
 
     central = (ANSIBLE / "inventory" / "group_vars" / "central" / "main.yml").read_text()
     gv = yaml.safe_load(central)
-    check(gv.get("alloy_router_syslog_port") == 5515, "group_vars/central does not set alloy_router_syslog_port: 5515")
+    check(gv.get("alloy_router_syslog_port") == 514, "group_vars/central does not set alloy_router_syslog_port: 514")
+
+    # The low-port drop-in: the derived flag is true only for a set port below
+    # 1024, and the tasks write the drop-in on it and remove it otherwise.
+    role_defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
+    flag = role_defaults.get("alloy_router_syslog_low_port", "")
+    for port, want in ((514, "True"), ("514", "True"), (1023, "True"), (1024, "False"), (5515, "False"), ("", "False")):
+        got = env().from_string(flag).render(alloy_router_syslog_port=port).strip()
+        check(got == want, f"alloy_router_syslog_low_port for port {port!r} is {got!r}, want {want}")
+    check("AmbientCapabilities=CAP_NET_BIND_SERVICE\n" in tasks and "30-bind-low-port.conf" in tasks,
+          "tasks/main.yml does not write the CAP_NET_BIND_SERVICE drop-in")
+    block = tasks.split("- name: Let Alloy bind the router syslog port below 1024")[-1].split("- name: Remove the low-port drop-in")[0]
+    caps = [l.strip() for l in block.splitlines() if "Capabilit" in l or "User=" in l]
+    check(caps == ["AmbientCapabilities=CAP_NET_BIND_SERVICE"],
+          f"the low-port drop-in must grant CAP_NET_BIND_SERVICE and nothing else, has {caps}")
+    check("when: alloy_router_syslog_low_port | bool" in tasks and "when: not (alloy_router_syslog_low_port | bool)" in tasks,
+          "the low-port drop-in is not tied to alloy_router_syslog_low_port both ways")
     check(gv.get("alloy_router_syslog_address") == "10.10.0.129", "group_vars/central does not bind 10.10.0.129")
+    check(gv.get("alloy_router_syslog_format") == "raw",
+          "group_vars/central must set alloy_router_syslog_format: raw (the ER605's lines are not RFC 3164 to Alloy)")
     check(gv.get("alloy_syslog_listener_port") == 5514, "the firewall listener port changed")
 
 
