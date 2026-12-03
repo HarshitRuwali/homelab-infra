@@ -1,4 +1,22 @@
 ---
+# Refuse a router syslog listener that would bind a wildcard address. The
+# template cannot fail a render in plain Jinja, so the check lives here and
+# runs before anything is changed on the host.
+- name: Check the router syslog listener settings
+  ansible.builtin.assert:
+    that:
+      - (alloy_router_syslog_port | string) is match('^[1-9][0-9]{0,4}$')
+      - (alloy_router_syslog_port | int) <= 65535
+      - (alloy_router_syslog_address | string) is match('^([0-9]{1,3}\\.){3}[0-9]{1,3}$')
+      - (alloy_router_syslog_address | string) != '0.0.0.0'
+      - alloy_router_syslog_format in ['rfc3164', 'rfc5424', 'raw']
+    fail_msg: >-
+      alloy_router_syslog_port needs alloy_router_syslog_address set to ONE
+      specific IPv4 address (never 0.0.0.0, :: or empty: the listener must not
+      answer on the sandbox leg) and alloy_router_syslog_format must be rfc3164,
+      rfc5424 or raw.
+  when: (alloy_router_syslog_port | default('', true) | string | length) > 0
+
 - name: Configure the Grafana APT repository
   ansible.builtin.include_tasks: repo.yml
 

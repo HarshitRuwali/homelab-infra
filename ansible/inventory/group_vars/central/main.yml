@@ -16,6 +16,16 @@ alloy_enable_docker: false
 # roles/alloy_collector/defaults/main.yml for why the port is not 1514.
 alloy_syslog_listener_port: 5514
 
+# UDP syslog from the home router (TP-Link ER605 at 10.10.0.1): its "Remote
+# Log" setting points at 10.10.0.129:5515. 5515 rather than 514 because the
+# collector runs as an unprivileged user and cannot bind below 1024, and not
+# 5514, which is the firewall's TCP listener above. The listener binds the
+# home-LAN address only, so it does not answer on the sandbox leg
+# (10.10.50.185). Streams carry job="er605-syslog". See
+# monitoring/docs/monitoring/routers.md.
+alloy_router_syslog_port: 5515
+alloy_router_syslog_address: 10.10.0.129
+
 # The firewall's metrics. OPNsense is FreeBSD and outside Ansible, so this
 # host scrapes it: the os-node_exporter plugin on its LAN address (a LAN rule
 # lets only this host reach port 9100), and the opnsense-exporter container
