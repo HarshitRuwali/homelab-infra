@@ -218,9 +218,13 @@ nothing else. The setting and the vault name are kept in the browser's
 ## File access
 
 - Only files under a vault root are served. Ids are resolved after following
-  symlinks, so a symlink that points out of the vault returns `404`.
+  symlinks, so a symlink that points out of the vault returns `404` and is not
+  listed in the file tree.
 - Hidden files and folders (any path part starting with `.`) are never listed
-  and never served, and `..` is rejected.
+  and never served, and `..` is rejected. The check applies to the symlink's
+  target as well as to the name asked for, so a visible symlink to a hidden file
+  returns `404`.
+- An id containing a NUL byte returns `404`.
 - Only a fixed list of file types is served: Markdown, HTML, SVG, common image
   formats, and plain-text sources such as `.txt`, `.json`, `.yaml`, `.py`, `.sh`
   and `.d2`, plus `.zip` archives. An archive is sent as
