@@ -294,6 +294,36 @@ Links at the top open [Internet and Usage](#internet-and-usage),
     Beyond that, the firewall's ledger keeps hourly pair totals and the top
     host pairs per day for good: `segflows.py --report pairs|hosts|hour|day`.
 
+## OPNsense
+
+`uid: opnsense`: the OPNsense firewall (VM 100). Default range 24 hours. The
+`$segment` picker filters the Internet per VM row. Metrics come from the
+`os-node_exporter` plugin (job `opnsense-node`, which also carries the
+`segflows` counters) and `opnsense-exporter` (job `opnsense-api`) on the central
+Prometheus (7 days); logs from the firewall's syslog in Loki (30 days). See
+[Routers and firewall](routers.md#opnsense).
+
+| Row | Panels | Query intent |
+|---|---|---|
+| Overview | API exporter, Node exporter, Uptime, CPU, Memory, pf states, mbuf clusters, Services stopped, Internet out and in over the range, Blocked packets, TCP connections, ARP entries, Pending package updates, CPU and load, pf states | exporter health from `up{job=~"opnsense-(api\|node)"}`, never `opnsense_up` (always 0 on OPNsense 26.7); memory is active plus wired over the total; pf states and mbufs as a share of their limits |
+| Interfaces | Traffic in and out per interface, Bytes per interface in the selected range, Errors per interface | `opnsense_interfaces_*` per OPNsense interface label (WAN, LAN, TENANT, DMZ, LAB, LEASE) |
+| Internet per VM | Internet per VM in the selected range, Internet rate (top 10 VMs), Hourly internet per VM, Internet per segment | `opnsense_segflow_host_internet_bytes_total` per `host`, `name`, `segment` and `direction`: internet bytes per homelab VM before NAT |
+| Firewall | Blocked and passed packets per interface, Top blocked sources, Top blocked destinations | `opnsense_firewall_*_ipv4_*_packets` with `vtnetN` renamed to the segment; the top tables parse `{job="filterlog",action="block"}` |
+| DNS (Unbound) | Queries per client, Top queried names, Answers by code, Unbound uptime | Unbound's query log, `{job="unbound"}`, answered queries only |
+| Services, gateways and cron | Services, Gateways, Cron jobs, TCP connections by state, UDP and ICMP drops | the exporter's service, gateway and cron tables; gateway monitoring is off, so there is no RTT or loss |
+| Segments | Traffic between segments (top 10), segflows lag, Hosts accounted, Last segflows run | `opnsense_segflow_*`; every pair and the history are on [Inter-LAN](#inter-lan) |
+| Logs | Blocked by the firewall, Suricata, pfstats limit hits and bans | raw filterlog and Suricata lines; `{job="pfstats"} \| logfmt` for the limit counters |
+
+Links at the top open [Inter-LAN](#inter-lan), [Internet and Usage](#internet-and-usage)
+and [Suricata Alerts](#suricata-alerts).
+
+!!! info "Internet per VM starts on 2026-12-04"
+    The per-VM counters began when `segflows.py` gained them. Before that the
+    homelab is only visible as one client (`10.10.0.114`) on the home LAN
+    dashboards. The permanent hourly history per VM is on the firewall:
+    `segflows.py --report internet-hosts`. A VM with a static address and no
+    DHCP reservation or host override on the firewall has no name.
+
 ## Home ISP
 
 The household internet and the ER605 router behind it: usage, quality, router
