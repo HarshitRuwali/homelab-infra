@@ -253,6 +253,9 @@ class Library:
                             kind = KINDS.get(os.path.splitext(name)[1].lower())
                             if kind in (None, "asset"):
                                 continue
+                            # List a symlink only when resolve() would open it.
+                            if e.is_symlink() and self.resolve(prefix + rel + name) is None:
+                                continue
                             st = e.stat()
                         except OSError:
                             continue
@@ -267,10 +270,13 @@ class Library:
         for root in self.roots:
             if root.name != root_name or not rel:
                 continue
-            if any(part.startswith(".") or part == ".." for part in Path(rel).parts):
+            if "\0" in rel or any(part.startswith(".") or part == ".." for part in Path(rel).parts):
                 return None
             p = (root / rel).resolve()
             if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+                return None
+            # The target, not only the name asked for: a symlink must not lead to a hidden file.
+            if any(part.startswith(".") for part in p.relative_to(root).parts):
                 return None
             return p
         return None
@@ -1215,7 +1221,9 @@ def parse_canvas(text):
         ids.add(n["id"])
     edges = []
     for e in (data.get("edges") if isinstance(data.get("edges"), list) else [])[:CANVAS_MAX_EDGES]:
-        if isinstance(e, dict) and e.get("fromNode") in ids and e.get("toNode") in ids:
+        # Only string ends: an unhashable one (a list or an object) must drop the edge, not raise.
+        if isinstance(e, dict) and isinstance(e.get("fromNode"), str) and isinstance(e.get("toNode"), str) \
+                and e["fromNode"] in ids and e["toNode"] in ids:
             edges.append(e)
     return nodes, edges
 
