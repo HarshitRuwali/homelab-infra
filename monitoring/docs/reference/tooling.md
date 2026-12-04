@@ -214,3 +214,40 @@ edited expression in Grafana Explore first.
 `.github/workflows/checks.yml` runs only the release checks and
 `deploy-docs.yml` only builds the docs, so neither runs this test: run it by
 hand before pushing a change to these files.
+
+## Checking every alert rule, dashboard and Compose file
+
+Two scripts under `monitoring/tests/` run from the repository root. Neither
+contacts a host.
+
+```bash
+python3 -I monitoring/tests/alert-rules-test.py
+bash monitoring/tests/config-consistency-test.sh
+```
+
+`alert-rules-test.py` checks each rule, dashboard and Compose service as a
+finite set, so a pass covers every one of them. It covers:
+
+- rule structure: unique uids and titles, valid `refId` references, provisioned
+  datasources, group intervals the evaluator accepts
+- Go templates in annotations (only `$labels`, `$values` and `$value` expand)
+  and in labels (`.Labels.x`, never `$`), and no backticks in annotations
+- the fixes that shaped the rules: hypervisor-scoped hardware queries, the one
+  fan exclusion regex shared by rules and dashboards, the LXC exclusions of
+  the load rule, Compose-only container alerts, the drop and workstation
+  thresholds, and the sid 2003068 split
+- routing: every policy receiver, mute interval and message template exists,
+  the mute window never crosses midnight, the security route is first, and
+  every rule file is listed in `grafana_alerting_static_files`
+- that every metric a rule reads, other than the node, cAdvisor and nvidia
+  families, is written by something in the repository
+- dashboards: valid JSON, unique uids, refresh no faster than 30s, one host
+  per host dashboard, and a host name that exists elsewhere in the repository
+- Compose: loopback port binds that do not collide, pinned images, every
+  variable documented in `.env.example`
+
+It needs PyYAML and runs itself in a `python:3.12-slim` container when PyYAML
+is missing. `MONITORING_ROOT` and `REPO_ROOT` point it at another copy of the
+tree. It does not run a PromQL or LogQL query. `config-consistency-test.sh`
+runs `promtool` from the Prometheus image named in `docker-compose.yml` when
+that image is present locally.
