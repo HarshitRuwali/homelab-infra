@@ -59,7 +59,7 @@ systemd/                     nightly backup timer, monthly restore-drill timer
 aws/                         IAM policies, lifecycle rules, TLS-only bucket policy
 docs/                        the MkDocs site published to GitHub Pages
 docs/requirements.txt        pinned MkDocs toolchain
-tests/                       smoke test (mocked docker) + secret-parser test (real image)
+tests/                       smoke test (mocked docker), secret-parser test (real image), property checks
 ```
 
 ## Tests
@@ -69,7 +69,16 @@ tests/                       smoke test (mocked docker) + secret-parser test (re
 ./tests/secret-parse-test.sh       # secret parsing, against the real runner image
 ./tests/docs-consistency-test.sh   # the docs still match the code
 ./tests/deploy-test.sh             # install.sh --check, and the automatic warning on every command
+python3 -I tests/properties-test.py   # properties over whole input sets; needs docker for the restic check
 ```
+
+`tests/properties-test.py` runs the exact `forget` arguments of `restic_retention`
+through a real restic against a real repository (retention must delete old
+snapshots and touch no other host's or tag's), and checks the Immich comparison
+modes, dump completeness (every truncation refused), staging pruning against a
+model, scratch-container cleanup, and cross-file invariants such as the S3
+lifecycle prefixes matching the prefixes the code writes. `NO_DOCKER=1` skips
+the restic check.
 
 The suite mocks `docker` and runs the real orchestrator end to end. It asserts
 the phase ordering, that maintenance mode is entered exactly once and always
