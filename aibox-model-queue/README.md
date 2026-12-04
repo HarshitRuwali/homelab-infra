@@ -20,9 +20,9 @@ MODEL_PROXY_HOST=127.0.0.1,100.88.214.113 ./install.sh   # ubuntu-dev: loopback 
 Then point clients at `http://127.0.0.1:8099/v1`. Status:
 `curl -s localhost:8099/_proxy/status`.
 
-Tests (need only `aiohttp`):
+Tests (need `aiohttp` and `hypothesis`):
 
 ```bash
 docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
-  'pip install -q aiohttp && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
+  'pip install -q aiohttp hypothesis && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
 ```
