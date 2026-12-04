@@ -105,6 +105,23 @@ or in [`docs/`](docs/index.md):
 - [Reference](docs/reference/index.md), guest specs, ports, licences
 - [Security](docs/security.md), this stack's own posture
 
+## Tests
+
+```bash
+./tests/run.sh                     # everything below
+python3 -I tests/config-test.py    # the installers, upgrade and provisioning scripts against shims, and the docs
+./tests/properties-test.sh         # Hypothesis properties: segflows, the Wazuh cleanup, _configure.py
+```
+
+`config-test.py` needs only python3 and bash. It runs every installer script
+against shims that log each call and change nothing, so it checks what the
+scripts would do to a host: dry runs, the upgrade preflight and holds, agent
+group creation, HTTPS-only downloads, and the guest table against the docs.
+`properties-test.sh` runs in a `python:3.12-slim` container (or a python3 that
+has `hypothesis` and `pyyaml`) and installs nothing on the host.
+`PROP_EXAMPLES=N` changes the example count. `SECURITY_DIR_UNDER_TEST` points
+either test at another copy of the module, for example the code before a fix.
+
 ## Licences
 
 Suricata, CrowdSec, Wazuh, AdGuard Home and Greenbone are all open source. Per-tool licences are in
