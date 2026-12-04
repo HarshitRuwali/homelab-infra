@@ -536,6 +536,10 @@ permanent ledger: [Routers and firewall](../monitoring/routers.md#inter-segment-
 | `opnsense_segflow_last_run_timestamp_seconds` | gauge | none | Unix time the last run finished |
 | `opnsense_segflow_run_duration_seconds` | gauge | none | how long the last run took |
 | `opnsense_segflow_lag_seconds` | gauge | none | now minus the receive time of the newest flow processed |
+| `opnsense_segflow_host_internet_bytes_total` | counter | `segment`, `host`, `name`, `direction` | bytes between one internal host (`LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE`) and the internet, before NAT; `direction` is `upload` (the host is the source) or `download`; `name` from the firewall's DHCP reservations, host overrides and dnsmasq leases, empty when it has none; hosts past the cap are `host="other"` |
+| `opnsense_segflow_host_internet_packets_total` | counter | `segment`, `host`, `name`, `direction` | packets of the same flows |
+| `opnsense_segflow_host_internet_hosts` | gauge | none | distinct internal hosts with their own series (at most 512) |
+| `opnsense_segflow_host_internet_capped` | gauge | none | 1 once a host beyond the cap was counted under `other` |
 | `opnsense_segflow_capture_interfaces` | gauge | `interface`, `segment` | 1 for each interface that has a NetFlow capture node; `segment` is the OPNsense interface label (`TENANT`, `LEASE`, `WAN`, ...) |
 
 Segment values: `LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE` (the firewall's own

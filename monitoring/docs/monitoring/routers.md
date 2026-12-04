@@ -10,7 +10,7 @@ cannot run Alloy.
 |---|---|---|---|---|
 | TP-Link Archer C5 (remote site) | `tplink-router-poll` on skullsaints ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#tplink_router_poll)) | per-client usage, connections, Wi-Fi quality, the router's own log, a permanent usage ledger | [Router TPLink Blr](dashboards.md#router-tplink-blr) | live |
 | Internet probe (every site) | `internet-probe` on rpi5 (home), skullsaints (blr) and ubuntu-dev (homelab) | whether the internet is reachable, outage start, end, cause and duration, probe latency | [Internet and Usage](dashboards.md#internet-and-usage) | live once deployed |
-| OPNsense (VM 100) | the `os-node_exporter` plugin, and `opnsense-exporter` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#opnsense_exporter)) | host metrics, traffic per interface, firewall pass and block, states, gateways, services, firmware, Unbound | Prometheus jobs `opnsense-node`, `opnsense-api` | live; dashboard planned |
+| OPNsense (VM 100) | the `os-node_exporter` plugin, and `opnsense-exporter` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#opnsense_exporter)) | host metrics, traffic per interface, firewall pass and block, states, gateways, services, firmware, Unbound | Prometheus jobs `opnsense-node`, `opnsense-api` | live; dashboard [OPNsense](dashboards.md#opnsense) |
 | OPNsense logs | syslog to the central Alloy | `filterlog`, Suricata, Unbound queries | Loki, [Suricata Alerts](dashboards.md#suricata-alerts) | live (before this page) |
 | ER605 (home router) | `er605_snmp` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#er605_snmp)): SNMPv3 through a local snmp_exporter, and a poller | household internet totals, hourly usage ledger, PPPoE reconnects, router reboots, CPU per core, memory, interface state | [Home ISP](dashboards.md#home-isp), Prometheus `er605_*` | live once the role is deployed; see [ER605](#er605-home-router) |
 | ER605 web API | a poller like the TP-Link one | every DHCP client and when it joined and left, its log | | planned |
@@ -247,6 +247,23 @@ things:
   pruned and its size is bounded by design: 24 rows per pair per day plus at
   most 50 host-pair rows per pair per day.
 
+**Internet per VM.** Every homelab VM reaches the internet through the
+firewall's NAT, so past the firewall (on the ER605 and the home port mirror)
+the whole homelab is one client, `10.10.0.114`. The capture is on the internal
+interfaces, where a flow still carries the VM's private address, so a flow
+between an internal segment (`LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE`) and
+`INTERNET` is also added to that host: `upload` when the host is the source,
+`download` when it is the destination. That gives
+`opnsense_segflow_host_internet_bytes_total` (and `_packets_total`) per
+`segment`, `host` and `direction`, with a `name` label read from the firewall's
+own `config.xml` (dnsmasq hosts, Kea reservations, Unbound host overrides, ISC
+static maps), then from its dnsmasq lease file (`/var/db/dnsmasq.leases`) for
+hosts with a dynamic lease; empty when none. Hourly rows per host go to the ledger table
+`host_internet_hourly`, never pruned. At most 512 hosts get their own series;
+later ones are counted under `host="other"` of their segment and
+`opnsense_segflow_host_internet_capped` turns 1. Flows to the home LAN, the
+tailnet or another segment are not internet and are not counted here.
+
 A routed flow between two captured interfaces is exported twice, once by the
 NetFlow node of each interface (ingress on the source side, egress on the
 destination side), with the same 5-tuple and the same in and out interfaces. A
@@ -309,10 +326,11 @@ which interfaces NetFlow captures: run the capture step above first.
 /usr/local/sbin/segflows.py --report hosts --days 7 --segment DMZ   # top host pairs
 /usr/local/sbin/segflows.py --report hour --days 1              # hourly rows
 /usr/local/sbin/segflows.py --report day --days 30              # daily totals per pair
+/usr/local/sbin/segflows.py --report internet-hosts --days 1    # internet bytes per VM, largest first
 ```
 
 Times are Asia/Kolkata. `--segment X` keeps pairs where `X` is the source or
-the destination. Reports read the ledger only and change nothing.
+the destination (for `internet-hosts`, hosts in `X`). Reports read the ledger only and change nothing.
 
 !!! warning "What it cannot see"
     Only traffic that crosses a NetFlow-captured firewall interface is a flow.
@@ -323,7 +341,8 @@ the destination. Reports read the ledger only and change nothing.
     Per-device home traffic comes from the [ER605 port mirror](#per-device-usage-port-mirror).
 
 The [Inter-LAN dashboard](dashboards.md#inter-lan) shows the result next to the
-inter-site connectivity probes. `ansible/tests/segflows-test.py` runs the
+inter-site connectivity probes; internet per VM is on the
+[OPNsense dashboard](dashboards.md#opnsense). `ansible/tests/segflows-test.py` runs the
 script on fixture flows.
 
 ## ER605 (home router)
