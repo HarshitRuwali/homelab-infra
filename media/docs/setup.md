@@ -43,7 +43,7 @@ Settings live in `.env.example`, which the installer copies to
 | `RADARR_MEM_LIMIT` | `512m` | Memory cap for `radarr` |
 | `SONARR_MEM_LIMIT` | `512m` | Memory cap for `sonarr` |
 | `FLARESOLVERR_MEM_LIMIT` | `2g` | Memory cap for `flaresolverr` |
-| `GLUETUN_MUSIC_MEM_LIMIT` | `192m` | Memory cap for `gluetun-music` |
+| `GLUETUN_MUSIC_MEM_LIMIT` | `192m` | Memory cap for `gluetun-music` (the second tunnel: FlareSolverr, the arr apps' proxy, Sockseek) |
 | `SOCKSEEK_MEM_LIMIT` | `1g` | Memory cap for `sockseek` |
 | `WALKMAN_MEM_LIMIT` | `1g` | Memory cap for `walkman` |
 | `PLEX_TUNNEL_METRICS_PORT` | `20241` | Loopback port of the `plex-tunnel` metrics endpoint that its healthcheck queries |
@@ -127,7 +127,7 @@ not hold:
 
 - Plex answers on `http://127.0.0.1:32400/identity`.
 - When the VPN key exists: gluetun becomes healthy, its public IPv4 address differs from the host's (the installer stops if it cannot determine the host's address), and the qBittorrent WebUI answers `200` on `127.0.0.1:8081`. Plex and the WebUI are polled for up to about two minutes, since both can take a while to start.
-- Always: Prowlarr, Radarr and Sonarr answer on `127.0.0.1:9696`, `:7878` and `:8989` with `200`, `301`, `302` or `401` (they redirect to a login page), and FlareSolverr answers from inside the `prowlarr` container (`docker exec prowlarr curl http://flaresolverr:8191/`).
+- Always: `gluetun-music` becomes healthy and its public IPv4 address differs from the host's, Prowlarr, Radarr and Sonarr answer on `127.0.0.1:9696`, `:7878` and `:8989` with `200`, `301`, `302` or `401` (they redirect to a login page), and FlareSolverr answers from inside the `prowlarr` container (`docker exec prowlarr curl http://gluetun-music:8191/`). The apps' own proxy setting is not checked: see [step 9 in Prowlarr, Radarr and Sonarr](arr.md#9-route-the-apps-through-the-vpn).
 
 To check by hand:
 

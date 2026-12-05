@@ -1,5 +1,6 @@
 # Media stack: Plex, qBittorrent behind a ProtonVPN WireGuard tunnel, and the
-# Prowlarr, Radarr, Sonarr and FlareSolverr automation around them.
+# Prowlarr, Radarr, Sonarr and FlareSolverr automation around them, which leaves
+# the host through a second ProtonVPN tunnel. Only Plex uses the host address.
 #
 # Deployed by ./install.sh into MEDIA_DIR (default /opt/media) on the
 # cloud-services VM. Every value that differs per host lives in .env, so this
@@ -20,13 +21,17 @@
 #                  127.0.0.1:8989. install.sh puts each on the tailnet with
 #                  `tailscale serve`. They are on the compose default network,
 #                  not in gluetun's namespace (see the comment on prowlarr).
-#   flaresolverr   no published port. Only prowlarr reaches it, by name, on
-#                  the compose default network.
-#   gluetun-music  music profile only. A second ProtonVPN tunnel for Soulseek,
-#                  with its own key. Publishes nothing. sockseek (one-shot,
-#                  network_mode service:gluetun-music) is the only client in it,
-#                  and walkman (one-shot) has no network at all. Neither is in
-#                  gluetun's namespace, where 127.0.0.1 drives qBittorrent.
+#                  Their outbound traffic goes through gluetun-music's HTTP
+#                  proxy, set in each app's own Settings (docs/arr.md).
+#   flaresolverr   no published port. It shares gluetun-music's namespace, so
+#                  its browser fetches exit through that tunnel, and prowlarr
+#                  reaches it at http://gluetun-music:8191/.
+#   gluetun-music  always on. A second ProtonVPN tunnel with its own key. It
+#                  publishes nothing. Its namespace holds flaresolverr and the
+#                  one-shot sockseek (profile music), and it serves an HTTP
+#                  proxy (:8888, password from a secret) to the arr apps.
+#                  walkman (one-shot) has no network at all. None of them is
+#                  in gluetun's namespace, where 127.0.0.1 drives qBittorrent.
 
 name: media
 
@@ -126,6 +131,10 @@ services:
         http://127.0.0.1:${QBT_WEBUI_PORT}/api/v2/app/setPreferences 2>&1'
     secrets:
       - wireguard_private_key
+    # Never enable HTTPPROXY here. In this namespace 127.0.0.1 is qBittorrent
+    # with WebUI\LocalHostAuth=false, and gluetun's proxy could be told to
+    # fetch http://127.0.0.1:${QBT_WEBUI_PORT}/ and drive it without a login.
+    # The proxy lives on gluetun-music instead (docs/security.md).
     ports:
       # qBittorrent's WebUI, loopback only. See install.sh for the tailnet.
       - "127.0.0.1:${QBT_WEBUI_PORT}:${QBT_WEBUI_PORT}"
@@ -219,29 +228,33 @@ services:
       - "127.0.0.1:8989:8989"
 
   # Solves the Cloudflare challenge some indexers (1337x) serve. Prowlarr
-  # uses it as an indexer proxy at http://flaresolverr:8191.
+  # uses it as an indexer proxy at http://gluetun-music:8191/, because it
+  # shares gluetun-music's namespace: its headless Chrome fetches exit through
+  # that tunnel, and gluetun's kill switch stops them if it drops. That is safe
+  # because nothing in that namespace drives qBittorrent. It publishes no port.
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
     container_name: flaresolverr
     mem_limit: ${FLARESOLVERR_MEM_LIMIT:-2g}
     logging: *default-logging
+    network_mode: service:gluetun-music
     restart: unless-stopped
+    depends_on:
+      gluetun-music:
+        condition: service_healthy
     environment:
       TZ: ${TZ}
       LOG_LEVEL: info
 
-  # --- Music for the Walkman (docs/music.md). Everything below is in the
-  # "music" profile: `docker compose up -d` leaves it alone, and music-sync
-  # starts it. Nothing here publishes a port.
-
-  # A second Proton tunnel for Soulseek. Soulseek is not put in gluetun's
-  # namespace, where 127.0.0.1 drives qBittorrent without a login.
+  # A second Proton tunnel, always on. FlareSolverr and Soulseek (sockseek,
+  # music profile, docs/music.md) share its namespace, and Prowlarr, Radarr and
+  # Sonarr use its HTTP proxy. None of them is put in gluetun's namespace,
+  # where 127.0.0.1 drives qBittorrent without a login.
   gluetun-music:
     image: qmcgaw/gluetun:latest
     container_name: gluetun-music
     mem_limit: ${GLUETUN_MUSIC_MEM_LIMIT:-192m}
     logging: *default-logging
-    profiles: [music]
     restart: unless-stopped
     cap_add: [NET_ADMIN]
     devices:
@@ -256,8 +269,21 @@ services:
       # serve files. music-sync reads it from /tmp/gluetun/forwarded_port.
       VPN_PORT_FORWARDING: "on"
       PORT_FORWARD_ONLY: "on"
+      # HTTP proxy for Prowlarr, Radarr and Sonarr (:8888 inside the compose
+      # network, never published). Safe here, unlike on gluetun, because no
+      # qBittorrent shares this namespace. Stealth hides the proxy's own
+      # headers. The password comes from a secret file, never an env value.
+      HTTPPROXY: "on"
+      HTTPPROXY_STEALTH: "on"
+      HTTPPROXY_USER: arr
+      HTTPPROXY_PASSWORD_SECRETFILE: /run/secrets/httpproxy_password
     secrets:
       - wireguard_music_private_key
+      - httpproxy_password
+
+  # --- Music for the Walkman (docs/music.md). The two services below are in
+  # the "music" profile: `docker compose up -d` leaves them alone, and
+  # music-sync starts them. Nothing here publishes a port.
 
   # One-shot: downloads Spotify playlists and better copies of old songs from
   # Soulseek. music-sync runs it with `docker compose run --rm sockseek ...`.
@@ -304,3 +330,5 @@ secrets:
     file: ${MEDIA_DIR}/secrets/wireguard_private_key
   wireguard_music_private_key:
     file: ${MEDIA_DIR}/secrets/wireguard_music_private_key
+  httpproxy_password:
+    file: ${MEDIA_DIR}/secrets/httpproxy_password

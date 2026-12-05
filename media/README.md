@@ -6,12 +6,15 @@ tunnel, with no router port open. qBittorrent shares a network namespace with
 gluetun, a ProtonVPN WireGuard client with NAT-PMP port forwarding, so every
 torrent packet leaves through the VPN or does not leave at all. Prowlarr,
 Radarr and Sonarr find and import media, with FlareSolverr for indexers behind
-a Cloudflare challenge; they are not in the VPN namespace. The qBittorrent,
+a Cloudflare challenge. They leave the host through a second ProtonVPN tunnel,
+`gluetun-music`: FlareSolverr shares its namespace, and the three apps use its
+HTTP proxy, which you set in each app (see [Prowlarr, Radarr and
+Sonarr](docs/arr.md)). Only Plex uses the host's address. The qBittorrent,
 Prowlarr, Radarr and Sonarr WebUIs are published on `127.0.0.1` and,
 optionally, the tailnet.
 
-Optionally, a `music` profile fetches Spotify playlists from Soulseek over a
-second VPN tunnel and builds an MP3 folder for a Walkman; see
+Optionally, a `music` profile fetches Spotify playlists from Soulseek over that
+same second tunnel and builds an MP3 folder for a Walkman; see
 [Music for the Walkman](docs/music.md).
 
 **Documentation:** <https://harshitruwali.github.io/homelab-infra/media/>
@@ -23,9 +26,11 @@ Run on the host that will run the stack, as root or as a user with sudo.
 Needs the Docker Compose plugin, the media share mounted at `MEDIA_ROOT`
 (default `/mnt/storage`, with a `Torrent` directory in it; the installer adds
 `media/movies` and `media/tv`), `/dev/net/tun`, and
-optionally the `tailscale` CLI. The two secret files are described in
-[Secrets](docs/secrets.md); the stack starts without them, and each service
-that needs one waits for it.
+optionally the `tailscale` CLI. The secret files are described in
+[Secrets](docs/secrets.md). Plex and the first VPN key can come later, and each
+service that needs one waits for it, but `--apply` stops without the second
+WireGuard key (`gluetun-music`, which the arr apps and FlareSolverr go
+through).
 
 ```bash
 cd media
@@ -47,8 +52,8 @@ result. Prowlarr, Radarr and Sonarr start unconfigured; wire them up with
 
 ```text
 compose.yaml    The stack: plex, plex-tunnel, gluetun, qbittorrent,
-                prowlarr, radarr, sonarr, flaresolverr, and the optional
-                music profile (gluetun-music, sockseek, walkman)
+                prowlarr, radarr, sonarr, flaresolverr, gluetun-music, and
+                the optional music profile (sockseek, walkman)
 music/          The music job: walkman.py, music-sync and its systemd units
 .env.example    Per-host settings, copied to MEDIA_DIR/.env on the first run
 install.sh      Dry-run-first installer
@@ -65,7 +70,7 @@ mkdocs.yml      Site configuration
 |---|---|
 | [Overview](docs/index.md) | What runs where, and what is exposed |
 | [Setup](docs/setup.md) | Prerequisites, installing, verifying |
-| [Secrets](docs/secrets.md) | The two secret files and how to write them safely |
+| [Secrets](docs/secrets.md) | The secret files and how to write them safely |
 | [Prowlarr, Radarr, Sonarr](docs/arr.md) | Wiring the automation apps to qBittorrent, the indexer and Plex |
 | [Music for the Walkman](docs/music.md) | Optional: Spotify playlists and an old backup, fetched from Soulseek and built as MP3 for the Walkman |
 | [Operations](docs/operations.md) | Updating images, checking the VPN, logs, rollback, state |

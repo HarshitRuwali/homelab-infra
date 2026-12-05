@@ -6,8 +6,9 @@
 # Idempotent. Re-run it after editing compose.yaml. It
 # never overwrites MEDIA_DIR/.env or anything under MEDIA_DIR/secrets, and it
 # only starts a service whose secret is in place, so Plex can go live before
-# the VPN key exists. The arr services need no secret and always start. See
-# usage() below.
+# the first VPN key exists. The arr services and FlareSolverr leave the host
+# through the second tunnel (gluetun-music), so --apply refuses to run without
+# its key. See usage() below.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,11 +37,16 @@ edited in the installed .env afterwards. Secrets:
   MEDIA_DIR/secrets/plex-tunnel.env          TUNNEL_TOKEN=... (plex-tunnel)
   MEDIA_DIR/secrets/wireguard_private_key    Proton WireGuard key (gluetun)
   MEDIA_DIR/secrets/wireguard_music_private_key
-                                             second Proton WireGuard key (gluetun-music)
+                                             second Proton WireGuard key (gluetun-music),
+                                             REQUIRED: --apply stops without it, because
+                                             the arr apps and FlareSolverr exit through it
+  MEDIA_DIR/secrets/httpproxy_password       password of gluetun-music's HTTP proxy;
+                                             generated here when missing, never overwritten
+                                             and never printed (docs/secrets.md)
 Music for the Walkman (docs/music.md) also needs
   MEDIA_DIR/config/sockseek/sockseek.conf    Soulseek and Spotify settings, created
                                              by hand and never overwritten
-Without both, the music tunnel and the nightly timer are left off.
+Without it, sockseek is not built and the nightly timer is left off.
 USAGE
 }
 
@@ -130,17 +136,26 @@ else
   warn "no $SECRETS/wireguard_private_key: gluetun and qbittorrent do not start"
 fi
 
-if (( MUSIC_READY )); then
-  ok "music: wireguard_music_private_key and sockseek.conf present"
+if (( MUSIC_KEY )); then
+  ok "secret wireguard_music_private_key present"
+elif (( APPLY )); then
+  die "no $SECRETS/wireguard_music_private_key: Prowlarr, Radarr, Sonarr and FlareSolverr leave the host through the gluetun-music tunnel, which needs this second Proton WireGuard key (docs/secrets.md)"
 else
-  (( MUSIC_KEY )) || warn "no $SECRETS/wireguard_music_private_key: the music tunnel and the nightly timer stay off"
-  (( MUSIC_CONF )) || warn "no $MEDIA_DIR/config/sockseek/sockseek.conf: the music tunnel and the nightly timer stay off (docs/music.md)"
+  warn "no $SECRETS/wireguard_music_private_key: --apply will stop here, because the arr apps and FlareSolverr exit through gluetun-music (docs/secrets.md)"
+fi
+if (( MUSIC_CONF )); then
+  ok "music: sockseek.conf present"
+else
+  warn "no $MEDIA_DIR/config/sockseek/sockseek.conf: sockseek is not built and the nightly timer stays off (docs/music.md)"
 fi
 
 SERVICES=(plex)
 (( PLEX_READY )) && SERVICES+=(plex-tunnel)
 (( VPN_READY )) && SERVICES+=(gluetun qbittorrent)
-SERVICES+=(prowlarr radarr sonarr flaresolverr)
+SERVICES+=(prowlarr radarr sonarr)
+# gluetun-music and FlareSolverr (in its namespace) are listed only with the
+# key, which --apply requires anyway, so a dry run prints what --apply would run.
+(( MUSIC_KEY )) && SERVICES+=(gluetun-music flaresolverr)
 
 say "validate"
 # Before anything is installed, so a broken compose.yaml never replaces the
@@ -149,7 +164,7 @@ say "validate"
 # MEDIA_DIR holding empty stand-ins, so the file itself is always checked in full.
 scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/secrets"; : > "$scratch/secrets/plex-tunnel.env"; : > "$scratch/secrets/wireguard_private_key"
-: > "$scratch/secrets/wireguard_music_private_key"
+: > "$scratch/secrets/wireguard_music_private_key"; : > "$scratch/secrets/httpproxy_password"
 sed "s#^MEDIA_DIR=.*#MEDIA_DIR=$scratch#" "$SRC_ENV" > "$scratch/.env"
 docker compose --project-directory "$scratch" -f "$HERE/compose.yaml" --env-file "$scratch/.env" config -q \
   || die "compose.yaml does not validate"
@@ -168,6 +183,23 @@ done
 for d in media/movies media/tv Music; do
   [[ -d "$MEDIA_ROOT/$d" ]] || run "${SUDO[@]}" mkdir -p "$MEDIA_ROOT/$d"
 done
+
+# gluetun-music's HTTP proxy password, typed into Prowlarr, Radarr and Sonarr
+# (docs/arr.md). Generated when missing or empty, never overwritten when it has
+# content, never printed. An empty file must never reach gluetun: with
+# HTTPPROXY_USER set and an empty password the proxy could be open.
+PW_GEN='umask 077; head -c 96 /dev/urandom | base64 | tr -dc A-Za-z0-9 | head -c 32 > "$1"'
+say "secrets"
+if "${SUDO[@]}" test -s "$SECRETS/httpproxy_password"; then
+  ok "secret httpproxy_password present, kept as is"
+else
+  run "${SUDO[@]}" sh -c "$PW_GEN" sh "$SECRETS/httpproxy_password"
+  # The pipeline has no pipefail under sh: check the result instead.
+  if (( APPLY )); then
+    "${SUDO[@]}" test -s "$SECRETS/httpproxy_password" \
+      || die "could not generate $SECRETS/httpproxy_password (the file is empty): gluetun-music's proxy must not start without a password"
+  fi
+fi
 
 say "files"
 run "${SUDO[@]}" install -m 0644 "$HERE/compose.yaml" "$MEDIA_DIR/compose.yaml"
@@ -211,7 +243,6 @@ run "${COMPOSE[@]}" up -d "${SERVICES[@]}"
 say "music"
 if (( MUSIC_READY )); then
   run "${COMPOSE[@]}" --profile music build walkman sockseek
-  run "${COMPOSE[@]}" --profile music up -d gluetun-music
   run "${SUDO[@]}" systemctl enable --now media-music.timer
 else
   warn "music is not set up: the timer stays disabled"
@@ -275,7 +306,7 @@ if (( VPN_READY )); then
     die "qBittorrent WebUI answered $code"
   fi
 fi
-if (( MUSIC_READY )); then
+if (( MUSIC_KEY )); then
   for _ in $(seq 60); do
     [[ "$("${SUDO[@]}" docker inspect -f '{{.State.Health.Status}}' gluetun-music 2>/dev/null)" == healthy ]] && break; sleep 3
   done
@@ -283,7 +314,7 @@ if (( MUSIC_READY )); then
   [[ -n "${host_ip:-}" ]] || host_ip="$(curl -4 -fsS -m 10 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]' || true)"
   [[ -n "$host_ip" ]] || die "cannot determine the host's public IPv4 address, so the music VPN exit cannot be checked"
   if [[ -n "$music_ip" && "$music_ip" != "$host_ip" ]]; then
-    ok "music traffic exits via the VPN, not the host address"
+    ok "gluetun-music (arr apps proxy, FlareSolverr, Soulseek) exits via the VPN, not the host address"
   else
     die "gluetun-music has no VPN exit address distinct from the host's"
   fi
@@ -302,12 +333,17 @@ for i in "${!ARR_PORTS[@]}"; do
 done
 flaresolverr_ok=0
 for _ in $(seq 30); do
-  if "${SUDO[@]}" docker exec prowlarr curl -fsS -m 10 http://flaresolverr:8191/ >/dev/null 2>&1; then flaresolverr_ok=1; break; fi
+  if "${SUDO[@]}" docker exec prowlarr curl -fsS -m 10 http://gluetun-music:8191/ >/dev/null 2>&1; then flaresolverr_ok=1; break; fi
   sleep 2
 done
 if (( flaresolverr_ok )); then
-  ok "flaresolverr answers from prowlarr on http://flaresolverr:8191"
+  ok "flaresolverr answers from prowlarr on http://gluetun-music:8191"
 else
-  die "flaresolverr does not answer from inside prowlarr on http://flaresolverr:8191"
+  die "flaresolverr does not answer from inside prowlarr on http://gluetun-music:8191"
 fi
+say "next"
+say "  Prowlarr, Radarr and Sonarr go through the VPN only once their own proxy setting"
+say "  points at gluetun-music:8888 (user arr, password in $SECRETS/httpproxy_password),"
+say "  and Prowlarr's FlareSolverr indexer proxy host is http://gluetun-music:8191/."
+say "  Steps: docs/arr.md, section 'Route the apps through the VPN'."
 say "done"

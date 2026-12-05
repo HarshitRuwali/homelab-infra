@@ -220,7 +220,14 @@ while read -r hit; do no "hardcoded count in prose: $hit"; textfail=1; done \
   < <(grep -nE "$COUNT_RE" "${SURFACES[@]}" || true)
 while read -r hit; do no "em dash: $hit"; textfail=1; done \
   < <(grep -nP "$DASH_RE" "${SURFACES[@]}" mkdocs.yml compose.yaml install.sh .env.example tests/*.sh docs/javascripts/*.js docs/stylesheets/*.css || true)
-(( textfail )) || ok "no hardcoded test counts, no em dashes"
+# A secret-file count in prose must match compose.yaml (secrets/<name> mounts and env_file).
+nsec="$(grep -oE 'secrets/[A-Za-z0-9_.-]+' compose.yaml | sort -u | wc -l)"
+case "$nsec" in 3) word=three ;; 4) word=four ;; 5) word=five ;; *) word="$nsec" ;; esac
+while read -r hit; do no "stale secret-file count (compose.yaml reads $nsec): $hit"; textfail=1; done \
+  < <(grep -nEi '\b(two|both) (\[)?secret files' "${SURFACES[@]}" || true)
+grep -qiE "all $word \[?secret files" docs/operations.md \
+  || { no "docs/operations.md does not say 'all $word secret files' (compose.yaml reads $nsec)"; textfail=1; }
+(( textfail )) || ok "no hardcoded test counts, no stale secret-file counts, no em dashes"
 
 echo
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

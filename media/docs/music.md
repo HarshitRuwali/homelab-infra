@@ -1,13 +1,15 @@
 # Music for the Walkman
 
 A nightly job that turns Spotify playlists and an old Walkman backup into a folder of MP3 files the
-player can read. It is optional: the rest of the stack runs without it, and the services below
-start only with the `music` Compose profile.
+player can read. It is optional: the rest of the stack runs without it, and `sockseek` and
+`walkman` start only with the `music` Compose profile. `gluetun-music` is not optional: it is
+always on, because FlareSolverr and the arr apps' HTTP proxy use it too (see
+[Security](security.md#what-leaves-the-host-through-which-address)).
 
 ## What it does
 
 1. Reads the playlist list in `Music/playlists.txt` and has Sockseek download each playlist's
-   songs from Soulseek, over a VPN tunnel of its own (`gluetun-music`).
+   songs from Soulseek, over the second VPN tunnel (`gluetun-music`).
 2. Looks for better copies of songs in the old backup that sit below 300 kbps, and downloads
    those too.
 3. Builds `Music/Walkman`, a derived copy of everything as MP3 with names the player's
@@ -15,7 +17,7 @@ start only with the `music` Compose profile.
 
 | Service | Network | Job |
 |---|---|---|
-| `gluetun-music` | its own, publishes nothing | Second ProtonVPN WireGuard tunnel with NAT-PMP port forwarding |
+| `gluetun-music` | its own, publishes nothing | Second ProtonVPN WireGuard tunnel with NAT-PMP port forwarding. Always on and shared with FlareSolverr and the arr apps' proxy, so `music-sync` starts it but never stops it |
 | `sockseek` | `service:gluetun-music` | One-shot downloader. Reads Spotify playlists, searches and downloads from Soulseek. Does not share files back |
 | `walkman` | none | One-shot converter. Python and ffmpeg, no network at all |
 
@@ -44,7 +46,7 @@ created them (the manifest), so nothing you put there by hand is removed.
 
 ### 1. A second Proton WireGuard key
 
-The music tunnel needs its own key: one WireGuard key cannot hold two tunnels. In the Proton
+The second tunnel needs its own key (it is required even without music, see [Secrets](secrets.md#wireguard_music_private_key)): one WireGuard key cannot hold two tunnels. In the Proton
 account dashboard, go to Downloads, then WireGuard configuration, create a configuration with
 the **NAT-PMP (Port Forwarding)** option enabled, and write its `PrivateKey` value to
 `MEDIA_DIR/secrets/wireguard_music_private_key`, the same way as the first key (see
@@ -95,10 +97,10 @@ The container mounts the directory read-only.
 
 ### 5. Install and list playlists
 
-Run `./install.sh --apply` again. With the music key and `sockseek.conf` both in place, it builds the
-`walkman` and `sockseek` images, starts `gluetun-music`, checks that its exit address differs from
-the host's, and enables `media-music.timer`. Without either, it says which is missing and leaves
-the timer off.
+Run `./install.sh --apply` again. With `sockseek.conf` in place, it builds the `walkman` and
+`sockseek` images and enables `media-music.timer`. `gluetun-music` is already running with the
+rest of the stack, and the installer checks that its exit address differs from the host's.
+Without `sockseek.conf` it says so and leaves the timer off.
 
 `Music/playlists.txt` has one playlist per line, a folder name and a Spotify playlist URL separated
 by `|`. A `#` starts a comment.

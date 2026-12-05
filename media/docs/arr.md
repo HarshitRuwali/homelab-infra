@@ -3,13 +3,14 @@
 `install.sh` starts Prowlarr, Radarr, Sonarr and FlareSolverr next to Plex and
 qBittorrent. They start unconfigured: this page is the canonical wiring, done
 once in each web UI. The settings persist in `MEDIA_DIR/config/prowlarr`,
-`config/radarr` and `config/sonarr`.
+`config/radarr` and `config/sonarr`. Their outbound traffic goes through the
+second VPN tunnel once you do [step 9](#9-route-the-apps-through-the-vpn).
 
 How the pieces fit:
 
 ```mermaid
 flowchart LR
-    PRO["prowlarr<br/>:9696"] -->|"indexer search"| FS["flaresolverr<br/>:8191"]
+    PRO["prowlarr<br/>:9696"] -->|"gluetun-music:8191"| FS["flaresolverr<br/>in gluetun-music"]
     PRO -->|"syncs indexers"| RAD["radarr<br/>:7878"]
     PRO -->|"syncs indexers"| SON["sonarr<br/>:8989"]
     RAD -->|"gluetun:8081, WebUI login"| QBT["qbittorrent"]
@@ -82,7 +83,9 @@ configuration).
 ## 5. Prowlarr: FlareSolverr, indexers, apps
 
 1. Settings, Indexers, Add Indexer Proxy, FlareSolverr. Host
-   `http://flaresolverr:8191`, tag `flaresolverr`.
+   `http://gluetun-music:8191/`, tag `flaresolverr`. FlareSolverr shares the
+   second VPN tunnel's network namespace, so it is reached by that service's
+   name, not `flaresolverr`.
 2. Indexers, Add Indexer, 1337x. Give it the tag `flaresolverr`, so its
    requests go through the proxy and the Cloudflare challenge is solved.
    Without the tag, the test fails with "blocked by CloudFlare Protection".
@@ -172,6 +175,53 @@ Check a rule against a release name in Radarr or Sonarr with
 `GET /api/v3/parse?title=<release name>`; the response lists the matching
 custom formats.
 
+## 9. Route the apps through the VPN
+
+Everything except Plex leaves the host through ProtonVPN. qBittorrent
+and FlareSolverr are tied to a tunnel by their network namespace. Prowlarr,
+Radarr and Sonarr are not, so each one is told to use the HTTP proxy of
+`gluetun-music` in its own settings. Do this in all three, once.
+
+1. Read the proxy password on the host, without printing it into a log or a
+   chat: `sudo cat /opt/media/secrets/httpproxy_password` (`install.sh` generated it
+   on the first `--apply` and never overwrites it).
+2. In Prowlarr, Radarr and Sonarr, Settings, General, Proxy (turn on
+   **Show Advanced** if the section is hidden), set:
+
+   | Field | Value |
+   |---|---|
+   | Use Proxy | on |
+   | Proxy Type | HTTP(S) |
+   | Hostname | `gluetun-music` |
+   | Port | `8888` |
+   | Username | `arr` |
+   | Password | the contents of `MEDIA_DIR/secrets/httpproxy_password` |
+   | Bypass Proxy for Local Addresses | on |
+   | Ignored Addresses | `gluetun,gluetun-music,prowlarr,radarr,sonarr,localhost,127.0.0.1,<plex-host>` |
+
+   `<plex-host>` is the host's tailnet address used for the Plex connection
+   in step 6. Save.
+
+The ignored list is what keeps local traffic off the proxy: qBittorrent
+(`gluetun:8081`), the apps talking to each other, and the Plex notification.
+If the Plex connection uses the host's tailnet address (`100.x`), that address is
+not covered by "Bypass Proxy for Local Addresses", so it must be listed by hand,
+otherwise the notification is sent through the VPN and fails. A LAN or Docker
+gateway address is covered already, though listing it too is harmless.
+
+To check it, compare exit addresses. Run `docker exec gluetun-music wget -qO-
+https://ipv4.icanhazip.com` and `curl -4s https://ipv4.icanhazip.com`: they must
+differ. Then in each app run Settings, Indexers or Download Clients, Test, or
+trigger any search. To see the requests arrive, set `HTTPPROXY_LOG: "on"` on
+`gluetun-music` temporarily, recreate it, read `docker logs gluetun-music`, and
+remove the line again afterwards, since it logs every URL the apps fetch.
+
+This setting is the only thing that routes these three apps through the
+tunnel. Unlike qBittorrent and FlareSolverr, nothing blocks them if it is
+cleared, so re-check after restoring a backup or recreating a config.
+[Security](security.md#what-leaves-the-host-through-which-address) explains the
+limit.
+
 ## Disk use: copy on import
 
 The media share is exFAT, which has no hardlinks. Radarr and Sonarr therefore
@@ -189,4 +239,5 @@ back to a copy when a hardlink is not possible, which is the case here.
 qBittorrent allows its API without a login for clients inside gluetun's network
 namespace. A service placed in that namespace could drive it, so these
 services stay on the compose network and sign in to qBittorrent like any
-other client. [Security](security.md) has the reasoning.
+other client. They use `gluetun-music`'s proxy instead of `gluetun`'s, for the
+same reason. [Security](security.md) has the reasoning.
