@@ -197,10 +197,19 @@ Radarr and Sonarr are not, so each one is told to use the HTTP proxy of
    | Username | `arr` |
    | Password | the contents of `MEDIA_DIR/secrets/httpproxy_password` |
    | Bypass Proxy for Local Addresses | on |
-   | Ignored Addresses | `gluetun,gluetun-music,prowlarr,radarr,sonarr,localhost,127.0.0.1,<plex-host>` |
+   | Ignored Addresses | `^https?://gluetun(:\d+)?$,^https?://gluetun-music(:\d+)?$,^https?://prowlarr(:\d+)?$,^https?://radarr(:\d+)?$,^https?://sonarr(:\d+)?$,^https?://localhost(:\d+)?$,^https?://127\.0\.0\.1(:\d+)?$,^https?://<plex-host>(:\d+)?$` |
 
    `<plex-host>` is the host's tailnet address used for the Plex connection
-   in step 6. Save.
+   in step 6, with its dots escaped (`100\.64\.1\.2`). Save.
+
+Each entry must be an anchored pattern like the ones above, never a bare name.
+The apps hand the list to .NET, which treats every entry as a regular expression
+matched anywhere in `scheme://host:port`. A bare `radarr` therefore also matches
+`https://api.radarr.video`, and a bare `sonarr` matches `https://skyhook.sonarr.tv`:
+the apps' own metadata services then bypass the proxy and leave with the host's
+address. Measured on 2026-12-05 with plain names: Radarr and Sonarr held direct
+connections to those services; with the anchored list they reach the internet
+only through `gluetun-music:8888`.
 
 The ignored list is what keeps local traffic off the proxy: qBittorrent
 (`gluetun:8081`), the apps talking to each other, and the Plex notification.
@@ -214,7 +223,21 @@ https://ipv4.icanhazip.com` and `curl -4s https://ipv4.icanhazip.com`: they must
 differ. Then in each app run Settings, Indexers or Download Clients, Test, or
 trigger any search. To see the requests arrive, set `HTTPPROXY_LOG: "on"` on
 `gluetun-music` temporarily, recreate it, read `docker logs gluetun-music`, and
-remove the line again afterwards, since it logs every URL the apps fetch.
+remove the line again afterwards, since it logs every URL the apps fetch. To
+see direct connections instead, list each app's open TCP peers while it works:
+`sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' radarr)" -n ss -Htn state established`.
+Every peer must be `gluetun-music`'s address on port 8888 or a private address.
+
+Two known gaps after this step:
+
+- Prowlarr still opens a direct HTTPS connection to its own project server,
+  `prowlarr.servarr.com` (indexer definitions and update checks), whatever
+  the proxy setting. Searches and indexer traffic go through the proxy.
+- Some sites refuse VPN exit addresses. On 2026-12-05, 1337x answered every
+  request through the tunnel with Cloudflare's `error code: 1006` (address
+  banned), and kickasstorrents.to returned nothing usable, so both were
+  disabled in Prowlarr. Knaben, a meta-search that includes 1337x results,
+  covers most of the gap.
 
 This setting is the only thing that routes these three apps through the
 tunnel. Unlike qBittorrent and FlareSolverr, nothing blocks them if it is

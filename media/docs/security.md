@@ -79,7 +79,11 @@ anything that would leave outside the tunnel. For Prowlarr, Radarr and Sonarr it
 is only enforced by the proxy setting inside each app. They are on the compose
 default network with the host's route, so if the setting is cleared, mistyped
 or left out, or an address is on the app's bypass list, that traffic goes out
-with the host's address and nothing blocks it. Check the exit address after
+with the host's address and nothing blocks it. The bypass list is matched as
+regular expressions, so a bare name such as `radarr` also lets the app's own
+`api.radarr.video` bypass the proxy; use the anchored entries in
+[the setup step](arr.md#9-route-the-apps-through-the-vpn). Prowlarr also
+reaches `prowlarr.servarr.com` directly regardless of the setting. Check the exit address after
 configuring them (see [Prowlarr, Radarr and Sonarr](arr.md#9-route-the-apps-through-the-vpn)).
 
 ## Kill switch by construction
