@@ -1,4 +1,6 @@
-# Media stack: Plex, and qBittorrent behind a ProtonVPN WireGuard tunnel.
+# Media stack: Plex, qBittorrent behind a ProtonVPN WireGuard tunnel, and the
+# Prowlarr, Radarr, Sonarr and FlareSolverr automation around them, which leaves
+# the host through a second ProtonVPN tunnel. Only Plex uses the host address.
 #
 # Deployed by ./install.sh into MEDIA_DIR (default /opt/media) on the
 # cloud-services VM. Every value that differs per host lives in .env, so this
@@ -15,6 +17,23 @@
 #                  install.sh puts that on the tailnet with `tailscale serve`.
 #                  All torrent traffic leaves through gluetun; if the tunnel
 #                  drops, gluetun's firewall blocks it rather than leaking.
+#   prowlarr       127.0.0.1:9696, radarr 127.0.0.1:7878, sonarr
+#                  127.0.0.1:8989. install.sh puts each on the tailnet with
+#                  `tailscale serve`. They are on the compose default network,
+#                  not in gluetun's namespace (see the comment on prowlarr).
+#                  Their outbound traffic goes through gluetun-music's HTTP
+#                  proxy, set in each app's own Settings (docs/arr.md).
+#   flaresolverr   no published port. It shares gluetun-music's namespace, so
+#                  its browser fetches exit through that tunnel, and prowlarr
+#                  reaches it at http://gluetun-music:8191/.
+#   gluetun-music  always on. A second ProtonVPN tunnel with its own key. It
+#                  publishes nothing. Its namespace holds flaresolverr and the
+#                  one-shot sockseek (profile music), and it serves an HTTP
+#                  proxy (:8888, password from a secret) to the arr apps.
+#                  walkman (one-shot) has no network at all. None of them is
+#                  in gluetun's namespace, where 127.0.0.1 drives qBittorrent.
+
+name: media
 
 # Limits and logs. Every service except Plex has a memory cap (`mem_limit`, honoured by
 # Docker Compose v2 and later) and size-capped json-file logs through the
@@ -34,17 +53,15 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
-name: media
-
 services:
   plex:
     image: plexinc/pms-docker:latest
     container_name: plex
-    network_mode: host
-    restart: unless-stopped
     # No memory cap on Plex: a transcode needs room, and Plex never came near
     # one (peak about 1 GiB, almost all page cache).
     logging: *default-logging
+    network_mode: host
+    restart: unless-stopped
     environment:
       TZ: ${TZ}
       PLEX_UID: ${MEDIA_UID}
@@ -59,15 +76,8 @@ services:
   plex-tunnel:
     image: cloudflare/cloudflared:latest
     container_name: plex-tunnel
-    # Host network so the tunnel's remote-managed ingress
-    # (http://localhost:32400) reaches Plex unchanged.
-    network_mode: host
-    restart: unless-stopped
     mem_limit: ${PLEX_TUNNEL_MEM_LIMIT:-128m}
     logging: *default-logging
-    command: ["tunnel", "--no-autoupdate", "run"]
-    env_file:
-      - ${MEDIA_DIR}/secrets/plex-tunnel.env   # TUNNEL_TOKEN=...
     environment:
       # Host network: the metrics endpoint would otherwise bind 0.0.0.0:20241
       # on the host. Loopback only, and it is what `tunnel ready` queries.
@@ -80,13 +90,20 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    # Host network so the tunnel's remote-managed ingress
+    # (http://localhost:32400) reaches Plex unchanged.
+    network_mode: host
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    env_file:
+      - ${MEDIA_DIR}/secrets/plex-tunnel.env   # TUNNEL_TOKEN=...
 
   gluetun:
     image: qmcgaw/gluetun:latest
     container_name: gluetun
-    restart: unless-stopped
     mem_limit: ${GLUETUN_MEM_LIMIT:-192m}
     logging: *default-logging
+    restart: unless-stopped
     cap_add: [NET_ADMIN]
     devices:
       - /dev/net/tun:/dev/net/tun
@@ -114,6 +131,10 @@ services:
         http://127.0.0.1:${QBT_WEBUI_PORT}/api/v2/app/setPreferences 2>&1'
     secrets:
       - wireguard_private_key
+    # Never enable HTTPPROXY here. In this namespace 127.0.0.1 is qBittorrent
+    # with WebUI\LocalHostAuth=false, and gluetun's proxy could be told to
+    # fetch http://127.0.0.1:${QBT_WEBUI_PORT}/ and drive it without a login.
+    # The proxy lives on gluetun-music instead (docs/security.md).
     ports:
       # qBittorrent's WebUI, loopback only. See install.sh for the tailnet.
       - "127.0.0.1:${QBT_WEBUI_PORT}:${QBT_WEBUI_PORT}"
@@ -121,14 +142,8 @@ services:
   qbittorrent:
     image: lscr.io/linuxserver/qbittorrent:latest
     container_name: qbittorrent
-    # No network of its own: every packet goes through gluetun.
-    network_mode: service:gluetun
-    restart: unless-stopped
     mem_limit: ${QBT_MEM_LIMIT:-512m}
     logging: *default-logging
-    depends_on:
-      gluetun:
-        condition: service_healthy
     healthcheck:
       # Runs in gluetun's namespace, so 127.0.0.1 is qBittorrent's WebUI. The
       # login page needs no authentication, unlike /api.
@@ -137,6 +152,12 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+    # No network of its own: every packet goes through gluetun.
+    network_mode: service:gluetun
+    restart: unless-stopped
+    depends_on:
+      gluetun:
+        condition: service_healthy
     environment:
       TZ: ${TZ}
       PUID: ${MEDIA_UID}
@@ -146,6 +167,168 @@ services:
       - ${MEDIA_DIR}/config/qbittorrent:/config
       - ${MEDIA_ROOT}/Torrent:/data/share/Torrent
 
+  # Not in gluetun's network namespace, on purpose. qBittorrent allows its API
+  # without a login there (WebUI\LocalHostAuth=false, which the port-forward
+  # hook needs), so anything sharing that namespace could drive it. These
+  # services reach qBittorrent at gluetun:${QBT_WEBUI_PORT} with the WebUI
+  # login instead. See docs/security.md.
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    mem_limit: ${PROWLARR_MEM_LIMIT:-384m}
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      PUID: ${MEDIA_UID}
+      PGID: ${MEDIA_GID}
+    volumes:
+      - ${MEDIA_DIR}/config/prowlarr:/config
+    ports:
+      - "127.0.0.1:9696:9696"
+
+  # radarr and sonarr mount the share at the same container paths as
+  # qBittorrent (/data/share/Torrent), so the download paths qBittorrent
+  # reports are valid inside them. They mount only Torrent and media, never
+  # the whole share, which also holds personal data. The share is exFAT, which
+  # has no hardlinks, so an import copies the file and the torrent keeps
+  # seeding until it is removed at its share ratio.
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    mem_limit: ${RADARR_MEM_LIMIT:-512m}
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      PUID: ${MEDIA_UID}
+      PGID: ${MEDIA_GID}
+    volumes:
+      - ${MEDIA_DIR}/config/radarr:/config
+      - ${MEDIA_ROOT}/Torrent:/data/share/Torrent
+      - ${MEDIA_ROOT}/media:/data/share/media
+    ports:
+      - "127.0.0.1:7878:7878"
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    mem_limit: ${SONARR_MEM_LIMIT:-512m}
+    logging: *default-logging
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      PUID: ${MEDIA_UID}
+      PGID: ${MEDIA_GID}
+    volumes:
+      - ${MEDIA_DIR}/config/sonarr:/config
+      - ${MEDIA_ROOT}/Torrent:/data/share/Torrent
+      - ${MEDIA_ROOT}/media:/data/share/media
+    ports:
+      - "127.0.0.1:8989:8989"
+
+  # Solves the Cloudflare challenge some indexers (1337x) serve. Prowlarr
+  # uses it as an indexer proxy at http://gluetun-music:8191/, because it
+  # shares gluetun-music's namespace: its headless Chrome fetches exit through
+  # that tunnel, and gluetun's kill switch stops them if it drops. That is safe
+  # because nothing in that namespace drives qBittorrent. It publishes no port.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: flaresolverr
+    mem_limit: ${FLARESOLVERR_MEM_LIMIT:-2g}
+    logging: *default-logging
+    network_mode: service:gluetun-music
+    restart: unless-stopped
+    depends_on:
+      gluetun-music:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ}
+      LOG_LEVEL: info
+
+  # A second Proton tunnel, always on. FlareSolverr and Soulseek (sockseek,
+  # music profile, docs/music.md) share its namespace, and Prowlarr, Radarr and
+  # Sonarr use its HTTP proxy. None of them is put in gluetun's namespace,
+  # where 127.0.0.1 drives qBittorrent without a login.
+  gluetun-music:
+    image: qmcgaw/gluetun:latest
+    container_name: gluetun-music
+    mem_limit: ${GLUETUN_MUSIC_MEM_LIMIT:-192m}
+    logging: *default-logging
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: ${TZ}
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      # Its own Proton WireGuard key: one key cannot hold two tunnels.
+      WIREGUARD_PRIVATE_KEY_SECRETFILE: /run/secrets/wireguard_music_private_key
+      # A forwarded port lets Soulseek peers connect in, so more of them can
+      # serve files. music-sync reads it from /tmp/gluetun/forwarded_port.
+      VPN_PORT_FORWARDING: "on"
+      PORT_FORWARD_ONLY: "on"
+      # HTTP proxy for Prowlarr, Radarr and Sonarr (:8888 inside the compose
+      # network, never published). Safe here, unlike on gluetun, because no
+      # qBittorrent shares this namespace. Stealth hides the proxy's own
+      # headers. The password comes from a secret file, never an env value.
+      HTTPPROXY: "on"
+      HTTPPROXY_STEALTH: "on"
+      HTTPPROXY_USER: arr
+      HTTPPROXY_PASSWORD_SECRETFILE: /run/secrets/httpproxy_password
+    secrets:
+      - wireguard_music_private_key
+      - httpproxy_password
+
+  # --- Music for the Walkman (docs/music.md). The two services below are in
+  # the "music" profile: `docker compose up -d` leaves them alone, and
+  # music-sync starts them. Nothing here publishes a port.
+
+  # One-shot: downloads Spotify playlists and better copies of old songs from
+  # Soulseek. music-sync runs it with `docker compose run --rm sockseek ...`.
+  # Built from source (no published image), pinned to the v3.0.6 commit.
+  sockseek:
+    image: local/sockseek:3.0.6
+    mem_limit: ${SOCKSEEK_MEM_LIMIT:-1g}
+    logging: *default-logging
+    build:
+      context: https://github.com/fiso64/sockseek.git#82357a46957c0b54b8ee554219e41df5cff6faa7
+    profiles: [music]
+    network_mode: service:gluetun-music
+    user: "${MEDIA_UID}:${MEDIA_GID}"
+    # Docker's default soft limit is 1024 open files. Sockseek (a native build)
+    # does not raise it, and every Soulseek peer that answers a search holds a
+    # socket, so downloads failed with "No file descriptors available".
+    ulimits:
+      nofile: 65536
+    environment:
+      TZ: ${TZ}
+      HOME: /tmp
+    entrypoint: ["/usr/bin/sockseek", "--config", "/config/sockseek.conf"]
+    volumes:
+      # Soulseek and Spotify credentials and download preferences.
+      - ${MEDIA_DIR}/config/sockseek:/config:ro
+      - ${MEDIA_ROOT}/Music:/music
+
+  # One-shot: turns the library into the Walkman folder (MP3 320, FAT-safe
+  # names). No network at all.
+  walkman:
+    image: local/walkman:latest
+    mem_limit: ${WALKMAN_MEM_LIMIT:-1g}
+    logging: *default-logging
+    build:
+      context: ./music
+    profiles: [music]
+    network_mode: none
+    user: "${MEDIA_UID}:${MEDIA_GID}"
+    volumes:
+      - ${MEDIA_ROOT}/Music:/music
+
 secrets:
   wireguard_private_key:
     file: ${MEDIA_DIR}/secrets/wireguard_private_key
+  wireguard_music_private_key:
+    file: ${MEDIA_DIR}/secrets/wireguard_music_private_key
+  httpproxy_password:
+    file: ${MEDIA_DIR}/secrets/httpproxy_password

@@ -1,11 +1,21 @@
 # media
 
-Plex and qBittorrent as one Docker Compose stack on a single host. Plex is
-reachable remotely through a Cloudflare tunnel, with no router port open.
-qBittorrent shares a network namespace with gluetun, a ProtonVPN WireGuard
-client with NAT-PMP port forwarding, so every torrent packet leaves through the
-VPN or does not leave at all. The qBittorrent WebUI is published on
-`127.0.0.1` and, optionally, the tailnet.
+Plex, qBittorrent, Prowlarr, Radarr, Sonarr and FlareSolverr as one Docker
+Compose stack on a single host. Plex is reachable remotely through a Cloudflare
+tunnel, with no router port open. qBittorrent shares a network namespace with
+gluetun, a ProtonVPN WireGuard client with NAT-PMP port forwarding, so every
+torrent packet leaves through the VPN or does not leave at all. Prowlarr,
+Radarr and Sonarr find and import media, with FlareSolverr for indexers behind
+a Cloudflare challenge. They leave the host through a second ProtonVPN tunnel,
+`gluetun-music`: FlareSolverr shares its namespace, and the three apps use its
+HTTP proxy, which you set in each app (see [Prowlarr, Radarr and
+Sonarr](docs/arr.md)). Only Plex uses the host's address. The qBittorrent,
+Prowlarr, Radarr and Sonarr WebUIs are published on `127.0.0.1` and,
+optionally, the tailnet.
+
+Optionally, a `music` profile fetches Spotify playlists from Soulseek over that
+same second tunnel and builds an MP3 folder for a Walkman; see
+[Music for the Walkman](docs/music.md).
 
 **Documentation:** <https://harshitruwali.github.io/homelab-infra/media/>
 
@@ -14,10 +24,13 @@ VPN or does not leave at all. The qBittorrent WebUI is published on
 Run on the host that will run the stack, as root or as a user with sudo.
 
 Needs the Docker Compose plugin, the media share mounted at `MEDIA_ROOT`
-(default `/mnt/storage`, with a `Torrent` directory in it), `/dev/net/tun`, and
-optionally the `tailscale` CLI. The two secret files are described in
-[Secrets](docs/secrets.md); the stack starts without them, and each service
-that needs one waits for it.
+(default `/mnt/storage`, with a `Torrent` directory in it; the installer adds
+`media/movies` and `media/tv`), `/dev/net/tun`, and
+optionally the `tailscale` CLI. The secret files are described in
+[Secrets](docs/secrets.md). Plex and the first VPN key can come later, and each
+service that needs one waits for it, but `--apply` stops without the second
+WireGuard key (`gluetun-music`, which the arr apps and FlareSolverr go
+through).
 
 ```bash
 cd media
@@ -28,16 +41,20 @@ cd media
 The installer creates `/opt/media/.env` from `.env.example` on the first run
 and never overwrites it afterwards. On a fresh install it also seeds
 qBittorrent's configuration with the setting the VPN port-forward hook needs.
-Add `--no-tailscale-serve` to keep the qBittorrent WebUI off the tailnet; if
+Add `--no-tailscale-serve` to keep the WebUIs off the tailnet; if
 `tailscale` is installed, that also removes an existing `tailscale serve` for
-the WebUI port. [Setup](docs/setup.md) has the full
+each WebUI port. [Setup](docs/setup.md) has the full
 procedure, including how to create the secret files and how to verify the
-result.
+result. Prowlarr, Radarr and Sonarr start unconfigured; wire them up with
+[Prowlarr, Radarr and Sonarr](docs/arr.md).
 
 ## Layout
 
 ```text
-compose.yaml    The stack: plex, plex-tunnel, gluetun, qbittorrent
+compose.yaml    The stack: plex, plex-tunnel, gluetun, qbittorrent,
+                prowlarr, radarr, sonarr, flaresolverr, gluetun-music, and
+                the optional music profile (sockseek, walkman)
+music/          The music job: walkman.py, music-sync and its systemd units
 .env.example    Per-host settings, copied to MEDIA_DIR/.env on the first run
 install.sh      Dry-run-first installer
 tests/          Compose, docs-consistency and installer tests
@@ -53,7 +70,9 @@ mkdocs.yml      Site configuration
 |---|---|
 | [Overview](docs/index.md) | What runs where, and what is exposed |
 | [Setup](docs/setup.md) | Prerequisites, installing, verifying |
-| [Secrets](docs/secrets.md) | The two secret files and how to write them safely |
+| [Secrets](docs/secrets.md) | The secret files and how to write them safely |
+| [Prowlarr, Radarr, Sonarr](docs/arr.md) | Wiring the automation apps to qBittorrent, the indexer and Plex |
+| [Music for the Walkman](docs/music.md) | Optional: Spotify playlists and an old backup, fetched from Soulseek and built as MP3 for the Walkman |
 | [Operations](docs/operations.md) | Updating images, checking the VPN, logs, rollback, state |
 | [Security](docs/security.md) | Exposure model and the reasons for each choice |
 | [Migration](docs/migration.md) | Moving an existing Plex and qBittorrent from LXC containers |
@@ -82,8 +101,9 @@ Run from this directory:
 ./tests/compose-test.sh                     # rendered compose file: ports, network, secret
 ./tests/docs-consistency-test.sh            # docs against the code, and the files mkdocs.yml loads
 ./tests/install-test.sh                     # install.sh against fake docker and tailscale
+./tests/walkman-test.sh                     # walkman.py name helpers, in a python container
 ```
 
-The compose and docs tests need only `docker` with the Compose plugin. The
-install test fakes every external command and needs no Docker at all. None of
+The compose and docs tests need only `docker` with the Compose plugin; the
+walkman test also pulls a python image. The install test fakes every external command and needs no Docker at all. None of
 them starts a container or touches `/opt/media`.

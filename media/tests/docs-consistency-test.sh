@@ -19,10 +19,12 @@ no() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; FAIL=$((FAIL+1)); }
 SURFACES=(README.md docs/*.md)
 
 # Flags of other tools that the docs legitimately show (tailscale serve,
-# tar, docker compose logs and argparse-style --help on install.sh).
-OTHER_FLAGS=(--bg --tcp --exclude --tail --help)
+# tar, docker compose, Sockseek and argparse-style --help on install.sh).
+OTHER_FLAGS=(--bg --tcp --exclude --tail --help --profile --rm --strict-title)
 is_other_flag() { printf '%s\n' "${OTHER_FLAGS[@]}" | grep -qxF -- "$1"; }
 
+# music-sync's own parser (docs/music.md shows its options).
+in_music_parser() { grep -qE -e "^[[:space:]]*(.*\|)?$1([|)])" music/music-sync; }
 in_install_parser() { grep -qE -e "(^|[|[:space:]])$1([|)])" install.sh; }
 
 # One logical command per line: join backslash continuations.
@@ -70,6 +72,7 @@ echo "== every --flag in the docs belongs to a tool we know =="
 anyfail=0
 while read -r flag; do
   in_install_parser "$flag" && continue
+  in_music_parser "$flag" && continue
   is_other_flag "$flag" && continue
   no "docs mention '$flag', which is not in install.sh's parser nor the known-other-tools list"; anyfail=1
 done < <(grep -ohE -- '--[a-z][a-z-]*' "${SURFACES[@]}" | sort -u)
@@ -82,6 +85,18 @@ while read -r flag; do
   grep -qF -- "$flag" docs/setup.md || { no "install.sh accepts '$flag' but docs/setup.md never shows it"; docfail=1; }
 done < <(sed -n '/^while (($#))/,/^done/p' install.sh | grep -oE -- '--[a-z][a-z-]*' | sort -u)
 (( docfail )) || ok "docs/setup.md shows every flag install.sh accepts"
+
+echo
+echo "== every music-sync option is documented, and every documented one exists =="
+musicfail=0
+while read -r flag; do
+  grep -qF -- "$flag" docs/music.md || { no "music-sync accepts '$flag' but docs/music.md never shows it"; musicfail=1; }
+done < <(sed -n '/^while \[ \$# -gt 0 \]/,/^done/p' music/music-sync | grep -oE -- '--[a-z][a-z-]*' | sort -u)
+# The options block in docs/music.md is a copy of usage(): compare line by line.
+usage_text="$(sed -n "/^usage() {/,/^}/p" music/music-sync | sed -n "/<<'EOF'/,/^EOF/p" | sed '1d;$d')"
+doc_text="$(awk '/^```text$/ { buf = ""; f = 1; next } f && /^```$/ { f = 0; if (buf ~ /^Usage: music-sync/) { printf "%s", buf; exit } next } f { buf = buf $0 "\n" }' docs/music.md)"
+[[ "$usage_text" == "$doc_text" ]] || { no "the options block in docs/music.md differs from music-sync's usage()"; musicfail=1; }
+(( musicfail )) || ok "docs/music.md matches music-sync's options and usage text"
 
 echo
 echo "== no references to files that do not exist =="
@@ -174,7 +189,9 @@ echo "== every image follows :latest (the nightly updater keeps it current) =="
 imgfail=0
 while read -r image; do
   tag="${image##*:}"
-  if [[ "$image" != *:* || "$tag" == */* ]]; then no "image has no tag: $image"; imgfail=1
+  # Images built locally from source (the music profile) carry our own tag.
+  if [[ "$image" == local/* ]]; then continue
+  elif [[ "$image" != *:* || "$tag" == */* ]]; then no "image has no tag: $image"; imgfail=1
   elif [[ "$tag" != latest ]]; then no "image is pinned to $tag, not :latest: $image"; imgfail=1; fi
 done < <(sed -nE 's/^[[:space:]]*image:[[:space:]]*([^[:space:]#]+).*/\1/p' compose.yaml)
 grep -qE '^[[:space:]]*image:' compose.yaml || { no "no image found in compose.yaml"; imgfail=1; }
@@ -203,7 +220,14 @@ while read -r hit; do no "hardcoded count in prose: $hit"; textfail=1; done \
   < <(grep -nE "$COUNT_RE" "${SURFACES[@]}" || true)
 while read -r hit; do no "em dash: $hit"; textfail=1; done \
   < <(grep -nP "$DASH_RE" "${SURFACES[@]}" mkdocs.yml compose.yaml install.sh .env.example tests/*.sh docs/javascripts/*.js docs/stylesheets/*.css || true)
-(( textfail )) || ok "no hardcoded test counts, no em dashes"
+# A secret-file count in prose must match compose.yaml (secrets/<name> mounts and env_file).
+nsec="$(grep -oE 'secrets/[A-Za-z0-9_.-]+' compose.yaml | sort -u | wc -l)"
+case "$nsec" in 3) word=three ;; 4) word=four ;; 5) word=five ;; *) word="$nsec" ;; esac
+while read -r hit; do no "stale secret-file count (compose.yaml reads $nsec): $hit"; textfail=1; done \
+  < <(grep -nEi '\b(two|both) (\[)?secret files' "${SURFACES[@]}" || true)
+grep -qiE "all $word \[?secret files" docs/operations.md \
+  || { no "docs/operations.md does not say 'all $word secret files' (compose.yaml reads $nsec)"; textfail=1; }
+(( textfail )) || ok "no hardcoded test counts, no stale secret-file counts, no em dashes"
 
 echo
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
