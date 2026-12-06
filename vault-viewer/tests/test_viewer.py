@@ -115,6 +115,21 @@ def t_canvas_edges():
         except Exception as e:  # noqa: BLE001
             got = e
         check(isinstance(got, str) and "findme" in got, f"search still reads a canvas with a {type(end).__name__} edge end")
+    import tempfile as _t
+    with _t.TemporaryDirectory() as d:
+        v = pathlib.Path(d).resolve() / "vault"
+        v.mkdir()
+        lib = A.Library([v])
+        for side in ([], {}, None, 3, "nowhere"):
+            p = v / "c.canvas"
+            p.write_text(_j.dumps({"nodes": [{"id": "a", "type": "text", "text": "x"}, {"id": "b", "type": "text", "text": "y"}],
+                                   "edges": [{"id": "e", "fromNode": "a", "toNode": "b", "fromSide": side, "toSide": side}]}))
+            try:
+                page = A.render_canvas(lib, p, "vault/c.canvas")
+                ok = '<g class="edge"' in page
+            except Exception as e:  # noqa: BLE001
+                ok = e
+            check(ok is True, f"an edge with fromSide/toSide {side!r} renders with automatic sides ({ok!r})")
 
 
 def t_resolve(lib):
@@ -136,7 +151,7 @@ def t_resolve(lib):
     check(lib.resolve("vault/missing.md") is None, "missing file -> None")
     check(lib.resolve("vault/alias.md") is None, "symlink to a hidden file inside the root -> None")
     check(lib.resolve("vault/inside.md") == lib.roots[0] / "Other.md", "symlink to a visible file inside the root resolves")
-    for bad in ("vault/Note.md\0", "vault/\0", "vault/sub\0/pic2.png"):
+    for bad in ("vault/Note.md\0", "vault/\0", "vault/sub\0/pic2.png", "vault/\ud800.md"):
         try:
             got = lib.resolve(bad)
         except ValueError as e:
@@ -146,6 +161,14 @@ def t_resolve(lib):
     check(not {"vault/leak.png", "vault/leak.md", "vault/leak.zip", "vault/alias.md"} & listed,
           "scan lists no symlink that resolve() refuses")
     check("vault/inside.md" in listed, "scan lists a symlink that resolves")
+    fifo = lib.roots[0] / "pipe.md"
+    os.mkfifo(fifo)
+    try:
+        lib._snap = None  # rescan now, not after the TTL
+        check("vault/pipe.md" not in {i["id"] for i in lib.scan()}, "scan does not list a FIFO named like a note")
+    finally:
+        fifo.unlink()
+        lib._snap = None
     check(all(lib.resolve(i["id"]) is not None for i in lib.scan()), "every item the scan lists resolves")
 
 

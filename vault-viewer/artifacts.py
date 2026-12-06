@@ -253,6 +253,8 @@ class Library:
                             kind = KINDS.get(os.path.splitext(name)[1].lower())
                             if kind in (None, "asset"):
                                 continue
+                            if not e.is_file():  # a FIFO, socket or device named like a note
+                                continue
                             # List a symlink only when resolve() would open it.
                             if e.is_symlink() and self.resolve(prefix + rel + name) is None:
                                 continue
@@ -272,8 +274,11 @@ class Library:
                 continue
             if "\0" in rel or any(part.startswith(".") or part == ".." for part in Path(rel).parts):
                 return None
-            p = (root / rel).resolve()
-            if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+            try:
+                p = (root / rel).resolve()
+                if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+                    return None
+            except (OSError, ValueError):  # ValueError covers a name that is not valid UTF-8
                 return None
             # The target, not only the name asked for: a symlink must not lead to a hidden file.
             if any(part.startswith(".") for part in p.relative_to(root).parts):
@@ -1268,8 +1273,8 @@ def canvas_edge(e, by_id, ox, oy):
     """(svg markup, label markup) for one edge, in board coordinates."""
     a, b = by_id[e["fromNode"]], by_id[e["toNode"]]
     auto_a, auto_b = _auto_sides(a, b)
-    sa = e.get("fromSide") if e.get("fromSide") in SIDE_VEC else auto_a
-    sb = e.get("toSide") if e.get("toSide") in SIDE_VEC else auto_b
+    sa = e.get("fromSide") if isinstance(e.get("fromSide"), str) and e["fromSide"] in SIDE_VEC else auto_a
+    sb = e.get("toSide") if isinstance(e.get("toSide"), str) and e["toSide"] in SIDE_VEC else auto_b
     (x1, y1), (x2, y2) = _anchor(a, sa), _anchor(b, sb)
     x1, y1, x2, y2 = x1 + ox, y1 + oy, x2 + ox, y2 + oy
     k = max(40.0, min(300.0, 0.4 * ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5))
