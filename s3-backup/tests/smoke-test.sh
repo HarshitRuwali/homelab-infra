@@ -178,10 +178,10 @@ check '! ls "$T"/staging/*.sql >/dev/null 2>&1' "  ...and the bad dump is not le
 
 echo
 echo "== dump_complete tolerates trailing lines after the marker =="
-# pg_dump 17.6+ style: marker, then "--", blank, \unrestrict, blank, plus extras.
+# pg_dump 17.6+ style: marker, then "--", blank, \unrestrict, blank, plus extra blank lines.
 for pad in 0 6; do
   { echo "SELECT 1;"; echo "-- PostgreSQL database dump complete"; echo "--"; echo
-    echo '\unrestrict abc123'; echo; for _ in $(seq 1 "$pad"); do echo "-- x"; done; } > "$T/trailer.sql"
+    echo '\unrestrict abc123'; echo; for _ in $(seq 1 "$pad"); do echo; done; } > "$T/trailer.sql"
   check "( . \"$REPO/bin/lib/common.sh\"; dump_complete \"$T/trailer.sql\" )" \
         "marker with $((pad + 4)) lines after it is accepted (plain)"
 done
@@ -190,6 +190,68 @@ check "( . \"$REPO/bin/lib/common.sh\"; dump_complete \"$T/trailer.sql.gz\" )" "
 { echo "-- PostgreSQL database dump complete"; for _ in $(seq 1 25); do echo "x"; done; } > "$T/trailer.sql"
 check '! ( . "$REPO/bin/lib/common.sh"; dump_complete "$T/trailer.sql" )' "marker 25 lines from the end is rejected"
 rm -f "$T"/trailer.sql*
+
+echo
+echo "== verify_dump accepts only a dump that ends with its tool's own marker =="
+# verify_dump <kind> <body-file>: run verify_dump on a copy, in a subshell
+# (a failed check calls die, which exits).
+vd() { # vd <name> [cluster]: verify $T/vd/<name>.sql; the file is removed on refusal
+  ( . "$REPO/bin/lib/common.sh"; . "$REPO/bin/lib/dumps.sh"; verify_dump "$T/vd/$1.sql" 1024 ${2:+"$2"} ) >/dev/null 2>&1
+}
+mkdir -p "$T/vd"
+vd_body() { for i in $(seq 1 60); do echo "INSERT INTO t VALUES ($i, 'row $i padding padding padding padding');"; done; }
+# 1. mysqldump cut mid-table; a data value in the last 20 lines holds the words.
+{ vd_body; echo "INSERT INTO files VALUES (1, 'Nightly DB dump complete.txt');"
+  echo "INSERT INTO files VALUES (2, 'cut off here"; } > "$T/vd/mysql-cut.sql"
+# 2. pg COPY block cut after a row whose text holds the words.
+{ vd_body; echo "COPY public.files (id, name) FROM stdin;"; printf '1\tscreenshot of pg dump complete.png\n'
+  printf '2\tcut'; } > "$T/vd/copy-cut.sql"
+# 3. pg_dumpall cut a few lines into the next database after a per-database marker.
+{ vd_body; echo "-- PostgreSQL database dump complete"; echo "--"; echo
+  echo "\\connect postgres"; echo "SET statement_timeout = 0;"; echo "CREATE TABLE public.x (id int"; } > "$T/vd/dumpall-cut.sql"
+for n in mysql-cut copy-cut dumpall-cut; do
+  vd "$n" cluster; rc=$?
+  check "[[ $rc -ne 0 && ! -e \"$T/vd/$n.sql\" ]]" "truncated dump ($n) is refused and removed"
+done
+# The same three cut dumps are refused without the cluster flag too, except the
+# pg_dumpall cut, which ends in non-trailer lines after the marker.
+for n in mysql-cut copy-cut dumpall-cut; do
+  case "$n" in
+    mysql-cut)   { vd_body; echo "INSERT INTO files VALUES (1, 'Nightly DB dump complete.txt');"; echo "INSERT INTO files VALUES (2, 'cut"; } ;;
+    copy-cut)    { vd_body; echo "COPY public.files (id, name) FROM stdin;"; printf '1\tscreenshot of pg dump complete.png\n2\tcut'; } ;;
+    dumpall-cut) { vd_body; echo "-- PostgreSQL database dump complete"; echo "\\connect postgres"; echo "SET x = 0;"; } ;;
+  esac > "$T/vd/$n.sql"
+  vd "$n"; rc=$?
+  check "[[ $rc -ne 0 && ! -e \"$T/vd/$n.sql\" ]]" "truncated dump ($n) is refused and removed without the cluster flag"
+done
+# The four real marker forms are accepted.
+for form in "-- PostgreSQL database dump complete" "-- PostgreSQL database cluster dump complete" \
+            "-- Dump completed on 2026-12-07  3:04:05" "-- Dump completed"; do
+  { vd_body; echo "$form"; } > "$T/vd/real.sql"
+  vd real; rc=$?
+  check "[[ $rc -eq 0 && -e \"$T/vd/real.sql\" ]]" "marker accepted: $form"
+done
+# Real tool trailers after the marker are tolerated.
+{ vd_body; echo "-- PostgreSQL database dump complete"; echo "--"; echo; echo '\unrestrict abc123'; echo; } > "$T/vd/real.sql"
+vd real; rc=$?; check "[[ $rc -eq 0 ]]" "pg_dump 17.6+ trailer after the marker is accepted"
+# A full pg_dumpall: per-database markers, then the cluster marker.
+{ vd_body; echo "-- PostgreSQL database dump complete"; echo "--"; echo
+  echo "\\connect postgres"; echo "CREATE TABLE public.x (id int);"
+  echo "-- PostgreSQL database dump complete"; echo "--"; echo
+  echo "-- PostgreSQL database cluster dump complete"; echo "--"; echo; } > "$T/vd/dumpall.sql"
+vd dumpall cluster; rc=$?
+check "[[ $rc -eq 0 && -e \"$T/vd/dumpall.sql\" ]]" "full pg_dumpall (ends with the cluster marker) is accepted"
+# pg_dumpall cut right after a per-database marker: no later line, so only the
+# cluster requirement can refuse it.
+{ vd_body; echo "-- PostgreSQL database dump complete"; echo "--"; echo; } > "$T/vd/dumpall-cut.sql"
+vd dumpall-cut cluster; rc=$?
+check "[[ $rc -ne 0 && ! -e \"$T/vd/dumpall-cut.sql\" ]]" "pg_dumpall cut after a per-database marker is refused and removed"
+# Marker words inside a line (not the whole line) are not a marker.
+{ vd_body; echo "-- PostgreSQL database dump complete and then some"; } > "$T/vd/real.sql"
+vd real; rc=$?; check "[[ $rc -ne 0 ]]" "marker with extra text after it is refused"
+{ vd_body; echo " -- Dump completed on x"; } > "$T/vd/real.sql"
+vd real; rc=$?; check "[[ $rc -ne 0 ]]" "indented marker is refused"
+rm -rf "$T/vd"
 
 echo
 echo "== staging pruning covers plain and legacy gzip dumps =="

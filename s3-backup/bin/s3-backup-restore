@@ -231,13 +231,15 @@ cmd_db() {
   [[ -n "$DRY_RUN" ]] && return 0
 
   local dump
+  # Immich's dump is pg_dumpall output: it must end with the cluster marker.
+  local dump_kind=""; [[ "$svc" == "immich" ]] && dump_kind="cluster"
   # Newest by the timestamp in the name. Snapshots from before dumps went
   # uncompressed hold .sql.gz, newer ones .sql; both are accepted.
   dump="$(find "$TARGET" \( -name "${svc}-db-*.sql" -o -name "${svc}-db-*.sql.gz" \) | sort | tail -1)"
   [[ -n "$dump" ]] || die "no ${svc} dump found in snapshot $SNAPSHOT"
 
   dump_integrity_ok "$dump" || die "restored dump fails its gzip integrity check: $dump"
-  dump_complete "$dump" \
+  dump_complete "$dump" ${dump_kind:+"$dump_kind"} \
     || die "restored dump has no completion trailer; it was truncated: $dump"
   # What the printed load commands use to stream the file.
   local dump_reader="cat"; [[ "$dump" == *.gz ]] && dump_reader="gunzip -c"
