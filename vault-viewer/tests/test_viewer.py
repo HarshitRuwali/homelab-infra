@@ -167,6 +167,28 @@ def t_render(lib):
           "viewer: copies only text, bounded, and only for its own frame")
     check(".copy { display: none; }" in A.NOTE_CSS, "print: copy buttons hidden")
 
+    print("wide layout")
+    head = viewer[:viewer.index("</head>")]
+    check("classList.add('wide')" in head and "/[?&]w=1(&|$)/" in head,
+          "note: ?w=1 sets the wide class in <head>, before the first paint")
+    check("html.wide main { max-width: none; }" in A.NOTE_CSS, "note: wide drops the 860 px column cap")
+    check("function bleed()" in A.NOTE_JS and ":scope > table, :scope > pre, :scope > .codewrap" in A.NOTE_JS,
+          "note: only top-level tables, code blocks and diagrams can break out of the column")
+    check("if (need <= el.clientWidth + 1) return;" in A.NOTE_JS,
+          "note: a block that fits the column is left alone")
+    check("e.source !== parent || !e.data || e.data.type !== 'vault-layout'" in A.NOTE_JS
+          and "e.data.wide === true" in A.NOTE_JS,
+          "note: only its parent can switch the layout, and only to a strict boolean")
+    check("bleed" not in pdf and "w=1" not in pdf, "pdf: no wide layout or breakout")
+    check('id="wide"' in A.PAGE and 'aria-pressed="false"' in A.PAGE, "viewer: Wide button in the bar")
+    check('local.get("vault-wide") === "on"' in A.PAGE and 'const w = wideOn() ? "&w=1" : "";' in A.PAGE
+          and "base + y + w +" in A.PAGE,
+          "viewer: Wide is remembered per device and carried to the frame in the URL")
+    check('postMessage({ type: "vault-layout", wide: wideOn() }' in A.PAGE,
+          "viewer: toggling Wide tells the open note without reloading it")
+    check('e.key === "w" && !e.ctrlKey' in A.PAGE, "viewer: w toggles Wide")
+    check(".bar .meta, #reload, #wide { display:none; }" in A.PAGE, "phone: no Wide button (the screen is the column)")
+
     print("viewer page states (driven in a browser by tests/e2e.sh)")
     check('id="emptymsg">Loading the file list' in A.PAGE, "viewer: the stage says it is loading until the tree arrives")
     check('if (!r.ok) throw new Error("HTTP " + r.status);' in A.PAGE
