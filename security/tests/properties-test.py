@@ -7,6 +7,7 @@ container (nothing is installed on the host and nothing is written into the
 checkout).
 
     ./tests/properties-test.sh        # PROP_EXAMPLES=N changes the example count
+    PROP_SEED=7 ./tests/properties-test.sh   # another set of draws; the default draws are fixed (derandomized)
 
 SECURITY_DIR_UNDER_TEST points the test at another copy of the module (used to
 run it against the code before a fix).
@@ -33,9 +34,12 @@ What is checked, and the bug or gap each one guards:
   * segflows.py (inter-segment accounting on the firewall, PR #55):
       - one accounting run and any series of work-capped runs book the same
         bytes, packets and flows per segment pair and per host pair, so the cap
-        never loses or doubles a second of records;
+        never loses or doubles a second of records (the runs are the shipped
+        _run_locked, with its between-run pruning, over a fake flowd log);
       - a flow exported by two capture nodes counts once, at the larger of the
-        two records; records that are not twins both count;
+        two records (inclusive at TWIN_WINDOW and TWIN_TOLERANCE); a repeat of
+        the same 5-tuple later than the window, or with a flow end further away
+        than the tolerance, is another flow and counts too;
       - records at or before the last position and after the cutoff are never counted;
       - hour and day buckets are the IST ones and contain the instant;
       - address classification: no subnet rule is shadowed by an earlier one,
@@ -45,27 +49,104 @@ What is checked, and the bug or gap each one guards:
       - rotated logs are read oldest first; a damaged state file never raises
         and is set aside.
 """
+import atexit
+import collections
+import functools
 import importlib.util
+import ipaddress
 import json
 import os
 import pathlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis import HealthCheck, assume, event, example, given, seed, settings, strategies as st
 
 HERE = pathlib.Path(__file__).resolve().parent
 SEC = pathlib.Path(os.environ.get("SECURITY_DIR_UNDER_TEST", HERE.parent)).resolve()
-PROFILE = settings(max_examples=int(os.environ.get("PROP_EXAMPLES", "100")), deadline=None, database=None,
-                   suppress_health_check=list(HealthCheck))
+
+# Reproducible: derandomize=True draws the same inputs on every run, so a result does not depend on the run, and a
+# failure prints its falsifying example (print_blob adds the line that replays it). The weak spots a fixed draw
+# might miss are pinned with @example. PROP_SEED=N draws another set (for hunting, not for CI).
+SEED = int(os.environ["PROP_SEED"]) if os.environ.get("PROP_SEED") else None
+PROFILE = settings(max_examples=int(os.environ.get("PROP_EXAMPLES", "100")), deadline=None, database=None, derandomize=SEED is None,
+                   print_blob=True, suppress_health_check=list(HealthCheck))
+
+
+def prop(*args, **kwargs):
+    """@given with the shared settings, and the seed when PROP_SEED is set."""
+    def deco(fn):
+        fn = PROFILE(given(*args, **kwargs)(fn))
+        return seed(SEED)(fn) if SEED is not None else fn
+    return deco
+
+
+# What each generator produced, counted from inside the test body (so an @example is counted too). A property whose
+# generator never reaches a branch passes for the wrong reason: covers() fails the test when a class was never seen.
+SEEN = collections.defaultdict(collections.Counter)
+
+
+def seen(name, cls):
+    SEEN[name][cls] += 1
+    event(cls)
+
+
+def covers(name, *classes):
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *a, **k):
+            SEEN[name].clear()
+            fn(self, *a, **k)
+            missing = [c for c in classes if not SEEN[name][c]]
+            self.assertEqual(missing, [], f"the generator of {name} never produced {missing} in "
+                             f"{sum(SEEN[name].values())} draws: {dict(SEEN[name])}; raise PROP_EXAMPLES or fix the strategy")
+        return wrapper
+    return deco
+
+
+# Real defects in the shipped code that these checks expose and that are not fixed in the change that adds the
+# checks. Each is reported on every run; the check fails with "no longer a violation: remove it" once the code is fixed.
+KNOWN_VIOLATIONS = {
+    "crowdsec/api-null": (
+        "install/_configure.py:69",
+        "configure_crowdsec raises AttributeError for a config.yaml with `api:` and nothing under it",
+        "`config.setdefault(\"api\", {})` returns None for a key that is present with a null value"),
+    "crowdsec/client-null": (
+        "install/_configure.py:75",
+        "configure_crowdsec raises AttributeError for `api: {client: null}`",
+        "`config[\"api\"].setdefault(\"client\", {})` returns None, then .pop fails"),
+    "crowdsec/tls-null": (
+        "install/_configure.py:71",
+        "configure_crowdsec raises AttributeError for `api: {server: {tls: null}}`",
+        "`server.setdefault(\"tls\", {})` returns None, then .update fails"),
+}
+
+
+def check_known(test, scope, found):
+    """Fail on a violation that is not in KNOWN_VIOLATIONS and on a known one that is gone; print the known ones."""
+    owned = {k for k in KNOWN_VIOLATIONS if k.startswith(scope)}
+    for key in sorted(found):
+        if key in owned:
+            where, what, why = KNOWN_VIOLATIONS[key]
+            print(f"\nKNOWN VIOLATION {key} ({where}): {what}. {why}. Found: {found[key]}", file=sys.stderr)
+    new = {k: v for k, v in found.items() if k not in owned}
+    test.assertEqual(new, {}, "violations that are not in KNOWN_VIOLATIONS: " + "; ".join(f"{k}: {v}" for k, v in new.items()))
+    gone = sorted(owned - set(found))
+    test.assertEqual(gone, [], "".join(f"{k} is no longer a violation: remove it from KNOWN_VIOLATIONS. " for k in gone))
+
 
 # ------------------------------------------------------------------ segflows
 
-_scratch = tempfile.mkdtemp(prefix="segflows-prop-")
+# in /dev/shm when there is one (the ledger commits are fsyncs), and removed on exit with everything made under it
+_scratch = tempfile.mkdtemp(prefix="segflows-prop-", dir="/dev/shm" if os.access("/dev/shm", os.W_OK) else None)
+atexit.register(shutil.rmtree, _scratch, True)
+tempfile.tempdir = _scratch
 os.environ.update(SEGFLOWS_DIR=_scratch, SEGFLOWS_PROM_DIR=_scratch, SEGFLOWS_FLOWD_LOG=os.path.join(_scratch, "flowd.log"))
 _spec = importlib.util.spec_from_file_location("segflows", SEC / "opnsense" / "segflows" / "segflows.py")
 sf = importlib.util.module_from_spec(_spec)
@@ -98,14 +179,24 @@ def rec(sec, src, dst, i_in, i_out, b, p, sport, fend=None, proto=6):
             "dst_port": 443, "protocol": proto, "octets": b, "packets": p, "flow_end": sec if fend is None else fend}
 
 
+TRAFFIC_KINDS = ["single", "uncaptured", "twin", "same_if_twice", "repeat_late", "repeat_end", "twin_window_edge", "twin_tol_edge"]
+ROUTED = [(1, 2), (2, 1), (3, 1), (2, 3)]  # in and out interface both captured and different: a routed flow, exported twice
+
+
 @st.composite
 def traffic(draw):
-    """(records sorted by time, expected counters per segment pair) for flows with unique 5-tuples."""
-    records, want = [], {}
+    """(records sorted by time, expected counters per segment pair, number of valid records, kinds drawn).
+
+    Every flow has its own source port, except that a "repeat" reuses its first record's 5-tuple. What the matching
+    of twins must do with the second record of a tuple:
+      twin, twin_window_edge (exactly TWIN_WINDOW later), twin_tol_edge (flow end TWIN_TOLERANCE away): one flow, the larger record;
+      repeat_late (later than TWIN_WINDOW, same flow end), repeat_end (flow end beyond TWIN_TOLERANCE, in time): two flows."""
+    records, want, kinds = [], {}, []
     sec = 1000
     n = draw(st.integers(1, 8))
     for i in range(n):
-        kind = draw(st.sampled_from(["single", "uncaptured", "twin", "twin", "same_if_twice"]))
+        kind = draw(st.sampled_from(TRAFFIC_KINDS + ["twin"]))
+        kinds.append(kind)
         s_seg, d_seg = draw(st.sampled_from(sorted(POOL))), draw(st.sampled_from(sorted(POOL)))
         src, dst = POOL[s_seg], POOL[d_seg]
         sec += draw(st.integers(0, 4))
@@ -121,23 +212,63 @@ def traffic(draw):
         elif kind == "uncaptured":
             records.append(rec(sec, src, dst, 0, 0, b1, p1, sport))
             c[0] += b1; c[1] += p1; c[2] += 1
-        elif kind == "twin":
-            i_in, i_out = draw(st.sampled_from([(1, 2), (2, 1), (3, 1), (2, 3)]))
-            sec2 = sec + draw(st.integers(0, 6))
-            fend = sec + draw(st.integers(0, 3))
-            fend2 = fend + draw(st.sampled_from([0, 1, 2]))  # within TWIN_TOLERANCE
-            records.append(rec(sec, src, dst, i_in, i_out, b1, p1, sport, fend))
-            records.append(rec(sec2, src, dst, i_in, i_out, b2, p2, sport, fend2))
-            c[0] += max(b1, b2); c[1] += max(p1, p2); c[2] += 1
-        else:  # same in and out interface: not a routed flow between two nodes, so no twin
+        elif kind == "same_if_twice":  # same in and out interface: not a routed flow between two nodes, so no twin
             records.append(rec(sec, src, dst, 1, 1, b1, p1, sport))
             records.append(rec(sec + 1, src, dst, 1, 1, b2, p2, sport))
             c[0] += b1 + b2; c[1] += p1 + p2; c[2] += 2
+        else:
+            i_in, i_out = draw(st.sampled_from(ROUTED))
+            fend = sec + draw(st.integers(0, 3))
+            sec2, fend2, twin = sec + draw(st.integers(0, 6)), fend, True
+            if kind == "twin":
+                fend2 = fend + draw(st.sampled_from([0, 1, 2]))  # within TWIN_TOLERANCE
+            elif kind == "twin_window_edge":
+                sec2 = sec + sf.TWIN_WINDOW
+            elif kind == "twin_tol_edge":
+                fend2 = fend + draw(st.sampled_from([-2.5, 2.5]))
+            elif kind == "repeat_late":
+                sec2, twin = sec + sf.TWIN_WINDOW + draw(st.integers(1, 30)), False
+            elif kind == "repeat_end":
+                fend2, twin = fend + draw(st.sampled_from([3, 10, -3])), False
+            records.append(rec(sec, src, dst, i_in, i_out, b1, p1, sport, fend))
+            records.append(rec(sec2, src, dst, i_in, i_out, b2, p2, sport, fend2))
+            if twin:
+                c[0] += max(b1, b2); c[1] += max(p1, p2); c[2] += 1
+            else:
+                c[0] += b1 + b2; c[1] += p1 + p2; c[2] += 2
     records.sort(key=lambda r: r["recv_sec"])  # stable: a twin keeps its order
     stale = [rec(draw(st.integers(1, LAST_RECV)), POOL["LAN"], POOL["DMZ"], 1, 3, 999, 9, 1) for _ in range(draw(st.integers(0, 2)))]
     future = [rec(CUTOFF + draw(st.integers(1, 50)), POOL["LAN"], POOL["DMZ"], 1, 3, 999, 9, 2) for _ in range(draw(st.integers(0, 2)))]
     future.sort(key=lambda r: r["recv_sec"])
-    return sorted(stale, key=lambda r: r["recv_sec"]) + records + future, want, len(records)
+    return sorted(stale, key=lambda r: r["recv_sec"]) + records + future, want, len(records), kinds
+
+
+def by_hand(*flows):
+    """A traffic() value written out: flows are (kind, first record, second record or None); the first is LAN to DMZ."""
+    records, want = [], {"LAN|DMZ": [0, 0, 0]}
+    for kind, a, b in flows:
+        records += [r for r in (a, b) if r]
+        c = want["LAN|DMZ"]
+        if b is None or kind.startswith("repeat"):
+            both = [r for r in (a, b) if r]
+            c[0] += sum(r["octets"] for r in both); c[1] += sum(r["packets"] for r in both); c[2] += len(both)
+        else:
+            c[0] += max(a["octets"], b["octets"]); c[1] += max(a["packets"], b["packets"]); c[2] += 1
+    records.sort(key=lambda r: r["recv_sec"])
+    return records, want, len(records), [k for k, _, _ in flows]
+
+
+def lan_dmz(sec, b, p, sport, fend):
+    return rec(sec, POOL["LAN"], POOL["DMZ"], 1, 2, b, p, sport, fend)
+
+
+# A twin whose second record lands in the next run when the cap is one record: the pending record must survive the boundary.
+SPLIT_TWIN = by_hand(("twin", lan_dmz(1000, 700, 7, 30000, 1000), lan_dmz(1003, 700, 7, 30000, 1000)))
+# The two edges of the matching rule, on either side: TWIN_WINDOW and TWIN_TOLERANCE are inclusive, a step further is a new flow.
+WINDOW_IN = by_hand(("twin_window_edge", lan_dmz(1000, 100, 1, 30001, 1000), lan_dmz(1000 + sf.TWIN_WINDOW, 100, 1, 30001, 1000)))
+WINDOW_OUT = by_hand(("repeat_late", lan_dmz(1000, 100, 1, 30002, 1000), lan_dmz(1001 + sf.TWIN_WINDOW, 100, 1, 30002, 1000)))
+TOL_IN = by_hand(("twin_tol_edge", lan_dmz(1000, 100, 1, 30003, 1000), lan_dmz(1001, 100, 1, 30003, 1002.5)))
+TOL_OUT = by_hand(("repeat_end", lan_dmz(1000, 100, 1, 30004, 1000), lan_dmz(1001, 100, 1, 30004, 1003)))
 
 
 def scan(records, cap, last_recv=LAST_RECV, state=None):
@@ -148,34 +279,63 @@ def scan(records, cap, last_recv=LAST_RECV, state=None):
 
 
 def drive(records, cap):
-    """Repeat capped runs the way run_once does, until one finishes without being capped."""
-    state = {"counters": {}, "pending": {}, "newest_recv": 0}
-    last, hourly, hosts, runs = LAST_RECV, {}, {}, 0
-    while True:
-        runs += 1
-        assert runs < 500, "capped runs do not converge"
-        counters, pending, h, x, n, newest, done_to, stop = scan(records, cap, last, state)
-        for k, v in h.items():
-            a = hourly.setdefault(k, [0, 0, 0])
-            a[:] = [a[i] + v[i] for i in range(3)]
-        for k, v in x.items():
-            a = hosts.setdefault(k, [0, 0, 0])
-            a[:] = [a[i] + v[i] for i in range(3)]
-        if done_to is None:
-            done_to = last
-        # the pruning _run_locked applies between runs
-        pending = {k: [e for e in v if e[0] > done_to - sf.TWIN_WINDOW] for k, v in pending.items()}
-        state.update(counters=counters, pending={k: v for k, v in pending.items() if v}, newest_recv=newest)
-        last = done_to
-        if not stop:
-            return state["counters"], hourly, hosts, runs
+    """Run segflows._run_locked itself, the code that runs on the firewall, until the position reaches the cutoff.
+
+    Only what touches the machine is replaced: the flowd parser and interface names, ngctl and the firewall's addresses.
+    State, ledger, pruning of pending twins between runs and the textfile are the shipped code.
+    Returns (runs, counters, hourly rows, host rows)."""
+    d = tempfile.mkdtemp(prefix="seg-drive-")
+    try:
+        log = os.path.join(d, "flowd.log")
+        open(log, "w").close()
+        now = CUTOFF + sf.GUARD_SECONDS
+        with mock.patch.multiple(sf, STATE_DIR=d, PROM_DIR=d, FLOWD_LOG=log, MAX_RECORDS=cap, BACKFILL=now - LAST_RECV,
+                                 capture_interfaces=lambda: sorted(CAPTURED), firewall_addresses=lambda: set(),
+                                 import_netflow=lambda: (parser_for(records), FakeInterfaces)), \
+                mock.patch.dict(os.environ, {"SEGFLOWS_NOW": str(now)}), mock.patch("os.fsync"):
+            runs = 0
+            while True:
+                runs += 1
+                assert runs < 500, "capped runs do not converge"
+                assert sf._run_locked() == 0
+                with open(os.path.join(d, sf.STATE_FILE)) as fh:
+                    state = json.load(fh)
+                if state["last_recv"] >= CUTOFF:
+                    break
+        db = sqlite3.connect(os.path.join(d, sf.LEDGER_FILE))
+        hourly = db.execute("SELECT hour, src_segment, dst_segment, bytes, packets, flows FROM hourly ORDER BY 1, 2, 3").fetchall()
+        hosts = db.execute("SELECT day, src_segment, dst_segment, src_ip, dst_ip, port, proto, bytes, packets, flows FROM hosts "
+                           "ORDER BY 1, 2, 3, 4, 5, 6, 7").fetchall()
+        db.close()
+        return runs, state["counters"], hourly, hosts
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def per_pair(rows, first_key_cols, counters_at):
+    out = {}
+    for r in rows:
+        a = out.setdefault(f"{r[first_key_cols[0]]}|{r[first_key_cols[1]]}", [0, 0, 0])
+        a[:] = [a[i] + r[counters_at + i] for i in range(3)]
+    return out
+
+
+def classify_traffic(name, kinds):
+    for k in kinds:
+        seen(name, k)
 
 
 class Accounting(unittest.TestCase):
-    @PROFILE
-    @given(traffic())
+    @covers("one_run", *TRAFFIC_KINDS)
+    @example(WINDOW_IN)
+    @example(WINDOW_OUT)
+    @example(TOL_IN)
+    @example(TOL_OUT)
+    @example(SPLIT_TWIN)
+    @prop(traffic())
     def test_one_run_counts_each_flow_once_at_the_larger_twin(self, t):
-        records, want, n_valid = t
+        records, want, n_valid, kinds = t
+        classify_traffic("one_run", kinds)
         counters, pending, hourly, hosts, n, newest, done_to, stop = scan(records, 10 ** 9)
         self.assertEqual(counters, want)
         self.assertEqual((n, stop, done_to), (n_valid, False, CUTOFF), "stale and future records must be ignored")
@@ -185,21 +345,33 @@ class Accounting(unittest.TestCase):
             a[:] = [a[i] + v[i] for i in range(3)]
         self.assertEqual(by_pair, want, "the hourly ledger must equal the counters")
 
-    @PROFILE
-    @given(traffic(), st.integers(1, 6))
+    @covers("capped", *TRAFFIC_KINDS, "split twin")
+    @example(SPLIT_TWIN, 1)
+    @example(WINDOW_IN, 1)
+    @example(WINDOW_OUT, 1)
+    @example(TOL_IN, 1)
+    @example(TOL_OUT, 1)
+    @prop(traffic(), st.integers(1, 6))
     def test_capped_runs_neither_lose_nor_double_a_second(self, t, cap):
-        """Run cap: any cap gives the same totals as one run, including a twin split across two runs."""
-        records, want, _ = t
-        counters, hourly, hosts, runs = drive(records, cap)
-        one = scan(records, 10 ** 9)
-        self.assertEqual(counters, one[0])
+        """Run cap, through the shipped _run_locked: any cap gives the same counters and ledger as one run and as the
+        expected flows, including a twin split across two runs (its pending record is pruned between runs by the shipped code)."""
+        records, want, _, kinds = t
+        classify_traffic("capped", kinds)
+        runs, counters, hourly, hosts = drive(records, cap)
+        one = drive(records, 10 ** 9)
+        self.assertEqual(one[0], 1, "the uncapped run must be a single run")
+        if runs > 1 and any(k in kinds for k in ("twin", "twin_window_edge", "twin_tol_edge")):
+            seen("capped", "split twin")
+        self.assertEqual(counters, want)
+        self.assertEqual(counters, one[1])
         self.assertEqual(hourly, one[2])
         self.assertEqual(hosts, one[3])
+        self.assertEqual(per_pair(hourly, (1, 2), 3), want, "the hourly ledger must equal the expected flows")
+        self.assertEqual(per_pair(hosts, (1, 2), 7), want, "the host ledger must equal the expected flows")
 
-    @PROFILE
-    @given(traffic())
+    @prop(traffic())
     def test_a_second_is_never_split_between_two_runs(self, t):
-        records, _, _ = t
+        records, _, _, _ = t
         for cap in range(1, 5):
             _, _, _, _, n, _, done_to, stop = scan(records, cap)
             if stop:
@@ -210,8 +382,7 @@ class Accounting(unittest.TestCase):
 
 
 class Buckets(unittest.TestCase):
-    @PROFILE
-    @given(st.integers(0, 4_000_000_000))
+    @prop(st.integers(0, 4_000_000_000))
     def test_hour_and_day_buckets_contain_the_instant_and_are_ist(self, e):
         h = sf.hour_start(e)
         self.assertLessEqual(h, e)
@@ -223,6 +394,20 @@ class Buckets(unittest.TestCase):
         import datetime
         want = datetime.datetime.fromtimestamp(e + 19800, datetime.timezone.utc).strftime("%Y-%m-%d")
         self.assertEqual(sf.ist_day(e), want)
+
+
+OWN_POOL = ["10.10.50.1", "10.10.60.1", "10.10.70.1", "192.168.1.1", "8.8.8.8", "100.64.0.1", "fd00::1", "2001:db8::1"]
+
+
+@st.composite
+def own_and_ip(draw):
+    """The firewall's own addresses, and an address that is one of them about half the time, so the rule is reached."""
+    own = draw(st.sets(st.sampled_from(OWN_POOL) | st.ip_addresses(v=4).map(str) | st.ip_addresses(v=6).map(lambda a: a.compressed),
+                       max_size=3))
+    choices = [st.ip_addresses(v=4), st.ip_addresses(v=6), st.sampled_from(OWN_POOL + sorted(POOL.values())).map(ipaddress.ip_address)]
+    if own:
+        choices += [st.sampled_from(sorted(own)).map(ipaddress.ip_address)] * 3
+    return own, draw(st.one_of(choices))
 
 
 class Classification(unittest.TestCase):
@@ -254,37 +439,56 @@ class Classification(unittest.TestCase):
         known = {n for n, _ in sf.NETS} | {"WAN"}
         self.assertLessEqual(set(sf.INTERFACE_SEGMENT.values()), known)
 
-    @PROFILE
-    @given(st.one_of(st.ip_addresses(v=4), st.ip_addresses(v=6)), st.sets(st.ip_addresses(v=4).map(str), max_size=3))
-    def test_classification_is_total_stable_and_firewall_wins(self, ip, own):
+    @covers("firewall", "own hit", "own hit in a segment", "own hit v6 exploded", "own miss", "own miss in a segment")
+    @example(pair=({"10.10.50.1"}, ipaddress.ip_address("10.10.50.1")))
+    @example(pair=({"fd00::1", "10.10.60.1"}, ipaddress.ip_address("fd00::1")))
+    @prop(pair=own_and_ip())
+    def test_classification_is_total_stable_and_firewall_wins(self, pair):
+        own, ip = pair
         c = sf.Classifier(own)
         known = {n for n, _ in sf.NETS} | {"FIREWALL", "INTERNET"}
         got = c.segment(str(ip))
         self.assertIn(got, known)
         self.assertEqual(c.segment(str(ip)), got, "the cache must not change the answer")
         self.assertEqual(sf.Classifier(own).segment(ip.compressed), got)
-        if str(ip) in own:
-            self.assertEqual(got, "FIREWALL")
         first = next((n for n, net in sf.NETS if net.version == ip.version and ip in net), "INTERNET")
-        if str(ip) not in own:
+        if str(ip) in own:
+            seen("firewall", "own hit")
+            self.assertEqual(got, "FIREWALL", "the firewall's own address is classified by subnet")
+            if first != "INTERNET":
+                seen("firewall", "own hit in a segment")  # the subnet rule would have answered otherwise
+            if ip.version == 6 and ip.exploded != ip.compressed:
+                seen("firewall", "own hit v6 exploded")
+                self.assertEqual(sf.Classifier(own).segment(ip.exploded), "FIREWALL", "an own address in another spelling")
+        else:
+            seen("firewall", "own miss")
             self.assertEqual(got, first)
+            if first != "INTERNET":
+                seen("firewall", "own miss in a segment")
 
-    @PROFILE
-    @given(st.text(max_size=30))
+    def test_the_firewalls_own_address_wins_in_every_spelling(self):
+        """Fixed cases, one per way the rule can be reached: the string as given, and the compressed form of the parsed address."""
+        for own, addr in [("10.10.50.1", "10.10.50.1"), ("10.10.70.1", "10.10.70.1"), ("fd00::1", "fd00::1"),
+                          ("fd00::1", "fd00:0:0:0:0:0:0:1"), ("fd00::1", "FD00::1"), ("fd00::1", "fd00::1%vtnet0"),
+                          ("not-an-address", "not-an-address")]:
+            with self.subTest(own=own, addr=addr):
+                self.assertEqual(sf.Classifier({own}).segment(addr), "FIREWALL")
+        self.assertEqual(sf.Classifier(set()).segment("10.10.50.1"), "LAN", "the address is a segment address without the rule")
+        self.assertEqual(sf.Classifier({"10.10.50.1"}).segment("10.10.50.2"), "LAN", "only the listed address is the firewall")
+
+    @prop(st.text(max_size=30))
     def test_garbage_is_internet_and_never_raises(self, s):
         got = sf.Classifier(set()).segment(s)
         self.assertIsInstance(got, str)
         if re.fullmatch(r"[^0-9a-fA-F:.%]*", s) and s:
             self.assertEqual(got, "INTERNET")
 
-    @PROFILE
-    @given(st.ip_addresses(v=6), st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=8))
+    @prop(st.ip_addresses(v=6), st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=1, max_size=8))
     def test_a_zone_id_does_not_change_the_segment(self, ip, zone):
         c = sf.Classifier(set())
         self.assertEqual(c.segment(f"{ip}%{zone}"), c.segment(str(ip)))
 
-    @PROFILE
-    @given(st.sampled_from([6, 17]) | st.sampled_from([1, 47, 50, 58]) | st.integers(0, 255), st.integers(0, 65535), st.integers(0, 65535))
+    @prop(st.sampled_from([6, 17]) | st.sampled_from([1, 47, 50, 58]) | st.integers(0, 255), st.integers(0, 65535), st.integers(0, 65535))
     def test_service_port_is_the_server_side_for_tcp_and_udp_only(self, proto, a, b):
         got = sf.service_port({"protocol": proto, "src_port": a, "dst_port": b})
         self.assertEqual(got, min(a, b) if proto in (6, 17) else 0)
@@ -292,16 +496,15 @@ class Classification(unittest.TestCase):
 
 
 class Ledger(unittest.TestCase):
-    @PROFILE
-    @given(st.lists(st.tuples(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"]), st.sampled_from(["LAN", "DMZ"]),
-                              st.integers(0, 40), st.integers(0, 10 ** 6)), max_size=60, unique_by=lambda r: r[:3]),
-           st.sets(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"])), st.sampled_from(["2026-01-02", "2026-01-03"]))
+    @covers("ledger", "day not asked for", "rows dropped today", "rows dropped on a closed day")
+    @prop(st.lists(st.tuples(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"]), st.sampled_from(["LAN", "DMZ"]),
+                              st.integers(0, 40), st.integers(0, 10 ** 6)), min_size=36, max_size=80, unique_by=lambda r: r[:3]),
+           st.sets(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"]), min_size=1), st.sampled_from(["2026-01-02", "2026-01-03"]))
     def test_trim_keeps_exactly_the_largest_rows_of_the_days_it_is_given(self, rows, days, today):
         keep, work = sf.TOP_KEEP, sf.TOP_WORK
         sf.TOP_KEEP, sf.TOP_WORK = 3, 5
         try:
-            tmp = tempfile.mkdtemp(prefix="seg-ledger-")
-            db = sf.open_ledger(os.path.join(tmp, "l.sqlite"))
+            db = sf.open_ledger(":memory:")
             for day, seg, host, b in rows:
                 db.execute("INSERT INTO hosts VALUES (?,?,?,?,?,?,?,?,?,?)", (day, seg, "DMZ", f"10.0.0.{host}", "8.8.8.8", 443, 6, b, 1, 1))
             before = db.execute("SELECT day, src_segment, src_ip, bytes FROM hosts").fetchall()
@@ -314,10 +517,13 @@ class Ledger(unittest.TestCase):
             for (day, seg), members in groups.items():
                 kept = [m for m in members if m in after]
                 if day not in days:
+                    seen("ledger", "day not asked for")
                     self.assertEqual(len(kept), len(members), "a day that was not asked for must not be touched")
                     continue
                 limit = 5 if day == today else 3
                 self.assertEqual(len(kept), min(limit, len(members)))
+                if len(members) > limit:
+                    seen("ledger", "rows dropped today" if day == today else "rows dropped on a closed day")
                 dropped = [m for m in members if m not in after]
                 if kept and dropped:
                     self.assertGreaterEqual(min(k[3] for k in kept), max(d[3] for d in dropped), "kept rows must be the largest")
@@ -338,36 +544,76 @@ def unescape(v):
     return "".join(out)
 
 
+SAMPLE_RE = re.compile(r"^([a-z_]+)(?:\{(.*)\})? (\S+)$")
+LABEL_RE = re.compile(r'([a-z_]+)="((?:[^"\\\n]|\\.)*)"')
+
+
+def parse_prom(text):
+    """{(metric, sorted labels with their values unescaped): value text} of the sample lines; a line that does not parse fails."""
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("#"):
+            continue
+        m = SAMPLE_RE.match(line)
+        assert m, f"not a sample line: {line!r}"
+        labels, body, pos = [], m.group(2) or "", 0
+        while pos < len(body):
+            lm = LABEL_RE.match(body, pos)
+            assert lm, f"bad label at {pos} in {line!r}"
+            labels.append((lm.group(1), unescape(lm.group(2))))
+            pos = lm.end()
+            if pos < len(body):
+                assert body[pos] == ",", f"bad label separator in {line!r}"
+                pos += 1
+        key = (m.group(1), tuple(sorted(labels)))
+        assert key not in out, f"sample listed twice: {line!r}"
+        out[key] = m.group(3)
+    return out
+
+
 class Output(unittest.TestCase):
-    @PROFILE
-    @given(st.text(max_size=20))
+    @prop(st.text(max_size=20))
     def test_label_values_round_trip_and_stay_on_one_line(self, v):
         e = sf.esc(v)
         self.assertNotIn("\n", e)
         self.assertEqual(re.sub(r'\\.', "", e).count('"'), 0, "an unescaped quote would end the label early")
         self.assertEqual(unescape(e), v)
 
-    @PROFILE
-    @given(st.dictionaries(st.sampled_from(["LAN|DMZ", "TENANT|INTERNET", "HOME|LAN"]),
-                           st.tuples(st.integers(0, 10 ** 12), st.integers(0, 10 ** 9), st.integers(0, 10 ** 6)).map(list)),
-           st.integers(0, 10 ** 10), st.floats(0, 600, allow_nan=False), st.integers(0, 10 ** 6),
-           st.lists(st.text(st.characters(blacklist_categories=("Z", "C")), min_size=1, max_size=8), max_size=3))  # ngctl names are \S+
+    @covers("textfile", "counters", "no counters", "interface with a quote or backslash", "no interface")
+    @example(counters={}, now=0, duration=0.0, lag=0, captured=['a"b', "c\\d"])
+    @example(counters={"LAN|DMZ": [1, 2, 3]}, now=1, duration=0.5, lag=7, captured=["vtnet1", 'x\\"y'])
+    @prop(counters=st.dictionaries(st.sampled_from(["LAN|DMZ", "TENANT|INTERNET", "HOME|LAN"]),
+                                   st.tuples(st.integers(0, 10 ** 12), st.integers(0, 10 ** 9), st.integers(0, 10 ** 6)).map(list)),
+          now=st.integers(0, 10 ** 10), duration=st.floats(0, 600, allow_nan=False), lag=st.integers(0, 10 ** 6),
+          captured=st.lists(st.text(st.characters(blacklist_categories=("Z", "C")), min_size=1, max_size=8), max_size=3,
+                            unique=True))  # ngctl names are \S+
     def test_textfile_is_valid_exposition_text_with_every_counter(self, counters, now, duration, lag, captured):
+        seen("textfile", "counters" if counters else "no counters")
+        seen("textfile", "interface with a quote or backslash" if any(c in n for n in captured for c in '"\\') else "no interface")
         text = sf.render_prom({"counters": counters}, now, duration, lag, captured)
         self.assertTrue(text.endswith("\n"))
         line_re = re.compile(r'^(# (HELP|TYPE) [a-z_]+ .+|[a-z_]+(\{([a-z_]+="([^"\\\n]|\\.)*"(,|(?=\})))*\})? -?[0-9]+(\.[0-9]+)?)$')
         for line in text.splitlines():
             self.assertRegex(line, line_re)
+        want = {}
         for key, (b, p, f) in counters.items():
             s, d = key.split("|")
-            self.assertIn(f'opnsense_segflow_bytes_total{{src_segment="{s}",dst_segment="{d}"}} {b}', text)
-            self.assertIn(f'opnsense_segflow_flows_total{{src_segment="{s}",dst_segment="{d}"}} {f}', text)
-        self.assertEqual(text.count("# TYPE opnsense_segflow_bytes_total counter"), 1)
+            labels = (("dst_segment", d), ("src_segment", s))
+            want[("opnsense_segflow_bytes_total", labels)] = str(b)
+            want[("opnsense_segflow_packets_total", labels)] = str(p)
+            want[("opnsense_segflow_flows_total", labels)] = str(f)
+        want[("opnsense_segflow_last_run_timestamp_seconds", ())] = str(now)
+        want[("opnsense_segflow_run_duration_seconds", ())] = f"{duration:.3f}"
+        want[("opnsense_segflow_lag_seconds", ())] = str(lag)
+        for name in captured:
+            want[("opnsense_segflow_capture_interfaces", (("interface", name), ("segment", sf.INTERFACE_SEGMENT.get(name, "UNKNOWN"))))] = "1"
+        self.assertEqual(parse_prom(text), want, "every sample, with exactly its value and its unescaped labels")
+        for name in ("bytes", "packets", "flows"):
+            self.assertEqual(text.count(f"# TYPE opnsense_segflow_{name}_total counter"), 1)
 
 
 class Logs(unittest.TestCase):
-    @PROFILE
-    @given(st.sets(st.integers(1, 999999), max_size=8),
+    @prop(st.sets(st.integers(1, 999999), max_size=8),
            st.sets(st.sampled_from([".bz2", ".000001.gz", ".tmp", "x", ".old", ".000001.bak", "~"]), max_size=4),
            st.booleans())
     def test_rotations_are_read_oldest_first_and_only_flowd_logs_are_read(self, numbers, noise, with_base):
@@ -382,11 +628,19 @@ class Logs(unittest.TestCase):
 
 
 class State(unittest.TestCase):
-    @PROFILE
-    @given(st.one_of(st.binary(max_size=60), st.text(max_size=60).map(str.encode),
-                     st.recursive(st.none() | st.booleans() | st.integers() | st.text(max_size=4),
-                                  lambda c: st.lists(c, max_size=3) | st.dictionaries(st.text(max_size=4), c, max_size=3),
-                                  max_leaves=6).map(lambda v: json.dumps(v).encode())))
+    GOOD_STATE = st.fixed_dictionaries(
+        {"version": st.just(1)},
+        optional={"last_recv": st.integers(0, 10 ** 10), "newest_recv": st.integers(0, 10 ** 10),
+                  "counters": st.dictionaries(st.text(max_size=4), st.lists(st.integers(0, 100), max_size=3), max_size=2),
+                  "pending": st.just({}), "extra": st.text(max_size=4)}).map(json.dumps).map(str.encode)
+
+    @covers("state", "usable", "unusable")
+    @example(content=b'{"version": 1, "last_recv": 42, "counters": {"LAN|DMZ": [1, 2, 3]}}')
+    @example(content=b'{"version": 2}')
+    @prop(content=st.one_of(st.binary(max_size=60), st.text(max_size=60).map(str.encode), GOOD_STATE,
+                            st.recursive(st.none() | st.booleans() | st.integers() | st.text(max_size=4),
+                                         lambda c: st.lists(c, max_size=3) | st.dictionaries(st.text(max_size=4), c, max_size=3),
+                                         max_leaves=6).map(lambda v: json.dumps(v).encode())))
     def test_a_damaged_state_file_never_raises_and_is_set_aside(self, content):
         d = pathlib.Path(tempfile.mkdtemp(prefix="seg-state-"))
         p = d / "state.json"
@@ -397,13 +651,15 @@ class State(unittest.TestCase):
             parsed = json.loads(content.decode())
         except ValueError:
             parsed = None
-            invalid = True
-        else:
-            invalid = False
         usable = isinstance(parsed, dict) and parsed.get("version") == 1
         if usable:
-            self.assertTrue(p.exists())
+            seen("state", "usable")
+            self.assertTrue(p.exists(), "a usable state file must be kept")
+            self.assertFalse((d / "state.json.bad").exists())
+            empty = {"version": 1, "last_recv": 0, "newest_recv": 0, "counters": {}, "pending": {}}
+            self.assertEqual(state, {**empty, **parsed}, "a usable state file is loaded as it is, with defaults for what it lacks")
         else:
+            seen("state", "unusable")
             self.assertFalse(p.exists(), "an unusable state file must be moved to state.json.bad")
             self.assertTrue((d / "state.json.bad").exists())
             self.assertEqual(state["last_recv"], 0)
@@ -446,8 +702,7 @@ class CleanupScript(unittest.TestCase):
         tmp.mkdir()
         return d, script, alerts, tmp
 
-    @PROFILE
-    @given(st.lists(st.tuples(st.sampled_from(DEPTHS), st.sampled_from(ARCHIVE_NAMES), st.integers(0, 12)), min_size=1, max_size=14,
+    @prop(st.lists(st.tuples(st.sampled_from(DEPTHS), st.sampled_from(ARCHIVE_NAMES), st.integers(0, 12)), min_size=1, max_size=14,
                     unique_by=lambda t: t[:2] + (t[2] % 1000,)),
            st.integers(0, 8), st.booleans())
     def test_only_old_rotated_archives_deep_enough_are_deleted(self, files, retention, dry):
@@ -494,8 +749,7 @@ class CleanupScript(unittest.TestCase):
             if retention:
                 self.assertIn("removed 0 file(s)", p2.stdout)
 
-    @PROFILE
-    @given(st.lists(st.tuples(st.sampled_from([1, 2, 3]), st.integers(0, 9)), min_size=1, max_size=10, unique=True),
+    @prop(st.lists(st.tuples(st.sampled_from([1, 2, 3]), st.integers(0, 9)), min_size=1, max_size=10, unique=True),
            st.integers(0, 6), st.booleans())
     def test_feed_scratch_older_than_the_floor_is_deleted_and_fresh_files_stay(self, files, floor_units, dry):
         d, script, alerts, tmp = self.build(files, "tmp")
@@ -552,9 +806,13 @@ def crowdsec_config(draw):
     return base
 
 
-def yaml_text(draw_mapping):
-    """The file forms a mapping has on disk, plus the forms an empty file takes: nothing, comment only, bare document marker."""
-    return st.sampled_from(["", "# nothing here yet\n", "---\n", "{}\n"]) | st.just(draw_mapping).map(lambda m: yaml.safe_dump(m, sort_keys=False))
+EMPTY_FORMS = ["", "# nothing here yet\n", "---\n", "{}\n"]
+FILE_FORMS = st.sampled_from(EMPTY_FORMS + ["dump"] * 4)
+
+
+def yaml_text(form, mapping):
+    """The file forms a mapping has on disk ("dump"), plus the forms an empty file takes: nothing, comment only, bare document marker."""
+    return yaml.safe_dump(mapping, sort_keys=False) if form == "dump" else form
 
 
 def expected_crowdsec(config, creds, url):
@@ -582,17 +840,32 @@ class ConfigureCrowdsec(unittest.TestCase):
         os.chmod(k, mode)
         return d, c, k
 
-    @PROFILE
-    @given(crowdsec_config(), crowdsec_config(), st.booleans(), HOSTS, MODES, st.data())
-    def test_any_config_and_credentials_file_ends_up_with_verified_tls(self, config, creds, insecure, host, mode, data):
+    @covers("crowdsec", "empty config file", "empty credentials file", "tls with other settings", "insecure in credentials",
+            "insecure in client")
+    @example(config={"api": {"server": {"tls": {"x": 1}}}}, creds={}, insecure=None, host="h", mode=0o600, cform="dump", kform="dump")
+    @example(config={"api": {"client": {"insecure_skip_verify": True}}}, creds={"k": 1}, insecure=True, host="h", mode=0o640,
+             cform="dump", kform="dump")
+    @example(config={}, creds={}, insecure=None, host="h", mode=0o600, cform="---\n", kform="# nothing here yet\n")
+    @prop(config=crowdsec_config(), creds=crowdsec_config(), insecure=st.sampled_from([None, True, False]), host=HOSTS, mode=MODES,
+          cform=FILE_FORMS, kform=FILE_FORMS)
+    def test_any_config_and_credentials_file_ends_up_with_verified_tls(self, config, creds, insecure, host, mode, cform, kform):
         """Including an empty or comment-only file, which yaml loads as None (45188d3)."""
-        creds = {**creds, "insecure_skip_verify": insecure} if insecure or data.draw(st.booleans()) else creds
-        ctext = data.draw(yaml_text(config))
-        ktext = data.draw(yaml_text(creds))
+        creds = {**creds, "insecure_skip_verify": insecure} if insecure is not None else creds
+        ctext, ktext = yaml_text(cform, config), yaml_text(kform, creds)
         url = f"https://{host}"
         d, c, k = self.files(ctext, ktext, mode)
         loaded = lambda s: yaml.safe_load(s) or {}  # noqa: E731
         want_c, want_k = expected_crowdsec(loaded(ctext), loaded(ktext), url)
+        if cform in EMPTY_FORMS:
+            seen("crowdsec", "empty config file")
+        if kform in EMPTY_FORMS:
+            seen("crowdsec", "empty credentials file")
+        if set(((loaded(ctext).get("api") or {}).get("server") or {}).get("tls") or {}) - {"cert_file", "key_file"}:
+            seen("crowdsec", "tls with other settings")
+        if "insecure_skip_verify" in loaded(ktext):
+            seen("crowdsec", "insecure in credentials")
+        if "insecure_skip_verify" in ((loaded(ctext).get("api") or {}).get("client") or {}):
+            seen("crowdsec", "insecure in client")
         cfg.configure_crowdsec(str(c), str(k), url)
         self.assertEqual(yaml.safe_load(c.read_text()), want_c)
         self.assertEqual(yaml.safe_load(k.read_text()), want_k)
@@ -602,8 +875,19 @@ class ConfigureCrowdsec(unittest.TestCase):
         cfg.configure_crowdsec(str(c), str(k), url)
         self.assertEqual((c.read_bytes(), k.read_bytes()), first, "a second run must change nothing")
 
-    @PROFILE
-    @given(st.sampled_from(["http", "ftp", "HTTP", "", "file", "wss", "https+x"]), HOSTS, st.sampled_from(["u@", "u:p@", ":p@"]))
+    def test_known_violations_a_present_but_empty_section_crashes(self):
+        """api, api.client and api.server.tls present with a null value: yaml loads None, and setdefault returns it."""
+        found = {}
+        for key, text in (("crowdsec/api-null", "api:\n"), ("crowdsec/client-null", "api:\n  client:\n"),
+                          ("crowdsec/tls-null", "api:\n  server:\n    tls:\n")):
+            d, c, k = self.files(text, "url: x\n")
+            try:
+                cfg.configure_crowdsec(str(c), str(k), "https://h")
+            except AttributeError as e:
+                found[key] = f"AttributeError: {e}"
+        check_known(self, "crowdsec/", found)
+
+    @prop(st.sampled_from(["http", "ftp", "HTTP", "", "file", "wss", "https+x"]), HOSTS, st.sampled_from(["u@", "u:p@", ":p@"]))
     def test_a_url_that_is_not_plain_https_changes_nothing(self, scheme, host, userinfo):
         d, c, k = self.files("api: {}\n", "url: x\n")
         for url in (f"{scheme}://{host}", f"https://{userinfo}{host}", "https://", "https:///x", "not a url"):
@@ -653,13 +937,28 @@ class ConfigureWazuh(unittest.TestCase):
         text = re.sub(r"<\?xml[^?]*\?>", "", text)
         return ET.fromstring("<configuration>" + text + "</configuration>", parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
 
-    @PROFILE
-    @given(ossec_conf(), MODES)
+    TWO_BLOCKS_NO_AUTH = ("<ossec_config><global><opt>a</opt></global></ossec_config>\n"
+                          "<ossec_config><syscheck><opt>b</opt></syscheck></ossec_config>\n")
+
+    @covers("ossec", "several blocks and no auth", "auth present", "repeated enrollment key", "wrong enrollment value")
+    @example(text=TWO_BLOCKS_NO_AUTH, mode=0o640)
+    @example(text="<ossec_config><auth><use_password>no</use_password><use_password>yes</use_password></auth></ossec_config>\n", mode=0o600)
+    @prop(text=ossec_conf(), mode=MODES)
     def test_enrollment_is_configured_everywhere_and_nothing_else_changes(self, text, mode):
         try:
             before = self.parse(text)
         except ET.ParseError:
             assume(False)
+        blocks = before.findall("ossec_config")
+        if len(blocks) > 1 and not before.findall("ossec_config/auth"):
+            seen("ossec", "several blocks and no auth")
+        for auth in before.findall("ossec_config/auth"):
+            seen("ossec", "auth present")
+            tags = [g.tag for g in auth if g.tag in ENROLL]
+            if len(tags) != len(set(tags)):
+                seen("ossec", "repeated enrollment key")
+            if any(g.text != dict(zip(ENROLL, ["no", "yes", "yes", "etc/sslmanager.cert", "etc/sslmanager.key"]))[g.tag] for g in auth if g.tag in ENROLL):
+                seen("ossec", "wrong enrollment value")
         d, f = self.conf(text, mode)
         cfg.configure_wazuh(str(f))
         after = self.parse(f.read_text())
@@ -724,8 +1023,7 @@ class EnrollmentPassword(unittest.TestCase):
                 value = "a" * 24
                 self.assertFalse(self.accepts(value[:pos] + ws + value[pos:]), repr(ws))
 
-    @PROFILE
-    @given(st.text(st.characters(blacklist_categories=("Cs",), blacklist_characters="\r"), max_size=40))
+    @prop(st.text(st.characters(blacklist_categories=("Cs",), blacklist_characters="\r"), max_size=40))
     def test_accepted_only_at_20_characters_or_more_with_no_whitespace(self, text):
         d = pathlib.Path(tempfile.mkdtemp(prefix="seg-pw-"))
         f = d / "pw"
