@@ -278,7 +278,9 @@ class Library:
                 p = (root / rel).resolve()
                 if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
                     return None
-            except (OSError, ValueError):  # ValueError covers a name that is not valid UTF-8
+            # OSError covers a path part over the file system's name limit, ValueError a name that is
+            # not valid UTF-8, RuntimeError a symlink loop (Python 3.12 and older raise it).
+            except (OSError, ValueError, RuntimeError):
                 return None
             # The target, not only the name asked for: a symlink must not lead to a hidden file.
             if any(part.startswith(".") for part in p.relative_to(root).parts):

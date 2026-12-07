@@ -93,6 +93,9 @@ def build_vault(base):
     (outside / "secret.zip").write_bytes(ZIP)
     (vault / "leak.zip").symlink_to(outside / "secret.zip")
     (vault / "alias.md").symlink_to(vault / ".hidden" / "secret.md")  # inside the root, but hidden
+    (vault / "sub" / ".dot.md").write_text("# dot secret\n")
+    (vault / "alias2.md").symlink_to(vault / "sub" / ".dot.md")  # a hidden file in a visible folder
+    (vault / "loop.md").symlink_to("loop.md")  # a symlink loop
     (vault / "inside.md").symlink_to(vault / "Other.md")  # an ordinary in-vault symlink
     return vault
 
@@ -150,13 +153,20 @@ def t_resolve(lib):
     check(lib.resolve("vault") is None and lib.resolve("vault/") is None, "root itself -> None")
     check(lib.resolve("vault/missing.md") is None, "missing file -> None")
     check(lib.resolve("vault/alias.md") is None, "symlink to a hidden file inside the root -> None")
+    check(lib.resolve("vault/alias2.md") is None, "symlink to a hidden file in a visible folder -> None")
+    for bad, why in (("vault/loop.md", "a symlink loop"), ("vault/" + "a" * 300 + ".md", "a path part over 255 bytes")):
+        try:
+            got = lib.resolve(bad)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(got is None, f"{why} -> None, not an exception ({got!r})")
     check(lib.resolve("vault/inside.md") == lib.roots[0] / "Other.md", "symlink to a visible file inside the root resolves")
     for bad in ("vault/Note.md\0", "vault/\0", "vault/sub\0/pic2.png", "vault/\ud800.md"):
         try:
             got = lib.resolve(bad)
-        except ValueError as e:
+        except Exception as e:  # noqa: BLE001
             got = e
-        check(got is None, f"a NUL byte in the id -> None, not an exception ({bad!r}: {got!r})")
+        check(got is None, f"a NUL byte or invalid UTF-8 in the id -> None, not an exception ({bad!r}: {got!r})")
     listed = {i["id"] for i in lib.scan()}
     check(not {"vault/leak.png", "vault/leak.md", "vault/leak.zip", "vault/alias.md"} & listed,
           "scan lists no symlink that resolve() refuses")
@@ -312,6 +322,15 @@ def t_http(lib):
         check(c.get("/pdf/vault/leak.md")[0] == 404, "/pdf/ symlink outside the vault -> 404")
         check(c.get("/raw/vault/leak.png")[0] == 404, "/raw/ symlink outside the vault -> 404")
         check(c.get("/raw/vault/leak.zip")[0] == 404, "/raw/ zip symlink outside the vault -> 404")
+        for path, why in (("/raw/vault/alias.md", "a symlink to a hidden file"), ("/raw/vault/alias2.md", "a symlink to a hidden file in a visible folder"),
+                          ("/raw/vault/Note.md%00", "a NUL byte"), ("/raw/vault/loop.md", "a symlink loop"),
+                          ("/raw/vault/" + "a" * 300 + ".md", "a path part over 255 bytes"),
+                          ("/view/vault/" + "a" * 300 + ".md", "a long name on /view/"), ("/pdf/vault/" + "a" * 300 + ".md", "a long name on /pdf/")):
+            try:
+                st = c.get(path)[0]
+            except Exception as e:  # noqa: BLE001  (a dropped connection)
+                st = repr(e)
+            check(st == 404, f"{why} -> 404, the connection stays answered ({path[:40]}: {st})")
         check(c.get("/pdf/" + urllib.parse.quote("vault/Ünï export.zip"))[0] == 404, "/pdf/<zip> -> 404")
 
         st, _, body = c.get(note)

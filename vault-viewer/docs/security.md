@@ -224,7 +224,14 @@ nothing else. The setting and the vault name are kept in the browser's
   and never served, and `..` is rejected. The check applies to the symlink's
   target as well as to the name asked for, so a visible symlink to a hidden file
   returns `404`.
-- An id containing a NUL byte returns `404`.
+- An id that cannot name a file returns `404`: one containing a NUL byte, a path
+  part longer than the file system allows, a symlink loop, or a name that is not
+  valid UTF-8. The scan lists regular files only, so a FIFO or device named like a
+  note is not listed.
+- A hard link is a second name for the same file, so the viewer cannot tell it
+  from an ordinary file: a hard link placed inside the vault is served even when
+  the other name is outside. Making one needs write access to the vault, which
+  could equally copy the file.
 - Only a fixed list of file types is served: Markdown, HTML, SVG, common image
   formats, and plain-text sources such as `.txt`, `.json`, `.yaml`, `.py`, `.sh`
   and `.d2`, plus `.zip` archives. An archive is sent as
