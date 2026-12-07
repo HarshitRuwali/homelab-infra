@@ -447,7 +447,11 @@ REASONING_EXAMPLES = [  # (base, reasoning, effort_top): the classes a mutation 
     ({"model": "m"}, {"effort": " NONE "}, None), ({"model": "m"}, {"effort": "None"}, None),
     ({"model": "m"}, {"enabled": False, "effort": "high"}, None),
     ({"model": "m"}, {"enabled": False}, "low"), ({"model": "m"}, {"effort": None}, None),
-    ({"model": "m"}, {"enabled": False, "effort": None}, None)]
+    ({"model": "m"}, {"enabled": False, "effort": None}, None),
+    # Not off: only the exact False switch and a stripped, case-folded "none" effort turn thinking off.
+    ({"model": "m"}, {"enabled": 0}, None), ({"model": "m"}, {"enabled": None}, None),
+    ({"model": "m"}, {"enabled": "false"}, None), ({"model": "m"}, {"enabled": 1}, None),
+    ({"model": "m"}, {"effort": "nonexistent"}, None)]
 
 
 def effort_null(data):
@@ -640,7 +644,9 @@ def t_auth():
                     assert not seen, ("an unauthenticated request reached the upstream", method, path, header)
                 settle(s)
                 assert idle()
-            run()
+            # The exact bearer on every method and on a gated and an ungated path: the token is
+            # dropped from the forwarded headers whichever method carries it.
+            with_examples(run, [(path, m, "Bearer " + TOKEN) for path in (CHAT, "/v1/models") for m in METHODS])()
     finally:
         proxy.TOKEN = ""
 
