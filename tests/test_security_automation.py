@@ -150,11 +150,15 @@ elif args[0] == 'image' and args[1] == 'prune': print('Total reclaimed space: 0B
             fake_docker.chmod(0o755)
             env = jinja2.Environment(undefined=jinja2.StrictUndefined)
             env.filters['ternary'] = lambda value, yes, no: yes if value else no
+            # The role's own defaults, so a variable added to the role later renders here too,
+            # with the test's settings on top.
+            defaults = yaml.safe_load((ROOT / 'ansible/roles/docker_updates/defaults/main.yml').read_text())
             script = env.from_string((ROOT / 'ansible/roles/docker_updates/templates/fleet-docker-update.sh.j2').read_text()).render(
-                inventory_hostname='review', update_metrics_dir=str(directory),
-                docker_update_metrics_file='result.prom', docker_update_skip_projects=[],
-                docker_update_prune=True, docker_update_health_wait_seconds=0,
-                docker_update_pull_retry_delay_seconds=0, docker_update_minor_step_images=[])
+                **{**defaults, **dict(
+                    inventory_hostname='review', update_metrics_dir=str(directory),
+                    docker_update_metrics_file='result.prom', docker_update_skip_projects=[],
+                    docker_update_prune=True, docker_update_health_wait_seconds=0,
+                    docker_update_pull_retry_delay_seconds=0, docker_update_minor_step_images=[])})
             log = directory / 'commands'
             process_env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
                                REVIEW_LOG=str(log), REVIEW_MODE=mode, REVIEW_DIR=str(directory),
