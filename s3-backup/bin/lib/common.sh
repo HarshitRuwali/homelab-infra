@@ -214,15 +214,33 @@ dump_integrity_ok() {
   esac
 }
 
-# dump_complete <file>: the completion trailer is present. A dump cut off
-# mid-write still parses as valid gzip and as valid SQL; only the trailer proves
-# the dump tool finished. Covers pg_dump, pg_dumpall and mysqldump. Looks at the
-# last 20 lines: pg_dump 17.6+ appends a "\unrestrict" line and blanks after
-# the marker, and a future version may add more. A plain file is seekable, so
-# tail reads only its end instead of streaming the whole dump.
+# dump_complete <file> [cluster]: the dump ends with the tool's own completion
+# marker. A dump cut off mid-write still parses as valid gzip and as valid SQL;
+# only the marker proves the dump tool finished. Covers pg_dump, pg_dumpall and
+# mysqldump. The marker must be a whole line, one of:
+#   -- PostgreSQL database dump complete          (pg_dump, and each database in pg_dumpall)
+#   -- PostgreSQL database cluster dump complete  (end of pg_dumpall)
+#   -- Dump completed on <date>                   (mysqldump)
+#   -- Dump completed                             (mysqldump --skip-dump-date)
+# Matching the words anywhere in the tail is not enough: a data row such as
+# 'Nightly DB dump complete.txt' in a truncated dump would pass. After the last
+# marker only the tool's own trailer may follow: blank lines, a bare "--" and
+# pg_dump 17.6+'s "\unrestrict <key>" line. Any other line after the marker
+# (the next database of a cut-off pg_dumpall, say) means the dump is not whole.
+# Only the last 20 lines are examined. With "cluster" (pg_dumpall output) the
+# final marker must be the cluster one: a per-database marker followed by a cut
+# is what a pg_dumpall killed between databases looks like. A plain file is
+# seekable, so tail reads only its end instead of streaming the whole dump.
 dump_complete() {
+  local want="${2:-}"
   case "$1" in
     *.gz) zcat "$1" | tail -n 20 ;;
     *)    tail -n 20 "$1" ;;
-  esac | grep -qiE 'dump complete|Dump completed on'
+  esac | awk -v want="$want" '
+    /^-- (PostgreSQL database (cluster )?dump complete|Dump completed)( on .*)?$/ {
+      found = 1; cluster = ($0 ~ /^-- PostgreSQL database cluster dump complete$/); next
+    }
+    found && $0 !~ /^(--|\\unrestrict .*)?$/ { found = 0 }
+    END { exit !(found && (want != "cluster" || cluster)) }
+  '
 }

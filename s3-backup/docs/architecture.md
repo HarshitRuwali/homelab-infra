@@ -87,6 +87,14 @@ settings are not validated. Enabling neither is refused.
 | 3 | immich | `rclone sync` each Immich subdirectory to S3. |
 | 4 | retention | `restic forget`; on `RESTIC_PRUNE_DAY` also `prune` and a 1/52 integrity check. |
 
+A dump is kept only if it ends with its tool's own completion marker as a whole
+line (`-- PostgreSQL database dump complete`, `-- PostgreSQL database cluster
+dump complete`, `-- Dump completed on <date>` or `-- Dump completed`), followed
+at most by blank lines, `--` and pg_dump's `\unrestrict` line. The Immich dump
+is `pg_dumpall` output and must end with the cluster marker, so a cut after a
+per-database marker is refused. A dump that fails is deleted and the run aborts.
+The restore command and the restore drill apply the same check.
+
 Nextcloud is in maintenance mode only for phase 1, seconds to a couple of
 minutes. Set `NEXTCLOUD_MAINTENANCE_MODE=full_run` to hold it for the whole
 run instead; see [the consistency trade-off](#consistency).

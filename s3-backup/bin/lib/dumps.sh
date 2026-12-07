@@ -31,16 +31,17 @@ nextcloud_maintenance() {
   nextcloud_occ maintenance:mode "--$state" >/dev/null || warn "occ maintenance:mode --$state failed"
 }
 
-# verify_dump <file> <min_bytes>
+# verify_dump <file> <min_bytes> [cluster]
+# "cluster" marks pg_dumpall output, which must end with the cluster marker.
 verify_dump() {
-  local f="$1" min="${2:-1024}" size
+  local f="$1" min="${2:-1024}" kind="${3:-}" size
   # A dump that fails any check is removed: left in staging it would count
   # against STAGING_KEEP and push a good older dump out.
   [[ -s "$f" ]] || { rm -f "$f"; die "dump is empty: $f"; }
   size="$(stat -c %s "$f")"
   (( size >= min )) || { rm -f "$f"; die "dump suspiciously small ($size bytes, expected >= $min): $f"; }
   dump_integrity_ok "$f" || { rm -f "$f"; die "dump failed gzip integrity check: $f"; }
-  dump_complete "$f" || { rm -f "$f"; die "dump has no completion trailer, it was truncated: $f"; }
+  dump_complete "$f" ${kind:+"$kind"} || { rm -f "$f"; die "dump has no completion trailer, it was truncated: $f"; }
   info "  verified $(basename "$f") ($(human "$size"))"
 }
 
@@ -62,7 +63,7 @@ dump_immich_db() {
     die "immich pg_dumpall failed"
   fi
   mv "$out.part" "$out"
-  verify_dump "$out" 10240
+  verify_dump "$out" 10240 cluster
 }
 
 dump_nextcloud_db() {
