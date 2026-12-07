@@ -86,6 +86,94 @@ merge both into the one:
 5. Create `MEDIA_DIR/secrets/wireguard_private_key`, run `./install.sh --apply`,
    and check [the VPN and the forwarded port](operations.md#check-the-vpn).
 
+## Move the arr apps into gluetun-music
+
+A one-time upgrade for a host that ran Prowlarr, Radarr and Sonarr on the compose
+default network with an app-level proxy setting. A new install does not need it:
+[Prowlarr, Radarr and Sonarr](arr.md) already describes the end state.
+
+### Before anything is applied
+
+0. Do these first, with nothing changed on the host yet:
+   - Note the live subnet: `docker network inspect media_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
+     `MEDIA_SUBNET` (default `172.20.0.0/16`) must equal it. If it differs, set
+     `MEDIA_SUBNET` in `MEDIA_DIR/.env` to the live value before any `--apply`,
+     or the network is renumbered.
+   - Add `PLEX_HOST_ADDRESS` to `MEDIA_DIR/.env`: the host's tailnet IPv4 address
+     (`tailscale ip -4`), the same one the Plex connection in Radarr and Sonarr
+     already uses. It has no default, and `install.sh` stops without it.
+   - Keep a copy of the current `MEDIA_DIR/compose.yaml` and `MEDIA_DIR/.env` for
+     the rollback below, for example `sudo cp -a /opt/media/compose.yaml
+     /opt/media/compose.yaml.before-arr-namespace`.
+   - Leave `MEDIA_DIR/secrets/httpproxy_password` where it is for now.
+
+### Apply
+
+1. Run `./install.sh --apply`. It generates `secrets/gluetun_control_auth.toml`,
+   installs the docker drop-in, and recreates the services: the three apps now
+   have `network_mode: service:gluetun-music`, `gluetun-music` publishes their
+   WebUIs, its firewall allows Plex's tailnet address, both gluetuns move to
+   `qmcgaw/gluetun:v3`, and the compose network is declared with the subnet it
+   already had. Expect a short outage of every service except Plex while the
+   containers are recreated. If compose refuses to replace the network because
+   containers are still attached, run `docker compose -p media down` (state lives
+   on the host, nothing is lost) and `./install.sh --apply` again.
+2. In Prowlarr, Radarr and Sonarr, Settings, General, Proxy (turn on **Show
+   Advanced**): turn **Use Proxy** off. Leave the saved hostname, username,
+   password and ignored addresses in place for now: they are what the rollback
+   needs. Through the API this is `proxyEnabled: false` in the host config
+   (`/api/v1/config/host` in Prowlarr, `/api/v3/config/host` in Radarr and Sonarr).
+3. In Prowlarr, Settings, Apps: for Radarr set Prowlarr Server
+   `http://localhost:9696` and Radarr Server `http://localhost:7878`; for Sonarr
+   set Prowlarr Server `http://localhost:9696` and Sonarr Server
+   `http://localhost:8989`. Test and save each.
+4. Re-sync the indexers. The indexers Prowlarr pushed into Radarr and Sonarr point
+   at `http://prowlarr:9696/<N>/` (the old service name), which no longer resolves.
+   In Prowlarr, Settings, Apps, **Sync App Indexers**, so each indexer is rewritten
+   with the new `http://localhost:9696/<N>/`. Then in Radarr and Sonarr, Settings,
+   Indexers, **Test All**.
+5. In Prowlarr, Settings, Indexers, the FlareSolverr indexer proxy: set Host
+   `http://localhost:8191/`.
+6. In Radarr and Sonarr, Settings, Download Clients, qBittorrent: Host `gluetun`,
+   Port `8081`. This is the same as before the move, because the bridge name still
+   resolves inside the new namespace; check it with Test.
+7. In Radarr and Sonarr, Settings, Connect, the Plex Media Server connection:
+   the host is the tailnet address (`PLEX_HOST_ADDRESS`) on port `32400`. A LAN or
+   Docker gateway address is no longer reachable.
+8. Check: `install.sh` printed "prowlarr exits through the gluetun-music tunnel"
+   and that both control servers refuse unauthenticated requests, and in each app
+   Settings, Indexers, Download Clients and Connect, Test all pass.
+   [Step 9 in Prowlarr, Radarr and Sonarr](arr.md#9-check-that-the-apps-leave-through-the-vpn)
+   has the exit address comparison.
+
+### After it has run fine for a while
+
+Once the stack has run through a few nightly updates and a reboot without trouble,
+clear the saved proxy fields in the three apps and delete
+`MEDIA_DIR/secrets/httpproxy_password` and the saved `compose.yaml` copy. Nothing
+reads the password, and `install.sh` no longer creates it. Do not do this earlier:
+the rollback below needs both.
+
+### Roll back
+
+1. Restore the previous compose file: `sudo cp -a
+   /opt/media/compose.yaml.before-arr-namespace /opt/media/compose.yaml`, or check
+   out the earlier revision of this module and run its `./install.sh --apply`. If
+   the old file is used by hand, the old `.env` works unchanged (the new keys are
+   unused by it).
+2. `docker compose -p media up -d --remove-orphans`. This recreates the apps on
+   the compose network with their own published ports, and gluetun-music with its
+   HTTP proxy (the old file reads `secrets/httpproxy_password`, which is still
+   there).
+3. In Prowlarr, Radarr and Sonarr turn **Use Proxy** back on (the saved fields are
+   still filled in; if not, see the old setup step in the earlier revision of
+   [Prowlarr, Radarr and Sonarr](arr.md)). Set the Prowlarr app connections back to
+   `http://prowlarr:9696`, `http://radarr:7878` and `http://sonarr:8989`, the
+   FlareSolverr host back to `http://gluetun-music:8191/`, run **Sync App Indexers**
+   and **Test All** in Radarr and Sonarr.
+4. Optional: remove the `docker.service.d` drop-in, see
+   [Operations](operations.md#resource-limits-logs-and-health).
+
 ## Retire the LXC containers
 
 1. On the Proxmox host, set each container to not start at boot (`onboot 0`),

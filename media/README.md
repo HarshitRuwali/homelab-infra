@@ -6,10 +6,10 @@ tunnel, with no router port open. qBittorrent shares a network namespace with
 gluetun, a ProtonVPN WireGuard client with NAT-PMP port forwarding, so every
 torrent packet leaves through the VPN or does not leave at all. Prowlarr,
 Radarr and Sonarr find and import media, with FlareSolverr for indexers behind
-a Cloudflare challenge. They leave the host through a second ProtonVPN tunnel,
-`gluetun-music`: FlareSolverr shares its namespace, and the three apps use its
-HTTP proxy, which you set in each app (see [Prowlarr, Radarr and
-Sonarr](docs/arr.md)). Only Plex uses the host's address. The qBittorrent,
+a Cloudflare challenge. All four share the network namespace of a second
+ProtonVPN tunnel, `gluetun-music`, so they leave the host through it or not at
+all (see [Prowlarr, Radarr and Sonarr](docs/arr.md)). Only Plex uses the host's
+address. The qBittorrent,
 Prowlarr, Radarr and Sonarr WebUIs are published on `127.0.0.1` and,
 optionally, the tailnet.
 
@@ -27,10 +27,10 @@ Needs the Docker Compose plugin, the media share mounted at `MEDIA_ROOT`
 (default `/mnt/storage`, with a `Torrent` directory in it; the installer adds
 `media/movies` and `media/tv`), `/dev/net/tun`, and
 optionally the `tailscale` CLI. The secret files are described in
-[Secrets](docs/secrets.md). Plex and the first VPN key can come later, and each
-service that needs one waits for it, but `--apply` stops without the second
-WireGuard key (`gluetun-music`, which the arr apps and FlareSolverr go
-through).
+[Secrets](docs/secrets.md). Plex's tunnel token and the first VPN key can come
+later, and each service that needs one waits for it, but `--apply` stops without
+the second WireGuard key (`gluetun-music`, which the arr apps and FlareSolverr
+run inside).
 
 ```bash
 cd media
@@ -38,7 +38,9 @@ cd media
 ./install.sh --apply                        # copies the stack to /opt/media and starts it
 ```
 
-The installer creates `/opt/media/.env` from `.env.example` on the first run
+Before the first run set `PLEX_HOST_ADDRESS` (the host's tailnet IPv4 address) in
+`.env.example`: it has no default, and the installer stops without it. The
+installer creates `/opt/media/.env` from `.env.example` on the first run
 and never overwrites it afterwards. On a fresh install it also seeds
 qBittorrent's configuration with the setting the VPN port-forward hook needs.
 Add `--no-tailscale-serve` to keep the WebUIs off the tailnet; if

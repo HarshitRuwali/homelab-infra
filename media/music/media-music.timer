@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly music-sync, 02:30 IST (before the 04:00 container updates)
+Description=Nightly music-sync, 02:30 IST (before the container updates at 09:30 IST)
 
 [Timer]
 OnCalendar=*-*-* 02:30 Asia/Kolkata

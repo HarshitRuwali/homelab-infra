@@ -13,9 +13,15 @@
 #   - the media/movies and media/tv folders and the arr config dirs are created
 #   - a MEDIA_DIR that disagrees with the installed .env is refused
 #   - the verify step polls the WebUI and checks IPv4 exit addresses
-#   - the second tunnel (gluetun-music) carries the arr apps and FlareSolverr:
-#     its key is required (--apply fails without it, a dry run warns) and the
-#     proxy password is generated once, only when absent, and never printed
+#   - the second tunnel (gluetun-music) holds the arr apps and FlareSolverr:
+#     its key is required (--apply fails without it, a dry run warns), they are
+#     started only with it, and their exit address must equal the tunnel's
+#   - docker.service gets a drop-in (WantsMountsFor=MEDIA_ROOT, never the
+#     Requires form), the same content every run, installed before the reload
+#   - the gluetun control-server auth file is generated once (an API key role
+#     with no routes), never overwritten, never printed, and --apply checks
+#     that both control servers answer 401
+#   - PLEX_HOST_ADDRESS is required: no value, no install
 #   - music (docs/music.md): sockseek is built and the nightly timer enabled
 #     only when sockseek.conf exists
 #
@@ -30,7 +36,12 @@ ok() { printf '  \033[32mPASS\033[0m %s\n' "$*"; PASS=$((PASS+1)); }
 no() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; FAIL=$((FAIL+1)); }
 
 # install.sh checks /dev/net/tun itself, and a test cannot fake a device node.
+# A skip is fine on a developer machine, but a CI run that skips proves nothing.
 if [[ ! -e /dev/net/tun ]]; then
+  if [[ -n "${CI:-}" ]]; then
+    echo "FAIL: /dev/net/tun is missing on this CI runner, so install-test.sh cannot run install.sh (it would stop in preflight). Use a runner with /dev/net/tun." >&2
+    exit 1
+  fi
   echo "SKIP: /dev/net/tun is missing on this host, install.sh would stop in preflight"
   exit 0
 fi
@@ -51,6 +62,8 @@ case "$*" in
   "inspect "*)               echo healthy ;;
   "exec gluetun wget "*)     echo "${FAKE_VPN_IP-198.51.100.7}" ;;
   "exec gluetun-music wget "*) echo "${FAKE_MUSIC_IP-198.51.100.9}" ;;
+  "exec prowlarr curl -4 "*)   echo "${FAKE_ARR_IP-198.51.100.9}" ;;
+  "exec "*" curl -s -m 10 -o /dev/null -w "*":8000/"*) printf "%s" "${FAKE_CTRL_CODE-401}" ;;
 esac
 exit 0'
 fake findmnt 'exit 0'
@@ -94,7 +107,7 @@ newdir() {
   mkdir -p "$d/secrets" "$T/share/Torrent"
   echo dummy > "$d/secrets/wireguard_private_key"
   echo dummy > "$d/secrets/wireguard_music_private_key"
-  sed -e "s#^MEDIA_DIR=.*#MEDIA_DIR=$d#" -e "s#^MEDIA_ROOT=.*#MEDIA_ROOT=$T/share#" .env.example > "$d/.env"
+  sed -e "s#^MEDIA_DIR=.*#MEDIA_DIR=$d#" -e "s#^MEDIA_ROOT=.*#MEDIA_ROOT=$T/share#" -e "s#^PLEX_HOST_ADDRESS=.*#PLEX_HOST_ADDRESS=100.64.0.10#" .env.example > "$d/.env"
   printf '%s' "$d"
 }
 # inst <media_dir> <install.sh args...>: output in $out, exit code in $rc.
@@ -106,7 +119,7 @@ inst() {
     ./install.sh "$@" > "$out" 2>&1
   rc=$?
 }
-reset() { rm -rf "$T/state"; mkdir -p "$T/state"; unset FAKE_CONFIG_FAIL FAKE_VPN_IP FAKE_MUSIC_IP FAKE_HOST_IP FAKE_HOST_IP_EMPTY FAKE_WEBUI_REFUSALS; : > "$LOG"; }
+reset() { rm -rf "$T/state"; mkdir -p "$T/state"; unset FAKE_CONFIG_FAIL FAKE_VPN_IP FAKE_MUSIC_IP FAKE_ARR_IP FAKE_CTRL_CODE FAKE_HOST_IP FAKE_HOST_IP_EMPTY FAKE_WEBUI_REFUSALS; : > "$LOG"; }
 has()   { grep -qE -e "$1" "$out"; }
 line()  { grep -nE -e "$1" "$out" | head -1 | cut -d: -f1; }
 check() { # check <description> <command...>
@@ -173,12 +186,12 @@ check "dry run creates media/movies on the share" has "mkdir -p $T/share/media/m
 check "dry run creates media/tv on the share" has "mkdir -p $T/share/media/tv\$"
 # exFAT refuses chown and chmod, so the share folders get neither.
 check "share folders are made without owner or mode" nothas "install -d .*$T/share/media/"
-check "dry run starts the arr services, then gluetun-music and flaresolverr" has 'up -d .*prowlarr radarr sonarr gluetun-music flaresolverr'
+check "dry run starts gluetun-music, then the apps in its namespace" has 'up -d .*gluetun-music prowlarr radarr sonarr flaresolverr'
 check "dry run creates no media folder" test ! -e "$T/share/media"
 reset; d="$(newdir arr-nosecret)"; rm "$d/secrets/wireguard_private_key" "$d/secrets/wireguard_music_private_key"
 inst "$d"
-check "without secrets the arr services are still started" has 'up -d plex prowlarr radarr sonarr$'
-check "without the music key flaresolverr is not listed (--apply refuses anyway)" nothas 'up -d .*flaresolverr'
+check "without secrets only plex is started" has 'up -d plex$'
+check "without the music key the arr apps are not listed (they need its namespace; --apply refuses anyway)" nothas 'up -d .*(prowlarr|radarr|sonarr)'
 check "without the VPN key gluetun is not started" nothas 'up -d .*gluetun'
 reset; d="$(newdir arr-apply)"
 inst "$d" --apply --no-tailscale-serve
@@ -191,56 +204,92 @@ check "--apply created media/tv" test -d "$T/share/media/tv"
 for port in 9696 7878 8989; do
   check "verify polls the WebUI on $port" grep -q "curl .*http://127.0.0.1:$port/" "$LOG"
 done
-check "verify checks flaresolverr from inside prowlarr, by its gluetun-music name" \
-  grep -q 'docker exec prowlarr curl -fsS -m 10 http://gluetun-music:8191/' "$LOG"
-check "verify reports flaresolverr" has 'flaresolverr answers from prowlarr on http://gluetun-music:8191'
-check "the old flaresolverr host is not used" nothas 'http://flaresolverr:8191'
-check "the closing output points at docs/arr.md for the proxy setting" has 'docs/arr\.md'
-check "the closing output names the proxy and the FlareSolverr host" has 'gluetun-music:8888'
+check "verify checks flaresolverr from inside prowlarr, on localhost" \
+  grep -q 'docker exec prowlarr curl -fsS -m 10 http://localhost:8191/' "$LOG"
+check "verify reports flaresolverr" has 'flaresolverr answers from prowlarr on http://localhost:8191'
+check "the old flaresolverr hosts are not used" nothas 'http://(flaresolverr|gluetun-music):8191'
+check "verify compares prowlarr's exit address with the tunnel's" grep -q 'docker exec prowlarr curl -4 .*ipv4.icanhazip.com' "$LOG"
+check "verify reports that prowlarr exits through the tunnel" has 'prowlarr exits through the gluetun-music tunnel'
+check "the closing output points at the upgrade steps in docs/migration.md" has 'docs/migration\.md'
+check "nothing mentions the removed HTTP proxy" nothas '8888|httpproxy|proxy password'
+reset; d="$(newdir arr-leak)"
+FAKE_ARR_IP=203.0.113.5 inst "$d" --apply --no-tailscale-serve
+check "an arr exit address that is not the tunnel's fails --apply" test "$rc" -ne 0
+check "the failure names prowlarr's exit address" has "prowlarr's exit address"
 
 echo
-echo "== the second tunnel and the proxy password =="
-PW='secrets/httpproxy_password'
-reset; d="$(newdir pw-dry)"; inst "$d"
-check "dry run prints the password generation step when it is missing" has "sh -c .*/dev/urandom.* $d/$PW\$"
-check "dry run does not create the password" test ! -e "$d/$PW"
-check "gluetun-music and flaresolverr are started with the other services" has 'up -d .*prowlarr radarr sonarr gluetun-music flaresolverr'
+echo "== the second tunnel key =="
+CA='secrets/gluetun_control_auth.toml'
+reset; d="$(newdir ca-dry)"; inst "$d"
+check "dry run prints the auth file generation step when it is missing" has "sh -c .*/dev/urandom.* $d/$CA\$"
+check "dry run does not create the auth file" test ! -e "$d/$CA"
 reset; d="$(newdir pw-apply)"; inst "$d" --apply --no-tailscale-serve
-check "--apply creates the password" test -s "$d/$PW"
-check "the password is mode 0600" test "$(stat -c %a "$d/$PW")" = 600
-check "the password is 32 alphanumeric characters" grep -qxE '[A-Za-z0-9]{32}' "$d/$PW"
-check "the password is not printed" nothas "$(cat "$d/$PW")"
-check "the password is not in any fake command line" bash -c '! grep -qF "$(cat "$1")" "$2"' _ "$d/$PW" "$LOG"
-echo keepme > "$d/$PW"; chmod 0640 "$d/$PW"
+check "--apply creates the control-server auth file, mode 0600" test "$(stat -c %a "$d/$CA")" = 600
+check "it holds one API-key role with no routes and no auth = none" bash -c 'f="$1"; [[ "$(grep -c "^\[\[roles\]\]" "$f")" = 1 ]] && grep -qxE "apikey = \"[A-Za-z0-9]{48}\"" "$f" && grep -qx "routes = \[\]" "$f" && grep -qx "auth = \"apikey\"" "$f" && ! grep -qi "none" "$f"' _ "$d/$CA"
+check "the API key is not printed" bash -c '! grep -qF "$(sed -n "s/^apikey = \"\(.*\)\"/\1/p" "$1")" "$2"' _ "$d/$CA" "$out"
+check "the API key is not in any fake command line" bash -c '! grep -qF "$(sed -n "s/^apikey = \"\(.*\)\"/\1/p" "$1")" "$2"' _ "$d/$CA" "$LOG"
+check "verify asks both control servers and reports 401 (prowlarr and qbittorrent)" bash -c 'grep -c "refuses an unauthenticated request (401)" "$1" | grep -qx 2' _ "$out"
+cp "$d/$CA" "$T/ca-first"; echo keepme > "$d/$CA"
 reset; inst "$d" --apply --no-tailscale-serve
-check "a second --apply keeps an existing password byte for byte" test "$(cat "$d/$PW")" = keepme
-check "a second --apply does not touch its mode" test "$(stat -c %a "$d/$PW")" = 640
-check "a second --apply prints no generation step" nothas '/dev/urandom'
-check "a second --apply says the password is kept" has 'httpproxy_password present, kept as is'
-reset; d="$(newdir pw-empty)"; : > "$d/$PW"; inst "$d" --apply --no-tailscale-serve
-check "an empty password file is replaced" test -s "$d/$PW"
+check "a second --apply keeps an existing auth file byte for byte" test "$(cat "$d/$CA")" = keepme
+check "a second --apply says it is kept" has 'gluetun_control_auth\.toml present, kept as is'
+: > "$d/$CA"
+reset; inst "$d" --apply --no-tailscale-serve
+check "an empty auth file is regenerated" grep -qE '^apikey = "[A-Za-z0-9]{48}"$' "$d/$CA"
+# A generator that writes no key (a fake head) must stop --apply.
+reset; d="$(newdir ca-fail)"; mkdir -p "$T/badbin"
+printf '#!/bin/sh\nexit 0\n' > "$T/badbin/head"; chmod +x "$T/badbin/head"
+OLDPATH="$PATH"; PATH="$T/badbin:$PATH"; inst "$d" --apply --no-tailscale-serve; PATH="$OLDPATH"
+check "--apply fails when the generated auth file has no key" test "$rc" -ne 0
+check "the failure names the auth file" has 'could not generate .*gluetun_control_auth\.toml'
+check "nothing is started after that failure" test -z "$(grep 'up -d' "$LOG")"
+reset; d="$(newdir ctrl-open)"; FAKE_CTRL_CODE=200 inst "$d" --apply --no-tailscale-serve
+check "a control server that answers 200 unauthenticated fails --apply" test "$rc" -ne 0
+check "the failure names the control server" has 'control server next to .* answered 200'
+reset; d="$(newdir plex-unset)"; sed -i 's#^PLEX_HOST_ADDRESS=.*#PLEX_HOST_ADDRESS=#' "$d/.env"; inst "$d"
+check "an empty PLEX_HOST_ADDRESS stops the installer, even in a dry run" test "$rc" -ne 0
+check "the failure names PLEX_HOST_ADDRESS and where to set it" has 'PLEX_HOST_ADDRESS is .<unset>.*docs/setup\.md'
+reset; d="$(newdir plex-junk)"; sed -i 's#^PLEX_HOST_ADDRESS=.*#PLEX_HOST_ADDRESS=not-an-ip#' "$d/.env"; inst "$d"
+check "a PLEX_HOST_ADDRESS that is not an IPv4 address stops the installer" test "$rc" -ne 0
+reset; d="$(newdir pw-apply2)"; inst "$d" --apply --no-tailscale-serve
+check "gluetun-music and the apps are started with the other services" has 'up -d .*gluetun-music prowlarr radarr sonarr flaresolverr'
+check "no proxy password is generated any more" test ! -e "$d/secrets/httpproxy_password"
 reset; d="$(newdir nokey-apply)"; rm "$d/secrets/wireguard_music_private_key"
 inst "$d" --apply --no-tailscale-serve
 check "--apply without the music key fails" test "$rc" -ne 0
-check "the failure names the key file and why" has 'wireguard_music_private_key: Prowlarr, Radarr, Sonarr and FlareSolverr leave the host through the gluetun-music tunnel'
-check "the failure comes before any change" test ! -e "$d/compose.yaml" -a ! -e "$d/$PW"
+check "the failure names the key file and why" has 'wireguard_music_private_key: Prowlarr, Radarr, Sonarr and FlareSolverr run inside the gluetun-music tunnel'
+check "the failure comes before any change" test ! -e "$d/compose.yaml"
 check "nothing was started" test -z "$(grep 'up -d' "$LOG")"
 reset; d="$(newdir nokey-dry)"; rm "$d/secrets/wireguard_music_private_key"; inst "$d"
 check "a dry run without the music key still exits 0" test "$rc" -eq 0
 check "a dry run without the music key warns that --apply will stop" has 'no .*wireguard_music_private_key: --apply will stop here'
 check "gluetun-music is not in the start list without its key" nothas 'up -d .*gluetun-music'
 check "flaresolverr is not in the start list without the key either" nothas 'up -d .*flaresolverr'
-# An empty password must never reach gluetun: a generator that writes nothing
-# (here a fake head) makes --apply fail instead of continuing.
-reset; d="$(newdir pw-fail)"; mkdir -p "$T/badbin"
-printf '#!/bin/sh\nexit 0\n' > "$T/badbin/head"; chmod +x "$T/badbin/head"
-OLDPATH="$PATH"; PATH="$T/badbin:$PATH"; inst "$d" --apply --no-tailscale-serve; PATH="$OLDPATH"
-check "--apply fails when the generated password file is empty" test "$rc" -ne 0
-check "the failure names the password file" has 'could not generate .*httpproxy_password'
-check "nothing is started after that failure" test -z "$(grep 'up -d' "$LOG")"
 reset; d="$(newdir emptykey-apply)"; : > "$d/secrets/wireguard_music_private_key"
 inst "$d" --apply --no-tailscale-serve
 check "an empty music key counts as missing: --apply fails" test "$rc" -ne 0
+
+echo
+echo "== docker waits for the share =="
+DROP='media-storage.conf'
+reset; d="$(newdir dropin-dry)"; rm -rf "$T/units"; inst "$d"
+check "dry run prints the drop-in install under docker.service.d" has "install -m 0644 .*media-storage\\.conf $T/units/docker\\.service\\.d/$DROP\$"
+check "the drop-in is installed before the systemd reload" bash -c '[[ "$(grep -n "media-storage.conf" "$1" | tail -1 | cut -d: -f1)" -lt "$(grep -n "systemctl daemon-reload" "$1" | head -1 | cut -d: -f1)" ]]' _ "$out"
+check "dry run writes no drop-in" test ! -e "$T/units/docker.service.d/$DROP"
+reset; d="$(newdir dropin-apply)"; inst "$d" --apply --no-tailscale-serve
+drop="$T/units/docker.service.d/$DROP"
+printf '%s\n' '[Unit]' "WantsMountsFor=$T/share" > "$T/expected-dropin"
+check "the drop-in never uses the Requires form" bash -c '! grep -q "RequiresMountsFor" "$1"' _ "$drop"
+check "--apply writes the drop-in with WantsMountsFor=MEDIA_ROOT and nothing else" cmp -s "$drop" "$T/expected-dropin"
+check "the drop-in is mode 0644" test "$(stat -c %a "$drop")" = 644
+check "--apply reloads systemd after the drop-in" grep -q '^systemctl daemon-reload' "$LOG"
+cp "$drop" "$T/dropin-first"
+reset; inst "$d" --apply --no-tailscale-serve
+check "a second --apply leaves the drop-in identical" cmp -s "$drop" "$T/dropin-first"
+check "a second --apply succeeds" test "$rc" -eq 0
+echo "stale" > "$drop"
+reset; inst "$d" --apply --no-tailscale-serve
+check "a stale drop-in is rewritten" cmp -s "$drop" "$T/expected-dropin"
 
 # musicdir <name>: like newdir, with sockseek.conf in place.
 musicdir() {
@@ -277,7 +326,7 @@ check "dry run exits 0" test "$rc" -eq 0
 check "the compose file is also validated with the music profile" grep -q -- '--profile music config -q' "$LOG"
 check "dry run builds walkman and sockseek with the music profile" has 'profile music build walkman sockseek'
 check "dry run no longer starts gluetun-music through the music profile" nothas 'profile music up -d gluetun-music'
-check "dry run starts gluetun-music with the main services" has 'up -d .*gluetun-music flaresolverr$'
+check "dry run starts gluetun-music with the main services" has 'up -d .*gluetun-music prowlarr radarr sonarr flaresolverr$'
 check "dry run enables the timer" has 'systemctl enable --now media-music\.timer'
 check "dry run does not disable the timer" nothas 'systemctl disable'
 main_start_plain() { grep -E 'up -d .*flaresolverr$' "$out" | grep -vqE 'sockseek|walkman'; }

@@ -6,9 +6,12 @@
 # Idempotent. Re-run it after editing compose.yaml. It
 # never overwrites MEDIA_DIR/.env or anything under MEDIA_DIR/secrets, and it
 # only starts a service whose secret is in place, so Plex can go live before
-# the first VPN key exists. The arr services and FlareSolverr leave the host
-# through the second tunnel (gluetun-music), so --apply refuses to run without
-# its key. See usage() below.
+# the first VPN key exists. The arr apps and FlareSolverr share the second
+# tunnel's namespace (gluetun-music), so --apply refuses to run without its
+# key. It also orders docker.service after the share's mount (a Wants/After
+# drop-in), so a boot does not start the containers before MEDIA_ROOT is there,
+# and generates the control-server auth file for both gluetuns. See usage()
+# below.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,7 +25,9 @@ usage: install.sh [--apply] [--no-tailscale-serve]
 
 Copy compose.yaml into MEDIA_DIR (default /opt/media), create the config,
 transcode and secrets directories and the media/movies and media/tv folders on
-the share, validate the stack, pull and start it.
+the share, validate the stack, pull and start it. It also installs a systemd
+drop-in so docker.service starts after the share (MEDIA_ROOT) is mounted
+(WantsMountsFor: ordering only, a failed mount does not keep Docker down).
 
   --apply               do it; without this flag nothing is changed
   --no-tailscale-serve  do not publish the WebUIs (qBittorrent, Prowlarr,
@@ -39,10 +44,11 @@ edited in the installed .env afterwards. Secrets:
   MEDIA_DIR/secrets/wireguard_music_private_key
                                              second Proton WireGuard key (gluetun-music),
                                              REQUIRED: --apply stops without it, because
-                                             the arr apps and FlareSolverr exit through it
-  MEDIA_DIR/secrets/httpproxy_password       password of gluetun-music's HTTP proxy;
-                                             generated here when missing, never overwritten
-                                             and never printed (docs/secrets.md)
+                                             the arr apps and FlareSolverr live in its tunnel
+  MEDIA_DIR/secrets/gluetun_control_auth.toml
+                                             API-key role with no routes for both gluetuns'
+                                             control servers; generated here when missing,
+                                             never overwritten and never printed (docs/secrets.md)
 Music for the Walkman (docs/music.md) also needs
   MEDIA_DIR/config/sockseek/sockseek.conf    Soulseek and Spotify settings, created
                                              by hand and never overwritten
@@ -93,8 +99,9 @@ MEDIA_ROOT="$(getenv MEDIA_ROOT)"
 MEDIA_UID="$(getenv MEDIA_UID)"
 MEDIA_GID="$(getenv MEDIA_GID)"
 QBT_WEBUI_PORT="$(getenv QBT_WEBUI_PORT)"
-# The arr WebUI ports are fixed in compose.yaml. Parallel lists: the port, the
-# container that holds it, and the name used in messages.
+PLEX_HOST_ADDRESS="$(getenv PLEX_HOST_ADDRESS)"
+# The arr WebUI ports are fixed in compose.yaml and published by gluetun-music,
+# whose namespace the apps share. Parallel lists: the port and the app behind it.
 ARR_PORTS=(9696 7878 8989)
 ARR_NAMES=(prowlarr radarr sonarr)
 SECRETS="$MEDIA_DIR/secrets"
@@ -108,12 +115,20 @@ ok "docker compose $("${SUDO[@]}" docker compose version --short)"
 findmnt -n "$MEDIA_ROOT" >/dev/null || die "$MEDIA_ROOT is not mounted"
 [[ -d "$MEDIA_ROOT/Torrent" ]] || die "$MEDIA_ROOT/Torrent does not exist"
 ok "media share $MEDIA_ROOT mounted"
+# The arr apps notify Plex at this address, and gluetun-music's firewall allows
+# exactly it. It differs per host, so it has no default (docs/setup.md).
+[[ "$PLEX_HOST_ADDRESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] \
+  || die "PLEX_HOST_ADDRESS is '${PLEX_HOST_ADDRESS:-<unset>}' in $SRC_ENV: set it to the host's tailnet IPv4 address (tailscale ip -4), in .env.example before the first install or in $ENV_FILE after it (docs/setup.md)"
+ok "PLEX_HOST_ADDRESS $PLEX_HOST_ADDRESS"
 [[ -e /dev/net/tun ]] || die "/dev/net/tun is missing (gluetun needs it)"
 WEBUI_PORTS=("$QBT_WEBUI_PORT" "${ARR_PORTS[@]}")
-WEBUI_OWNERS=(gluetun "${ARR_NAMES[@]}")
+WEBUI_OWNERS=(gluetun gluetun-music gluetun-music gluetun-music)
+# Before the apps moved into gluetun-music's namespace each held its own port.
+# Accept that holder too, so the upgrade run is not refused by the old layout.
+WEBUI_LEGACY=(gluetun "${ARR_NAMES[@]}")
 for i in "${!WEBUI_PORTS[@]}"; do
   if ss -ltnH "sport = :${WEBUI_PORTS[i]}" | grep -q . \
-     && ! "${SUDO[@]}" docker ps --format '{{.Names}}' | grep -qx "${WEBUI_OWNERS[i]}"; then
+     && ! "${SUDO[@]}" docker ps --format '{{.Names}}' | grep -qxE "${WEBUI_OWNERS[i]}|${WEBUI_LEGACY[i]}"; then
     die "port ${WEBUI_PORTS[i]} is already taken by something other than this stack"
   fi
   ok "WebUI port ${WEBUI_PORTS[i]} free or ours"
@@ -139,9 +154,9 @@ fi
 if (( MUSIC_KEY )); then
   ok "secret wireguard_music_private_key present"
 elif (( APPLY )); then
-  die "no $SECRETS/wireguard_music_private_key: Prowlarr, Radarr, Sonarr and FlareSolverr leave the host through the gluetun-music tunnel, which needs this second Proton WireGuard key (docs/secrets.md)"
+  die "no $SECRETS/wireguard_music_private_key: Prowlarr, Radarr, Sonarr and FlareSolverr run inside the gluetun-music tunnel, which needs this second Proton WireGuard key (docs/secrets.md)"
 else
-  warn "no $SECRETS/wireguard_music_private_key: --apply will stop here, because the arr apps and FlareSolverr exit through gluetun-music (docs/secrets.md)"
+  warn "no $SECRETS/wireguard_music_private_key: --apply will stop here, because the arr apps and FlareSolverr live in gluetun-music's tunnel (docs/secrets.md)"
 fi
 if (( MUSIC_CONF )); then
   ok "music: sockseek.conf present"
@@ -152,10 +167,10 @@ fi
 SERVICES=(plex)
 (( PLEX_READY )) && SERVICES+=(plex-tunnel)
 (( VPN_READY )) && SERVICES+=(gluetun qbittorrent)
-SERVICES+=(prowlarr radarr sonarr)
-# gluetun-music and FlareSolverr (in its namespace) are listed only with the
-# key, which --apply requires anyway, so a dry run prints what --apply would run.
-(( MUSIC_KEY )) && SERVICES+=(gluetun-music flaresolverr)
+# gluetun-music and everything in its namespace (the arr apps, FlareSolverr) are
+# listed only with the key, which --apply requires anyway, so a dry run prints
+# what --apply would run.
+(( MUSIC_KEY )) && SERVICES+=(gluetun-music prowlarr radarr sonarr flaresolverr)
 
 say "validate"
 # Before anything is installed, so a broken compose.yaml never replaces the
@@ -164,7 +179,7 @@ say "validate"
 # MEDIA_DIR holding empty stand-ins, so the file itself is always checked in full.
 scratch="$(mktemp -d)"; trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/secrets"; : > "$scratch/secrets/plex-tunnel.env"; : > "$scratch/secrets/wireguard_private_key"
-: > "$scratch/secrets/wireguard_music_private_key"; : > "$scratch/secrets/httpproxy_password"
+: > "$scratch/secrets/wireguard_music_private_key"; : > "$scratch/secrets/gluetun_control_auth.toml"
 sed "s#^MEDIA_DIR=.*#MEDIA_DIR=$scratch#" "$SRC_ENV" > "$scratch/.env"
 docker compose --project-directory "$scratch" -f "$HERE/compose.yaml" --env-file "$scratch/.env" config -q \
   || die "compose.yaml does not validate"
@@ -184,20 +199,23 @@ for d in media/movies media/tv Music; do
   [[ -d "$MEDIA_ROOT/$d" ]] || run "${SUDO[@]}" mkdir -p "$MEDIA_ROOT/$d"
 done
 
-# gluetun-music's HTTP proxy password, typed into Prowlarr, Radarr and Sonarr
-# (docs/arr.md). Generated when missing or empty, never overwritten when it has
-# content, never printed. An empty file must never reach gluetun: with
-# HTTPPROXY_USER set and an empty password the proxy could be open.
-PW_GEN='umask 077; head -c 96 /dev/urandom | base64 | tr -dc A-Za-z0-9 | head -c 32 > "$1"'
+# The control-server auth file for both gluetuns. v3 gives every client of the
+# control server (:8000, on the loopback the apps share and on the bridge) a
+# "public" role that can stop the VPN and the DNS. One role with an API key and
+# no routes leaves every route answering 401; nothing here uses the API. The
+# key is random, written once, never overwritten when the file has content and
+# never printed.
+CTRL_GEN='umask 077; key=$(head -c 96 /dev/urandom | base64 | tr -dc A-Za-z0-9 | head -c 48); printf "[[roles]]\nname = \"locked\"\nauth = \"apikey\"\napikey = \"%s\"\nroutes = []\n" "$key" > "$1"'
 say "secrets"
-if "${SUDO[@]}" test -s "$SECRETS/httpproxy_password"; then
-  ok "secret httpproxy_password present, kept as is"
+if "${SUDO[@]}" test -s "$SECRETS/gluetun_control_auth.toml"; then
+  ok "secret gluetun_control_auth.toml present, kept as is"
 else
-  run "${SUDO[@]}" sh -c "$PW_GEN" sh "$SECRETS/httpproxy_password"
-  # The pipeline has no pipefail under sh: check the result instead.
+  run "${SUDO[@]}" sh -c "$CTRL_GEN" sh "$SECRETS/gluetun_control_auth.toml"
+  # The pipeline has no pipefail under sh: check the result instead. An empty
+  # key would make gluetun refuse to start, but fail here with a clear message.
   if (( APPLY )); then
-    "${SUDO[@]}" test -s "$SECRETS/httpproxy_password" \
-      || die "could not generate $SECRETS/httpproxy_password (the file is empty): gluetun-music's proxy must not start without a password"
+    "${SUDO[@]}" grep -qE '^apikey = "[A-Za-z0-9]{48}"$' "$SECRETS/gluetun_control_auth.toml" \
+      || die "could not generate $SECRETS/gluetun_control_auth.toml (no 48 character key in it): the gluetun control servers must not start without auth"
   fi
 fi
 
@@ -217,6 +235,18 @@ run "${SUDO[@]}" install -m 0644 "$HERE/music/Dockerfile" "$MEDIA_DIR/music/Dock
 run "${SUDO[@]}" install -m 0755 "$HERE/music/music-sync" "$MEDIA_DIR/music-sync"
 run "${SUDO[@]}" install -m 0644 "$HERE/music/media-music.service" "$UNIT_DIR/media-music.service"
 run "${SUDO[@]}" install -m 0644 "$HERE/music/media-music.timer" "$UNIT_DIR/media-music.timer"
+
+# docker.service must not start before the share is mounted: containers that
+# bind-mount it would otherwise fail (compose.yaml sets create_host_path: false)
+# or find it empty. The drop-in names MEDIA_ROOT, the same value compose uses.
+# WantsMountsFor, not RequiresMountsFor: it orders docker.service after the
+# mount and pulls the mount in, but a stop or restart of the mount does not
+# stop Docker (and every other stack on it), and a failed mount does not keep
+# Docker down; the containers then fail on create_host_path instead.
+# Installed with the same content every run, so re-running changes nothing.
+printf '%s\n' '[Unit]' "WantsMountsFor=$MEDIA_ROOT" > "$scratch/media-storage.conf"
+run "${SUDO[@]}" install -d -m 0755 "$UNIT_DIR/docker.service.d"
+run "${SUDO[@]}" install -m 0644 "$scratch/media-storage.conf" "$UNIT_DIR/docker.service.d/media-storage.conf"
 run "${SUDO[@]}" systemctl daemon-reload
 
 # The installed copy, in both modes, so a dry run shows exactly what --apply runs.
@@ -314,7 +344,7 @@ if (( MUSIC_KEY )); then
   [[ -n "${host_ip:-}" ]] || host_ip="$(curl -4 -fsS -m 10 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]' || true)"
   [[ -n "$host_ip" ]] || die "cannot determine the host's public IPv4 address, so the music VPN exit cannot be checked"
   if [[ -n "$music_ip" && "$music_ip" != "$host_ip" ]]; then
-    ok "gluetun-music (arr apps proxy, FlareSolverr, Soulseek) exits via the VPN, not the host address"
+    ok "gluetun-music (arr apps, FlareSolverr, Soulseek) exits via the VPN, not the host address"
   else
     die "gluetun-music has no VPN exit address distinct from the host's"
   fi
@@ -333,17 +363,36 @@ for i in "${!ARR_PORTS[@]}"; do
 done
 flaresolverr_ok=0
 for _ in $(seq 30); do
-  if "${SUDO[@]}" docker exec prowlarr curl -fsS -m 10 http://gluetun-music:8191/ >/dev/null 2>&1; then flaresolverr_ok=1; break; fi
+  if "${SUDO[@]}" docker exec prowlarr curl -fsS -m 10 http://localhost:8191/ >/dev/null 2>&1; then flaresolverr_ok=1; break; fi
   sleep 2
 done
 if (( flaresolverr_ok )); then
-  ok "flaresolverr answers from prowlarr on http://gluetun-music:8191"
+  ok "flaresolverr answers from prowlarr on http://localhost:8191"
 else
-  die "flaresolverr does not answer from inside prowlarr on http://gluetun-music:8191"
+  die "flaresolverr does not answer from inside prowlarr on http://localhost:8191"
 fi
+# The arr apps share gluetun-music's namespace, so their exit address must be
+# the tunnel's. Compared with what gluetun-music itself reports.
+arr_ip="$("${SUDO[@]}" docker exec prowlarr curl -4 -fsS -m 15 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]' || true)"
+if [[ -n "$arr_ip" && "$arr_ip" == "${music_ip:-}" ]]; then
+  ok "prowlarr exits through the gluetun-music tunnel"
+else
+  die "prowlarr's exit address (${arr_ip:-none}) is not gluetun-music's (${music_ip:-none})"
+fi
+# gluetun's control server must refuse unauthenticated requests (the auth file
+# above). Asked from inside each gluetun's namespace, through a read-only route.
+ctrl_targets=(prowlarr); (( VPN_READY )) && ctrl_targets+=(qbittorrent)
+for c in "${ctrl_targets[@]}"; do
+  code="$("${SUDO[@]}" docker exec "$c" curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/v1/publicip/ip 2>/dev/null || true)"
+  if [[ "$code" == 401 || "$code" == 403 ]]; then
+    ok "the control server next to $c refuses an unauthenticated request ($code)"
+  else
+    die "the gluetun control server next to $c answered ${code:-nothing} to an unauthenticated request, expected 401 (docs/security.md)"
+  fi
+done
 say "next"
-say "  Prowlarr, Radarr and Sonarr go through the VPN only once their own proxy setting"
-say "  points at gluetun-music:8888 (user arr, password in $SECRETS/httpproxy_password),"
-say "  and Prowlarr's FlareSolverr indexer proxy host is http://gluetun-music:8191/."
-say "  Steps: docs/arr.md, section 'Route the apps through the VPN'."
+say "  Prowlarr, Radarr and Sonarr now share gluetun-music's network. Their settings"
+say "  point at the old addresses until you change them: turn the app proxy off and"
+say "  update the connections (docs/arr.md for a new install; the one-time upgrade"
+say "  steps are in docs/migration.md, section 'Move the arr apps into gluetun-music')."
 say "done"

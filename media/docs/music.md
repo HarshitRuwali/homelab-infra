@@ -3,7 +3,7 @@
 A nightly job that turns Spotify playlists and an old Walkman backup into a folder of MP3 files the
 player can read. It is optional: the rest of the stack runs without it, and `sockseek` and
 `walkman` start only with the `music` Compose profile. `gluetun-music` is not optional: it is
-always on, because FlareSolverr and the arr apps' HTTP proxy use it too (see
+always on, because the arr apps and FlareSolverr live in its network namespace (see
 [Security](security.md#what-leaves-the-host-through-which-address)).
 
 ## What it does
@@ -17,7 +17,7 @@ always on, because FlareSolverr and the arr apps' HTTP proxy use it too (see
 
 | Service | Network | Job |
 |---|---|---|
-| `gluetun-music` | its own, publishes nothing | Second ProtonVPN WireGuard tunnel with NAT-PMP port forwarding. Always on and shared with FlareSolverr and the arr apps' proxy, so `music-sync` starts it but never stops it |
+| `gluetun-music` | its own, publishes only the three arr WebUIs on `127.0.0.1` | Second ProtonVPN WireGuard tunnel with NAT-PMP port forwarding. Always on and shared with the arr apps and FlareSolverr, so `music-sync` starts it but never stops it |
 | `sockseek` | `service:gluetun-music` | One-shot downloader. Reads Spotify playlists, searches and downloads from Soulseek. Does not share files back |
 | `walkman` | none | One-shot converter. Python and ffmpeg, no network at all |
 

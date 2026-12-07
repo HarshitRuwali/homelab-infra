@@ -19,8 +19,8 @@ no() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; FAIL=$((FAIL+1)); }
 SURFACES=(README.md docs/*.md)
 
 # Flags of other tools that the docs legitimately show (tailscale serve,
-# tar, docker compose, Sockseek and argparse-style --help on install.sh).
-OTHER_FLAGS=(--bg --tcp --exclude --tail --help --profile --rm --strict-title)
+# tar, docker and docker compose, Sockseek and argparse-style --help on install.sh).
+OTHER_FLAGS=(--bg --tcp --exclude --tail --help --profile --rm --strict-title --force-recreate --format --remove-orphans)
 is_other_flag() { printf '%s\n' "${OTHER_FLAGS[@]}" | grep -qxF -- "$1"; }
 
 # music-sync's own parser (docs/music.md shows its options).
@@ -180,22 +180,34 @@ while read -r k; do
   default="$(sed -n "s/^$k=//p" .env.example | head -1)"
   row="$(grep -E "^\|.*\`$k\`" docs/setup.md | head -1)"
   if [[ -z "$row" ]]; then no "docs/setup.md has no settings row for $k"; envfail=1
+  elif [[ -z "$default" ]]; then
+    # A per-host value with no default: the row must say it is required.
+    grep -qi 'required' <<<"$row" || { no "docs/setup.md row for $k (no default) does not say it is required"; envfail=1; }
   elif ! grep -qF -- "\`$default\`" <<<"$row"; then no "docs/setup.md row for $k does not show the default \`$default\`"; envfail=1; fi
 done <<<"$env_keys"
 (( envfail )) || ok "compose.yaml, .env.example and the docs agree on every setting and default"
 
 echo
-echo "== every image follows :latest (the nightly updater keeps it current) =="
+echo "== every image follows :latest, gluetun follows :v3 (the nightly updater keeps both current) =="
 imgfail=0
+# The one allowed pin: gluetun's :latest is a development build, :v3 is the
+# stable release line. The updater pulls the tag as written, so v3 updates still
+# arrive. A different tag, or a pin on any other image, fails.
+PINNED_OK=(qmcgaw/gluetun:v3)
 while read -r image; do
   tag="${image##*:}"
   # Images built locally from source (the music profile) carry our own tag.
   if [[ "$image" == local/* ]]; then continue
   elif [[ "$image" != *:* || "$tag" == */* ]]; then no "image has no tag: $image"; imgfail=1
-  elif [[ "$tag" != latest ]]; then no "image is pinned to $tag, not :latest: $image"; imgfail=1; fi
+  elif [[ "$tag" == latest ]]; then
+    [[ "$image" != qmcgaw/gluetun:* ]] || { no "gluetun must follow :v3, not :latest (latest is a development build): $image"; imgfail=1; }
+  elif printf '%s\n' "${PINNED_OK[@]}" | grep -qxF -- "$image"; then :
+  else no "image is pinned to $tag, not :latest: $image"; imgfail=1; fi
 done < <(sed -nE 's/^[[:space:]]*image:[[:space:]]*([^[:space:]#]+).*/\1/p' compose.yaml)
 grep -qE '^[[:space:]]*image:' compose.yaml || { no "no image found in compose.yaml"; imgfail=1; }
-(( imgfail )) || ok "every image in compose.yaml follows :latest"
+grep -qF '`:v3`' docs/operations.md \
+  || { no "docs/operations.md does not explain the gluetun :v3 pin"; imgfail=1; }
+(( imgfail )) || ok "every image in compose.yaml follows :latest, gluetun follows :v3, and the docs say why"
 
 echo
 echo "== services and secrets in compose.yaml are documented =="

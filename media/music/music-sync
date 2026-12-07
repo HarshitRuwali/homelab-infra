@@ -62,11 +62,11 @@ sockseek_run() { # sockseek_run <args...>; a partly failed run is normal (songs 
 }
 
 if (( FETCH || UPGRADES )); then
-  # gluetun-music is always on and shared (FlareSolverr and the arr apps' proxy
-  # depend on it), so this only makes sure it is up (flaresolverr is named too, so a recreate of
-  # gluetun-music never strands it). Nothing here stops either.
+  # gluetun-music is always on and shared (the arr apps and FlareSolverr live in
+  # its namespace), so this only makes sure it is up. Its dependants are named
+  # too, so a recreate of gluetun-music never strands one. Nothing here stops any.
   log "starting the music VPN tunnel"
-  compose up -d gluetun-music flaresolverr >/dev/null
+  compose up -d gluetun-music prowlarr radarr sonarr flaresolverr >/dev/null
   for _ in $(seq 1 60); do
     [ "$(docker inspect -f '{{.State.Health.Status}}' gluetun-music 2>/dev/null)" = healthy ] && break
     sleep 5

@@ -6,11 +6,14 @@ State and the installed compose file live in `MEDIA_DIR` (default `/opt/media`).
 
 ## Update the images
 
-Every image in `compose.yaml` follows `:latest`. The fleet's nightly container
-updater (the Ansible role `docker_updates`, `fleet-docker-update.timer` on
-cloud-services) pulls them and runs `docker compose up -d` on the project, which
-recreates every service whose image changed. Nothing here needs a commit for a
-new release.
+Every image in `compose.yaml` follows `:latest`, except the two gluetun
+services, which follow `:v3`: gluetun's `:latest` is a development build, and
+`v3` is its stable release line. The fleet's nightly container updater (the
+Ansible role `docker_updates`, `fleet-docker-update.timer` on cloud-services)
+pulls whatever tag the compose file names, so it keeps pulling new `v3`
+releases, and runs `docker compose up -d` on the project, which recreates every
+service whose image changed. Nothing here needs a commit for a new release. A
+new gluetun major (`v4`) needs the tag changed by hand.
 
 To update at once instead of waiting for the timer:
 
@@ -25,9 +28,9 @@ and recreates the same way, and is still the way to apply a change to
 
 The updater starts every service of the project, so
 all four [secret files](secrets.md) must stay in place on the host: `plex-tunnel.env`,
-`wireguard_private_key`, `wireguard_music_private_key` and `httpproxy_password`.
-The nightly `docker compose up -d` also starts `gluetun-music` and FlareSolverr,
-which fail without the music key or the password file. Without the WireGuard key
+`wireguard_private_key`, `wireguard_music_private_key` and `gluetun_control_auth.toml`.
+The nightly `docker compose up -d` also starts `gluetun-music` and the apps in its
+namespace, which fail without the music key. Without the WireGuard key
 gluetun cannot start. To take a secret away for a while, first add `media` to
 `docker_update_skip_projects` in `ansible/inventory/host_vars/cloud-services.yml`
 and re-run `playbooks/docker-updates.yml`.
@@ -47,11 +50,10 @@ curl -4s https://ipv4.icanhazip.com                          # the host's own ad
 ```
 
 If an address matches the host's, or a command prints nothing, that tunnel is not
-carrying traffic. Because qBittorrent has no network except gluetun's, and
-FlareSolverr none except gluetun-music's, their failure mode is "no connectivity",
-not a leak. Look at the gluetun logs. Prowlarr, Radarr and Sonarr are different:
-they leave through `gluetun-music` only while their proxy setting is in place
-([step 9](arr.md#9-route-the-apps-through-the-vpn)).
+carrying traffic. Because qBittorrent has no network except gluetun's, and the
+arr apps and FlareSolverr none except gluetun-music's, their failure mode is "no
+connectivity", not a leak. Look at the gluetun logs. To check the apps themselves
+see [step 9](arr.md#9-check-that-the-apps-leave-through-the-vpn).
 
 ## Find the forwarded port
 
@@ -82,11 +84,46 @@ tells you if that was the reason.
 
 Logs use the `json-file` driver capped at 3 files of 10 MB per container.
 
-`qbittorrent` and `plex-tunnel` have healthchecks, as `plex` and `gluetun` do:
-qBittorrent's login page answers on its WebUI port, and `cloudflared tunnel
-ready` reports a live connection to Cloudflare. `docker compose -p media ps`
-shows the state. Docker does not restart an unhealthy container; the state is
-there for you and for monitoring. The tunnel's metrics endpoint listens on
+Every service has a health state in `docker compose -p media ps`. Prowlarr,
+Radarr and Sonarr answer `/ping` on their own port, FlareSolverr answers
+`/health`, qBittorrent's login page answers on its WebUI port, and `cloudflared
+tunnel ready` reports a live connection to Cloudflare. Docker does not restart
+an unhealthy container; the state is there for you and for monitoring.
+
+Everything in a gluetun namespace (qBittorrent behind `gluetun`, the arr apps
+and FlareSolverr behind `gluetun-music`) has `depends_on` with `condition:
+service_healthy` and `restart: true` on its gluetun. It starts only once the
+tunnel is healthy, and when Compose restarts or recreates that gluetun it
+restarts them too, so none is left behind.
+
+That only covers Compose. If the gluetun container is restarted another way
+(`docker restart gluetun-music`, a crash, the Docker daemon restarting it), the
+containers that joined its namespace stay running but keep the old, dead one,
+with only the loopback interface. Their healthchecks therefore also ask
+gluetun's health server on `127.0.0.1:9999` (any HTTP answer will do, so a VPN
+that is merely down does not count), and they turn **unhealthy**. Docker does
+not repair that by itself. Restart the group together, for example
+`docker compose -p media restart gluetun-music prowlarr radarr sonarr
+flaresolverr`; `docker compose up -d` does not notice a plain restart of the
+owner.
+
+Radarr and Sonarr are capped at `1g` (`RADARR_MEM_LIMIT`, `SONARR_MEM_LIMIT`): at
+`512m` Radarr was OOM-killed during an ffprobe scan.
+
+Docker is ordered after the media share's mount: `install.sh` installs the
+drop-in `/etc/systemd/system/docker.service.d/media-storage.conf` with
+`WantsMountsFor=` the share (`MEDIA_ROOT`; systemd 256 or later, the host runs 259).
+At boot systemd starts the mount first and Docker after it. It is a "wants", not
+a "requires", on purpose: stopping or restarting the mount does not stop Docker
+(and Immich and Nextcloud with it), and a share that fails to mount does not keep
+Docker down. In that case the media containers fail to start, because the share's
+bind mounts also set `create_host_path: false`, instead of Docker creating empty
+directories where the share should be; everything else on the host keeps running.
+To remove the drop-in (rollback):
+`sudo rm /etc/systemd/system/docker.service.d/media-storage.conf &&
+sudo systemctl daemon-reload`; if the directory is then empty, `sudo rmdir
+/etc/systemd/system/docker.service.d`. `install.sh` writes it back on its next
+`--apply`. The tunnel's metrics endpoint listens on
 `127.0.0.1` only (`PLEX_TUNNEL_METRICS_PORT`).
 
 The tunnel runs on the host network and binds that port explicitly, so cloudflared
@@ -121,14 +158,17 @@ docker compose -p media logs --tail 100 prowlarr radarr sonarr flaresolverr
 docker compose -p media restart plex
 docker compose -p media restart plex-tunnel
 docker compose -p media restart gluetun qbittorrent   # always together
-docker compose -p media restart gluetun-music flaresolverr   # always together
-docker compose -p media restart prowlarr radarr sonarr
+docker compose -p media restart gluetun-music prowlarr radarr sonarr flaresolverr   # always together
 ```
 
-qBittorrent shares gluetun's network namespace, and FlareSolverr (and `sockseek`
-while it runs) shares `gluetun-music`'s, so restart each pair together: a
-container left behind keeps a stale namespace. The
-`restart: unless-stopped` policy brings the whole stack back after a reboot.
+qBittorrent shares gluetun's network namespace, and the arr apps and FlareSolverr
+(and `sockseek` while it runs) share `gluetun-music`'s, so restart each group
+together: a container left behind keeps a stale namespace and turns
+unhealthy. (`restart: true` in `depends_on` does this when Compose itself
+restarts the tunnel; naming them is the safe habit, and the only fix after a
+plain `docker restart`.) To restart one app alone, `docker compose -p media restart
+radarr` is fine. The `restart: unless-stopped` policy brings the whole stack
+back after a reboot.
 
 ## Roll back
 
