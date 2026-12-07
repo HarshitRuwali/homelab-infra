@@ -1,0 +1,57 @@
+---
+# Home internet usage per device, counted from a switch port mirror: a stdlib
+# Python capture daemon reads the frames the router mirrors onto a spare NIC,
+# counts internet bytes per device MAC, keeps an hourly SQLite ledger and
+# writes textfile metrics. See files/mirror-usage.py for how frames are counted.
+#
+# OFF BY DEFAULT, ENABLED PER HOST. Set these in the host's inventory entry,
+# not in git:
+#
+#   mirror_usage_enabled: true
+#   mirror_usage_interface: nic0
+#   mirror_usage_router_macs:
+#     - 30:de:4b:fa:f0:d9
+#   mirror_usage_names:
+#     "aa:bb:cc:dd:ee:ff": living-room-tv
+#
+# Nothing is installed besides /usr/bin/python3's standard library. The role
+# never changes /etc/network/interfaces: the unit brings the link up and the
+# capture socket is promiscuous only while it runs.
+mirror_usage_enabled: false
+
+# The NIC the router's mirror port is cabled to. It needs no IP and no bridge.
+# The unit turns ARP and IPv6 off on it at every start, so the host never sends
+# on the mirror port. Letters, digits, underscores and dashes only (at most 15).
+mirror_usage_interface: nic0
+# MAC address(es) of the router's LAN side, lowercase with colons. Required
+# when enabled. A frame to one of these is upload, a frame from one is download.
+mirror_usage_router_macs: []
+# IPv4 ranges that are LAN, never internet. Traffic to or from them through the
+# router is not counted per device (see mirror_usage_routed_private_bytes_total).
+mirror_usage_local_cidrs:
+  - 10.10.0.0/24
+  - 192.168.0.0/16
+  - 10.10.1.0/24
+  - 10.10.2.0/24
+# Device names by MAC (lowercase with colons); the value is letters, digits,
+# dots, underscores and dashes. A device without an entry is named by the DHCP
+# hostname learned from its requests, else it has an empty name label.
+mirror_usage_names: {}
+# The `site` label.
+mirror_usage_site: home
+
+# Seconds between metrics writes; the Alloy scrape interval.
+mirror_usage_textfile_every: 15
+# Seconds between ledger flushes (hourly rows are added to, never rewritten).
+mirror_usage_flush_every: 60
+# A device unseen this long leaves the metrics. It stays in the ledger.
+mirror_usage_stale_days: 7
+
+# Receive buffer of the capture socket in bytes. The unit also sets
+# net.core.rmem_max to this value (the kernel caps the socket at it).
+mirror_usage_rcvbuf: 33554432
+
+mirror_usage_home: /opt/mirror-usage
+# The ledger usage.db lives here and is never pruned or removed by the role.
+mirror_usage_data_dir: /var/lib/mirror-usage
+mirror_usage_textfile: "{{ alloy_textfile_dir }}/mirror-usage.prom"
