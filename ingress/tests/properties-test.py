@@ -23,6 +23,10 @@ What is checked, and the bug or gap each one guards:
     and the lifetime in the docs is the one render.sh writes. (PR #45.)
   * verify-target.sh picks a site and an address that can actually reach it.
 
+The run is derandomized (the same inputs every time); Hypothesis prints the falsifying example and
+the assertion messages carry the files. Each coverage guard counts per test, so the fixed sweep
+cannot satisfy the guard for the random draw.
+
 INGRESS_DIR points the test at another copy of the module (used to run it
 against the code before a fix).
 """
@@ -34,7 +38,7 @@ import sys
 import tempfile
 import unittest
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, event, example, given, settings, strategies as st
 
 HERE = pathlib.Path(__file__).resolve().parent
 MOD = pathlib.Path(os.environ.get("INGRESS_DIR", HERE.parent)).resolve()
@@ -44,8 +48,14 @@ LAN, TS = "192.0.2.50", "100.64.0.50"
 CA_FILES = ["pve-root-ca.pem", "w.pem", "a_b-1.crt"]
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
 
-PROFILE = settings(max_examples=int(os.environ.get("PROP_EXAMPLES", "120")), deadline=None,
+# derandomize: the same inputs every run, so a pass or a failure does not depend on the draw. A
+# failing example is printed by Hypothesis ("Falsifying example") and by the assertion messages.
+EXAMPLES = int(os.environ.get("PROP_EXAMPLES", "120"))
+PROFILE = settings(max_examples=EXAMPLES, deadline=None, derandomize=True,
                    database=None, suppress_health_check=list(HealthCheck))
+# The generator-reach guards below are tuned for the default 120 examples; fewer skip them
+# (the explicit-example guards still run).
+FULL_RUN = EXAMPLES >= 120
 
 # ---------------------------------------------------------------- the model
 
@@ -151,7 +161,7 @@ def cleanup(tmp):
 ALPHA = "abz019-_.:/@{}[]\"'$\\A"
 junk = st.text(alphabet=ALPHA, max_size=14)
 names_good = st.from_regex(r"[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?", fullmatch=True)
-name_f = st.one_of(names_good, names_good, st.sampled_from(["ingress", "-a", "a-", "A", "a_b", "a.b"]), junk)
+name_f = st.one_of(names_good, st.sampled_from(["ingress", "-a", "a-", "A", "a_b", "a.b"]), junk)
 access_f = st.one_of(st.sampled_from(["lan", "tailnet"]), st.sampled_from(["LAN", "wan", "-", ""]), junk)
 host_part = st.one_of(st.sampled_from(["192.0.2.9", "svc", "a.b-c", "[::1]", "[fd7a:115c:a1e0::1]", "A", "-a", "a-", "[]", "[g]"]),
                       junk)
@@ -171,15 +181,30 @@ tls_f = st.one_of(
 sep = st.sampled_from([" ", "\t", "  ", " \t "])
 
 
-POOL = ["grafana", "a", "b2", "nas", "x-y", "ingress"]
+# Names are almost always distinct (the reserved `ingress`, or a repeat of an earlier name in an
+# unclean file, is a deliberate, rare draw), so most generated files reach the later checks instead of dying on "duplicate name".
+RARE_NAMES = ["ingress"]
+@st.composite
+def name_pool(draw):
+    """A fresh name, or about one time in twenty the reserved one."""
+    return RARE_NAMES[0] if draw(st.integers(0, 19)) == 0 else draw(names_good)
+
+
+name_pool = name_pool()
+
+
+def unique_name(name, prefix, i):
+    """A drawn name made distinct by its position, unless it is one of the deliberate collisions."""
+    return name if name in RARE_NAMES else f"{prefix}{i}-{name}"
 
 
 @st.composite
 def good_site(draw):
-    name = draw(st.sampled_from(POOL))
+    name = draw(name_pool)
     access = draw(st.sampled_from(["lan", "tailnet"]))
     host = draw(st.sampled_from(["192.0.2.9", "svc", "[::1]"]))
-    port = draw(st.one_of(st.integers(1, 65535), st.sampled_from([65535, 65536, 65537, 0])))
+    # about 1 draw in 8 is out of range; the fixed sweep covers each boundary on every run
+    port = draw(st.sampled_from([65535, 65536, 65537, 0])) if draw(st.integers(0, 7)) == 0 else draw(st.integers(1, 65535))
     if draw(st.booleans()):
         return [name, access, f"http://{host}:{port}", draw(st.sampled_from(["-", None]))]
     return [name, access, f"https://{host}:{port}", draw(st.sampled_from(CA_FILES)).join(["ca=", ""]) + draw(st.sampled_from(["", ",sni=h"]))]
@@ -188,8 +213,11 @@ def good_site(draw):
 @st.composite
 def sites_lines(draw):
     n = draw(st.integers(0, 4))
+    # two files in five are clean (only valid lines, comments and blanks), so accepted files with
+    # sites in them are common; the rest get the hostile columns and control characters
+    clean = draw(st.integers(0, 4)) >= 3
     out = []
-    for _ in range(n):
+    for i in range(n):
         kind = draw(st.integers(0, 9))
         if kind == 0:
             out.append("")
@@ -197,18 +225,21 @@ def sites_lines(draw):
             out.append("# a comment " + draw(junk))
         else:
             cols = draw(good_site())
-            if draw(st.integers(0, 2)) == 0:  # one column replaced by something hostile
-                i = draw(st.sampled_from([0, 1, 2, 2, 3]))
+            cols[0] = unique_name(cols[0], "s", i)
+            if not clean and draw(st.integers(0, 1)) == 0 and cols[2].startswith("https"):  # a CA file that is not there
+                cols[3] = "ca=missing.pem"
+            if not clean and draw(st.integers(0, 1)) == 0:  # one column replaced by something hostile
+                i = draw(st.sampled_from([0, 0, 1, 2, 2, 3]))
                 cols[i] = draw([name_f, access_f, upstream_f, tls_f][i])
             cols = [c for c in cols if c is not None]
-            if draw(st.integers(0, 10)) == 0:
+            if not clean and draw(st.integers(0, 10)) == 0:
                 cols = cols[: draw(st.integers(1, 3))]
-            if draw(st.integers(0, 12)) == 0:
+            if not clean and draw(st.integers(0, 12)) == 0:
                 cols.append("extra")
             line = draw(st.sampled_from(["", " ", "\t"])) + draw(sep).join(cols)
             if draw(st.integers(0, 6)) == 0:
                 line += " # note " + draw(st.sampled_from(["", "x", "http://a:1"]))
-            if draw(st.integers(0, 10)) == 0:  # a control character, in the data or only in a comment
+            if not clean and draw(st.integers(0, 14)) == 0:  # a control character, in the data or only in a comment
                 line += draw(st.sampled_from(["", " # c"])) + draw(st.sampled_from(["\x01", "\x7f", "\r", "\x1b"]))
             out.append(line)
     return out
@@ -221,23 +252,27 @@ ip_f = st.one_of(st.sampled_from(["192.0.2.9", "100.64.0.9", "-", "", "1.2.3", "
 @st.composite
 def hosts_lines(draw):
     n = draw(st.integers(0, 4))
+    clean = draw(st.integers(0, 4)) >= 3
     out = []
-    for _ in range(n):
+    for i in range(n):
         kind = draw(st.integers(0, 8))
         if kind == 0:
             out.append("")
         elif kind == 1:
             out.append("# " + draw(junk))
         else:
-            cols = [draw(st.sampled_from(POOL)), draw(st.sampled_from(["192.0.2.9", "10.1.2.3"])),
+            cols = [unique_name(draw(name_pool), "h", i), draw(st.sampled_from(["192.0.2.9", "10.1.2.3"])),
                     draw(st.sampled_from(["-", "100.64.0.9", None]))]
-            if draw(st.integers(0, 4)) == 0:
+            if not clean and draw(st.integers(0, 4)) == 0:
                 i = draw(st.integers(0, 2))
                 cols[i] = draw([name_f, ip_f, ip_f][i])
             cols = [c for c in cols if c is not None]
-            if draw(st.integers(0, 12)) == 0:
+            if not clean and draw(st.integers(0, 12)) == 0:
                 cols.append("extra")
-            out.append(draw(sep).join(cols))
+            line = draw(sep).join(cols)
+            if not clean and draw(st.integers(0, 14)) == 0:  # a control character, in the data or only in a comment
+                line += draw(st.sampled_from(["", " # c"])) + draw(st.sampled_from(["\x01", "\x7f", "\r", "\x1b"]))
+            out.append(line)
     return out
 
 
@@ -247,6 +282,16 @@ def join(lines, draw_nl):
     if draw_nl == 2 and text:
         text += "\n"
     return text
+
+
+valid_quad = st.tuples(*[st.integers(0, 255)] * 4).map(lambda t: ".".join(map(str, t)))
+# valid, one component off (out of shape: too few or too many, or a letter), or junk
+addr_f = st.one_of(
+    valid_quad, valid_quad, valid_quad,
+    valid_quad.map(lambda a: a + ".7"),
+    valid_quad.map(lambda a: a.rsplit(".", 1)[0]),
+    valid_quad.map(lambda a: a.replace(".", "a", 1)),
+    st.text(alphabet="0123456789.a:- ", min_size=1, max_size=18))
 
 
 # ---------------------------------------------------------- reference render
@@ -295,21 +340,75 @@ def valid_config(draw):
 
 # -------------------------------------------------------------------- tests
 
+REJECT_REASONS = {
+    "control character": "control", "too many fields": "fields", "bad name": "name", "duplicate name": "duplicate",
+    "access must be": "access", "bad upstream": "upstream", "upstream port above": "port",
+    "needs tls": "tls shape", "CA file": "CA file", "tls must be -": "tls on http",
+    "lan_ip is not": "host lan_ip", "tailnet_ip must be": "host tailnet_ip"}
+
+
+def reject_reason(stderr):
+    for text, key in REJECT_REASONS.items():
+        if text in stderr:
+            return key
+    return "other"
+
+
 class RenderGrammar(unittest.TestCase):
-    seen = {"accepted": 0, "rejected": 0, "accepted_nonempty": 0}
+    seen_addr = {}
+    failed = False
+    # Counted per test: the fixed sweep must not be able to satisfy the guard for the random draw.
+    seen_random = {}
+    seen_example = {}
+    seen_sweep = {}
 
     @classmethod
     def tearDownClass(cls):
-        # A grammar test that only ever saw rejects, or only empty files, would prove nothing.
-        print(f"\ngrammar test inputs: {cls.seen}")
-        assert cls.seen["accepted_nonempty"] > 0 and cls.seen["rejected"] > 0, cls.seen
+        # A grammar test that only ever saw rejects, or only empty files, would prove nothing. The
+        # random test must itself reach accepted non-empty files, every kind of site, and each
+        # rejection reason that a generator branch exists for.
+        s = {k: cls.seen_random.get(k, 0) + cls.seen_example.get(k, 0) for k in {*cls.seen_random, *cls.seen_example}}
+        if cls.failed:  # a failing run shrinks and replays inputs; its counts say nothing
+            return
+        print(f"\ngenerated grammar inputs: {dict(sorted(cls.seen_random.items()))}\nexplicit-example inputs: {dict(sorted(cls.seen_example.items()))}\nsweep grammar inputs: {dict(sorted(cls.seen_sweep.items()))}")
+        # the explicit @example cases guarantee every outcome below on any run, however few examples
+        need = ["rejected", "accepted_nonempty", "accepted_site", "accepted_https_site", "accepted_sni",
+                "accepted_hosts_line"] + [f"reject:{k}" for k in REJECT_REASONS.values()]
+        if FULL_RUN:  # the generator itself must reach the common outcomes too, not only the examples
+            need += ["accepted"]
+            for k in ("accepted_site", "accepted_https_site", "accepted_hosts_line", "reject:control", "reject:duplicate",
+                      "reject:port", "reject:upstream", "reject:CA file", "reject:fields"):
+                assert cls.seen_random.get(k, 0) > 0, f"the generator itself never drew {k} (explicit examples aside): {cls.seen_random}"
+        missing = [k for k in need if not s.get(k)]
+        assert not missing, f"the random grammar test never produced {missing}: {s}"
+        assert cls.seen_sweep.get("accepted") and cls.seen_sweep.get("rejected"), cls.seen_sweep
 
-    def agree(self, sites, hosts):
+    def agree(self, sites, hosts, seen=None):
+        seen = cls_seen = self.seen_sweep if seen is None else seen
         want = model(sites, hosts)
         p, files, tmp = render(sites, hosts)
-        self.seen["accepted" if want is None else "rejected"] += 1
-        if want is None and any(fields_of(l) for l in logical_lines(sites + "\n" + hosts)):
-            self.seen["accepted_nonempty"] += 1
+
+        def bump(k):
+            cls_seen[k] = cls_seen.get(k, 0) + 1
+            if seen is self.seen_random:  # event() is only legal inside a Hypothesis test
+                event(k)
+        if want is None:
+            bump("accepted")
+            lines = [fields_of(l) for l in logical_lines(sites)]
+            hl = [fields_of(l) for l in logical_lines(hosts)]
+            if any(lines) or any(hl):
+                bump("accepted_nonempty")
+            if any(lines):
+                bump("accepted_site")
+            if any(hl):
+                bump("accepted_hosts_line")
+            if any(f and f[2:3] and f[2].startswith("https") for f in lines):
+                bump("accepted_https_site")
+            if any(f and len(f) > 3 and "sni=" in f[3] for f in lines):
+                bump("accepted_sni")
+        else:
+            bump("rejected")
+            bump("reject:" + reject_reason(p.stderr))
         try:
             if want is None:
                 self.assertEqual(p.returncode, 0, f"model accepts, render.sh rejected: {p.stderr!r}\nsites={sites!r}\nhosts={hosts!r}")
@@ -319,13 +418,33 @@ class RenderGrammar(unittest.TestCase):
                 path = tmp / f"{which}.tsv"
                 self.assertTrue(p.stderr.startswith(f"render.sh: {path}:{n}: "),
                                 f"expected the error to name {path}:{n}, got {p.stderr!r}")
+        except AssertionError:
+            type(self).failed = True
+            raise
         finally:
             cleanup(tmp)
 
+    # One explicit example per outcome, so every accept and every rejection reason is produced on
+    # every run whatever the generator draws; the counters in tearDownClass assert it.
+    @example(["web lan http://192.0.2.9:80 -"], ["h 192.0.2.30 -"], 0, 0, True)  # accepted site, http
+    @example(["web tailnet https://svc:8006 ca=w.pem,sni=h"], [], 2, 1, True)  # accepted https + sni
+    @example(["web lan http://a:1 -\x01"], [], 0, 0, True)  # control
+    @example(["web lan http://a:1 -", "web lan http://a:2 -"], [], 0, 0, True)  # duplicate
+    @example(["A lan http://a:1 -"], [], 0, 0, True)  # name
+    @example(["web wan http://a:1 -"], [], 0, 0, True)  # access
+    @example(["web lan http://a -"], [], 0, 0, True)  # upstream
+    @example(["web lan http://a:65536 -"], [], 0, 0, True)  # port
+    @example(["web lan https://a:1 -"], [], 0, 0, True)  # tls shape
+    @example(["web lan https://a:1 ca=missing.pem"], [], 0, 0, True)  # CA file
+    @example(["web lan http://a:1 ca=w.pem"], [], 0, 0, True)  # tls on http
+    @example(["web lan http://a:1 - extra"], [], 0, 0, True)  # fields
+    @example([], ["h 999 -"], 0, 0, True)  # host lan_ip
+    @example([], ["h 1.2.3.4 x"], 0, 0, True)  # host tailnet_ip
     @PROFILE
-    @given(sites_lines(), hosts_lines(), st.integers(0, 2), st.integers(0, 2))
-    def test_render_accepts_exactly_the_documented_grammar(self, s_lines, h_lines, s_nl, h_nl):
-        self.agree(join(s_lines, s_nl), join(h_lines, h_nl))
+    @given(sites_lines(), hosts_lines(), st.integers(0, 2), st.integers(0, 2), st.just(False))
+    def test_render_accepts_exactly_the_documented_grammar(self, s_lines, h_lines, s_nl, h_nl, explicit):
+        # the explicit examples are counted apart, so the generator's own reach is what the guard sees
+        self.agree(join(s_lines, s_nl), join(h_lines, h_nl), self.seen_example if explicit else self.seen_random)
 
     def test_every_near_miss_value_is_judged_like_the_model(self):
         """Exhaustive over a finite set of boundary values: one good line with one column replaced.
@@ -374,17 +493,38 @@ class RenderGrammar(unittest.TestCase):
         self.agree("", "h 1.2.3.4 - x\n")
 
     @PROFILE
-    @given(st.text(alphabet="0123456789.a:- ", max_size=18), st.text(alphabet="0123456789.a:- ", max_size=18))
+    @given(addr_f, addr_f)
+    @example("192.0.2.1", "100.64.0.1")
+    @example("192.0.2.1", "x")
+    @example("x", "100.64.0.1")
+    @example("x", "y")
+    @example("1.2.3", "1.2.3.4")
+    @example("1.2.3.4", "1.2.3.4.5")
+    @example("999.1.1.1", "01.02.03.04")
     def test_bad_addresses_on_the_command_line_exit_2(self, lan, ts):
-        lan, ts = lan or "x", ts or "x"
-        want_ok = bool(IPV4.fullmatch(lan)) and bool(IPV4.fullmatch(ts))
+        want_lan, want_ts = bool(IPV4.fullmatch(lan)), bool(IPV4.fullmatch(ts))
+        kind = ("ok" if want_lan else "bad", "ok" if want_ts else "bad")
+        self.seen_addr[kind] = self.seen_addr.get(kind, 0) + 1
+        event(f"lan {kind[0]}, tailnet {kind[1]}")
         p, files, tmp = render("", "", lan, ts)
         try:
-            self.assertEqual(p.returncode == 0, want_ok, p.stderr)
-            if not want_ok:
-                self.assertEqual(p.returncode, 2)
+            if want_lan and want_ts:
+                self.assertEqual(p.returncode, 0, f"--lan-ip {lan!r} --tailnet-ip {ts!r}: {p.stderr}")
+            else:
+                # the first bad address named is the one reported: --lan-ip is checked before --tailnet-ip
+                self.assertEqual(p.returncode, 2, f"--lan-ip {lan!r} --tailnet-ip {ts!r}")
+                self.assertIn("--lan-ip is not" if not want_lan else "--tailnet-ip is not", p.stderr)
+        except AssertionError:
+            type(self).failed = True
+            raise
         finally:
             cleanup(tmp)
+
+    def test_zz_every_address_combination_was_drawn(self):
+        """Runs after the addresses test (unittest sorts by name): all four combinations must have been generated."""
+        if FULL_RUN and self.seen_addr:
+            for kind in (("ok", "ok"), ("ok", "bad"), ("bad", "ok"), ("bad", "bad")):
+                self.assertGreater(self.seen_addr.get(kind, 0), 0, f"never drew {kind}: {self.seen_addr}")
 
 
 class RenderOutput(unittest.TestCase):
@@ -469,6 +609,9 @@ def verify_files(draw):
 class VerifyTarget(unittest.TestCase):
     @PROFILE
     @given(verify_files())
+    @example("web\ttailnet\thttp://a:1\t-\r\nlan1\tlan\thttp://a:1\t-\r\n")
+    @example("web tailnet http://a:1 -\r\n")
+    @example("# lan x lan http://a:1 -\r\nweb lan http://a:1 - # t\r\n")
     def test_target_is_reachable_by_the_address_it_names(self, text):
         with tempfile.TemporaryDirectory(prefix="ingress-prop-") as tmp:
             f = pathlib.Path(tmp) / "sites.tsv"
@@ -483,6 +626,7 @@ class VerifyTarget(unittest.TestCase):
                 self.assertEqual(p.returncode, 1)
                 return
             self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stderr, "", "a success prints nothing on stderr")
             name, addr = p.stdout.split()
             lans = [n for n, a in sites if a == "lan"]
             # a lan site accepts any client, so 127.0.0.1 works; a tailnet site is refused from
@@ -516,11 +660,19 @@ class DocsAndDefaults(unittest.TestCase):
         hours = int(written[0])
         self.assertLess(hours, 7 * 24, "a leaf must expire before Caddy's 7 day intermediate")
         doc = (MOD / "docs" / "certificates.md").read_text()
-        self.assertRegex(doc, rf"\b{hours} hours?\b")
         self.assertIn(f"lifetime {hours}h", doc)
+        # The prose states the lifetime as "lifetime to 72 hours" (and contrasts it with Caddy's
+        # "12 hour default"). Every `lifetime ... N hours` and every `lifetime Nh` in any doc
+        # must be the one render.sh writes, and certificates.md must state it at least once.
+        stated = {}
         for f in self.docs():
-            stale = re.findall(r"\b(\d+) hours? (?:leaf|lifetime)", f.read_text())
-            self.assertTrue(all(int(s) == hours for s in stale), f"{f.name} names a different lifetime: {stale}")
+            text = f.read_text()
+            prose = [int(h) for h in re.findall(r"\blifetime(?:\s+\w+){0,2}?\s+(\d+) hours?\b", text)]
+            stated[f.name] = prose + [int(h) for h in re.findall(r"\blifetime (\d+)h\b", text)]
+            if f.name == "certificates.md":
+                self.assertTrue(prose, "certificates.md states no `lifetime ... N hours` in prose; the check would be vacuous")
+        wrong = {name: hs for name, hs in stated.items() if any(h != hours for h in hs)}
+        self.assertEqual(wrong, {}, f"docs name a different lifetime than render.sh's {hours}h")
 
 
 if __name__ == "__main__":
