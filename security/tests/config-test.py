@@ -85,11 +85,6 @@ PACKAGES = ["wazuh-indexer", "wazuh-manager", "wazuh-dashboard"]
 # the checks. Each one is reported on every run. A check fails on any violation that is not listed here, and
 # fails with "no longer a violation: remove it" once the code is fixed, so a fix is never silent.
 KNOWN_VIOLATIONS = {
-    "download/wget-follows-redirects": (
-        "provision-security-stack.sh",
-        "the cloud image is fetched with `run wget -q -O ... \"$CLOUD_IMAGE_URL\"`",
-        "wget follows redirects, including to plain http, and nothing verifies the image that becomes a VM disk "
-        "(fix: download_file's curl with --proto and --proto-redir pinned, plus Debian's SHA512SUMS)"),
     "only/empty-element": (
         "provision-security-stack.sh:84",
         "`--only ,` passes the name validation",
@@ -933,6 +928,116 @@ class Downloads(unittest.TestCase):
                 violations, fetches = scan_downloads({name: text})
                 self.assertEqual([k.replace("download/", "") for k in violations], [key])
                 self.assertEqual(len(fetches), 1)
+
+
+class CloudImage(unittest.TestCase):
+    """ensure_cloud_image: https-only fetch, checked against the published SHA512SUMS (no network, curl stubbed)."""
+
+    NAME = "debian-13-genericcloud-amd64.qcow2"
+    GOOD = b"good qcow2 bytes"
+    BASE = "https://cloud.example.invalid/images/trixie/latest"
+    # a stand-in for curl: copies the fixture named like the URL's last path component, and logs every call
+    CURL = ('#!/bin/bash\nprintf "%s\\n" "$*" >>"$STUB_LOG"\nfor a in "$@"; do url="$a"; done\n'
+            'while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && out="$2"; shift; done\n'
+            'src="$FIXTURES/${url##*/}"; [[ -f "$src" ]] || exit 22\ncp "$src" "$out"\n')
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="sec-img-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fix = self.tmp / "fixtures"
+        self.cache = self.tmp / "cache"
+        shims = self.tmp / "shims"
+        for d in (self.fix, shims):
+            d.mkdir()
+        (shims / "curl").write_text(self.CURL)
+        (shims / "curl").chmod(0o755)
+        self.shims, self.log = shims, self.tmp / "curl.log"
+        self.log.write_text("")
+
+    def sums(self, lines):
+        (self.fix / "SHA512SUMS").write_text("".join(f"{h}  {n}\n" for h, n in lines))
+
+    def sha(self, data):
+        import hashlib
+        return hashlib.sha512(data).hexdigest()
+
+    def ensure(self, apply=True):
+        (self.fix / self.NAME).write_bytes(self.served)
+        script = self.tmp / "harness.sh"
+        script.write_text('source "$SEC/provision-security-stack.sh" ' + ("--apply" if apply else "") +
+                          '\nensure_cloud_image\nprintf "PATH=%s\\n" "$CLOUD_IMAGE_PATH"\n')
+        env = {"PATH": f"{self.shims}:{BASE_PATH}", "SEC": str(SEC), "HOME": str(self.tmp), "LC_ALL": "C", "TMPDIR": str(self.tmp),
+               "FIXTURES": str(self.fix), "STUB_LOG": str(self.log), "CLOUD_IMAGE_CACHE": str(self.cache),
+               "CLOUD_IMAGE_URL": f"{self.BASE}/{self.NAME}"}
+        return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=60, cwd=self.tmp)
+
+    served = GOOD
+
+    def test_a_matching_checksum_is_accepted(self):
+        self.cache.mkdir()
+        self.sums([("0" * 128, "other.qcow2"), (self.sha(self.GOOD), self.NAME)])
+        p = self.ensure()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual((self.cache / self.NAME).read_bytes(), self.GOOD)
+        self.assertFalse((self.cache / f"{self.NAME}.part").exists())
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(len(calls), 2, calls)
+        for c in calls:
+            self.assertIn("--proto =https", c)
+            self.assertIn("--proto-redir =https", c)
+            self.assertTrue(c.rstrip().rsplit(" ", 1)[1].startswith("https://"), c)
+
+    def test_a_checksum_mismatch_is_refused_and_leaves_no_file(self):
+        self.cache.mkdir()
+        self.sums([(self.sha(b"something else"), self.NAME)])
+        p = self.ensure()
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("checksum mismatch", p.stderr)
+        self.assertEqual(sorted(x.name for x in self.cache.iterdir()), [])
+
+    def test_an_image_missing_from_the_list_is_refused_before_it_is_fetched(self):
+        self.cache.mkdir()
+        # one lookalike at a time: a suffix match, a prefix match, a malformed hash and a duplicate must not count
+        good = self.sha(self.GOOD)
+        for label, rows in [("suffix", [(good, "x-" + self.NAME)]), ("prefix", [(good, self.NAME + ".sha")]),
+                            ("bad hash", [("abc", self.NAME)]), ("unrelated only", [(good, "other.qcow2")]),
+                            ("duplicate", [(good, self.NAME), (self.sha(b"other"), self.NAME)])]:
+            with self.subTest(label):
+                self.log.write_text("")
+                self.sums(rows)
+                p = self.ensure()
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertIn("not listed", p.stderr)
+                self.assertEqual(sorted(x.name for x in self.cache.iterdir()), [])
+                self.assertEqual(len(self.log.read_text().splitlines()), 1, "the image was fetched although it is not in the list")
+
+    def test_a_cached_image_is_verified_and_a_bad_one_is_replaced(self):
+        self.cache.mkdir()
+        self.sums([(self.sha(self.GOOD), self.NAME)])
+        (self.cache / self.NAME).write_bytes(self.GOOD)
+        p = self.ensure()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1, "a verified cached image was downloaded again")
+        (self.cache / self.NAME).write_bytes(b"truncated or tampered")
+        self.log.write_text("")
+        p = self.ensure()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual((self.cache / self.NAME).read_bytes(), self.GOOD)
+        # and when the replacement is bad as well, nothing is left behind to be reused
+        self.served = b"bad again"
+        (self.cache / self.NAME).write_bytes(b"truncated or tampered")
+        p = self.ensure()
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertFalse((self.cache / self.NAME).exists())
+
+    def test_a_dry_run_downloads_and_writes_nothing(self):
+        self.sums([(self.sha(self.GOOD), self.NAME)])
+        p = self.ensure(apply=False)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.log.read_text(), "", "a dry run called curl")
+        self.assertFalse(self.cache.exists(), "a dry run created the cache directory")
+        self.assertEqual(sorted(x.name for x in self.tmp.iterdir()), ["curl.log", "fixtures", "harness.sh", "shims"])
+        self.assertIn("--proto-redir =https", p.stdout)
 
 
 class TestSuite(unittest.TestCase):
