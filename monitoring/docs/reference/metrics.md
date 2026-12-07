@@ -74,7 +74,7 @@ From `prometheus.exporter.process`, **opt-in per host** via
 |---|---|
 | `namedprocess_namegroup_num_procs` | processes in the group |
 | `namedprocess_namegroup_cpu_seconds_total` | CPU seconds, by mode |
-| `namedprocess_namegroup_memory_bytes{memtype="resident"}` | RSS; `virtual` exists but is misleading |
+| `namedprocess_namegroup_memory_bytes{memtype="resident"}` | RSS; the collector drops the other memory types (`alloy_process_drop_memtypes`) |
 | `namedprocess_namegroup_num_threads` / `..._open_filedesc` | threads and open FDs |
 | `namedprocess_namegroup_oldest_start_time_seconds` | age of the oldest PID in the group |
 
@@ -139,7 +139,20 @@ which today means the `metal` group.
 |---|---|
 | `fleet_pve_guest_nic_info` | always `1`; one series per guest NIC, labelled `device`, `guest`, `vmid`, `type`, `nic` and `bridge` |
 | `fleet_pve_guest_nics_total` | guest NICs named on this node |
-| `fleet_pve_guests_collection_timestamp_seconds` | when naming last ran |
+| `fleet_pve_guests_collection_timestamp_seconds` | when the last complete run finished; if a read fails the previous file is kept, so its age is how a failure shows |
+| `fleet_pve_tenant_conntrack_entries` | gauge: conntrack entries whose original source is a tenant or lease VM's address, labelled `vmid`, `guest`, `ip` and `segment` (`lease` or `work`) |
+| `fleet_pve_firewall_dropped_packets_total` | counter: packets the tenant and lease firewall groups dropped, labelled `chain`, `rule` (`private`, `private_in` or `smtp`) and `family` (`ipv4` or `ipv6`); sum over `family` unless you want the split |
+| `fleet_pve_tenant_policed_packets_total` | counter: packets dropped by a lease's packet-rate ceiling, labelled `vmid`, `guest` and `segment`; resets when the VM restarts, so use `rate()` or `increase()` |
+| `fleet_pve_tenant_packet_limit_active` | gauge: `1` while a running lease has its packet-rate ceiling, `0` when it lost it (Proxmox's hot NIC update deletes the filter), labelled `vmid`, `guest` and `segment` |
+| `fleet_pve_tenant_firewall_active` | gauge: `1` only when the Proxmox firewall is filtering a tenant or lease VM (datacenter firewall on, `firewall=1` on `net0`, `enable: 1` and the right group in its `.fw` file, and its tap chain exists), `0` when any of that fails, labelled `vmid`, `guest` and `segment` |
+
+The last five are about the VMs tagged `tenant` and are read by the tenant
+alert rules and the
+[Tenant Activity](../monitoring/dashboards.md#tenant-activity) dashboard. A
+stopped VM, or one without its address or filter, has no series, so an absent
+series is normal where no lease runs. The file is rewritten every 5 minutes, so
+a counter changes only at that step: query `rate()` and `increase()` over 15
+minutes or more, because a shorter window can hold no update and read 0.
 
 It carries no traffic itself. It names the traffic node_exporter already
 reports: Proxmox gives every guest NIC a device on the host, `tap<vmid>i<n>` for
@@ -260,7 +273,238 @@ CPU 1's package is hot.
 | `fleet_dell_fan_boost_package_celsius` | the package temperature the boost follows |
 | `fleet_dell_fan_boost_timestamp_seconds` | when the controller last ran; stale means it is down, and the fans are then on automatic |
 
-## Stock metrics worth knowing
+## TP-Link router
+
+Written to `tplink-router-<name>.prom` every 60 s by `tplink-router-poll`, from
+`ansible/roles/tplink_router_poll`, on a host on the router's LAN. Every series
+carries `router` (the poller's `--name`); client series also carry `mac`,
+`name` and `ip`, and Wi-Fi series `band`. The [Router TPLink Blr](../monitoring/dashboards.md#router-tplink-blr)
+dashboard reads them.
+
+| Metric | Meaning |
+|---|---|
+| `tplink_router_poll_success` | 1 if the last poll read the router |
+| `tplink_router_poll_skipped` | 1 if the last poll was skipped on purpose; `reason` is `busy` (someone is logged in to the web page) or `wrong_network` (the router MAC did not match) |
+| `tplink_router_poll_timestamp_seconds`, `tplink_router_poll_duration_seconds` | when the poller last ran and how long it took; stale means the host is off or cannot reach central |
+| `tplink_router_info` | model, hardware and firmware labels, value 1 |
+| `tplink_router_uptime_seconds` | the router's uptime; every counter below restarts at zero when it reboots |
+| `tplink_router_cpu_percent`, `tplink_router_memory_bytes{state}` | router load |
+| `tplink_router_wan_online{family}` | 1 while the internet connection is up |
+| `tplink_router_wan_bytes_total{direction}` | the router's own internet counter; it misses traffic forwarded in hardware, so compare, do not bill from it |
+| `tplink_router_client_info` | every client the router knows, value 1 while active |
+| `tplink_router_client_bytes_total`, `tplink_router_client_packets_total` | the router's per-IP traffic statistics, both directions together; reads lower than the Wi-Fi counters |
+| `tplink_router_wifi_client_bytes_total{direction}` | **the usage figure**: bytes per Wi-Fi client, `download` is router to client; restarts when the client reconnects |
+| `tplink_router_wifi_client_packets_total{direction}`, `tplink_router_wifi_client_retransmissions_total` | Wi-Fi packets and resends |
+| `tplink_router_wifi_client_signal_dbm`, `tplink_router_wifi_client_link_rate_bits{direction}` | link quality per client |
+| `tplink_router_log_forwarding{server,port}` | 1 while the router's remote log points at the poller host; 0 means its log is not arriving |
+| `tplink_router_log_messages_total{severity}`, `tplink_router_log_rejected_total` | router log lines received since the poller started, and datagrams from any other address, dropped |
+
+Usage per client over a range, robust to the counter restarts:
+
+```promql
+sum by (name, mac) (increase(tplink_router_wifi_client_bytes_total{router="blr"}[$__range]))
+```
+
+The poller also writes logfmt lines to its journal, which Alloy ships to Loki
+under `{host="<poller host>", unit="tplink-router-poll.service"}`:
+
+| Line | Fields |
+|---|---|
+| `usage` | `kind` (`measured` or `carried`), `download_bytes`, `upload_bytes`, `seconds`, `mac`, `name`, `ip`, `band`; one per client with traffic, per poll |
+| `session_start`, `session_end` | `start`, and for the end `end`, `seconds` and the session's bytes; plus the client labels |
+| `router_log` | `severity`, `facility`, `msg`: a line from the router's own log |
+
+Usage per client over the time picker, up to Loki's 30 days:
+
+```logql
+sum by (name, mac) (sum_over_time({host="skullsaints", unit="tplink-router-poll.service"} |~ "^usage " | logfmt | unwrap download_bytes [$__range]))
+```
+
+!!! note "Why the Wi-Fi counters and not the router's statistics"
+    Measured 2026-11-20 on an Archer C5 v6.8: a 20.2 MB download moved the
+    client's Wi-Fi `download` counter by 22.7 MB, the router's internet counter
+    by 8.1 MB, and it never caught up. The router forwards most traffic in
+    hardware, past the counters its statistics page uses. A wired client would
+    not appear in the Wi-Fi counters at all; none was connected.
+
+## Internet probe
+
+Written to `internet-probe.prom` every 15 s (and at once when an outage starts or
+ends) by `internet-probe`, from `ansible/roles/internet_probe`, on one host per
+site (`home`, `blr`, `homelab`). Every series carries `site`; Alloy adds `host` and
+`instance`. Target series also carry `kind` (`tcp`, `dns`, `http`) and `target`
+(`HOST:PORT`); LAN series carry `name` and `target`, path series `name` (and `target` for per-target series). A round reaches the internet when any `tcp` or `dns` target
+answers; `http` and the gateway never decide.
+
+| Metric | Meaning |
+|---|---|
+| `internet_probe_up` | 0 if any round failed to reach the internet within the last 15 s (the write interval), else 1; the window is by time, not by write, so a blip or short outage between two scrapes still shows |
+| `internet_probe_outage_active` | 1 while a confirmed outage is open |
+| `internet_probe_outage_seconds` | seconds into the open outage, 0 when none |
+| `internet_probe_down_seconds_total` | seconds of confirmed outage: the closed outages in the ledger plus the open one; restored from the ledger at start-up, so it survives restarts |
+| `internet_probe_outages_total` | confirmed outages, counted from the ledger |
+| `internet_probe_blips_total` | failed rounds too short to confirm, since the process started |
+| `internet_probe_rounds_total`, `internet_probe_failed_rounds_total` | rounds, and rounds that did not reach the internet, since the process started |
+| `internet_probe_target_up{kind,target}` | 1 if the target answered in the last round |
+| `internet_probe_target_rtt_seconds{kind,target}` | round trip of the last round; absent when it failed |
+| `internet_probe_target_failures_total{kind,target}` | failed probes since the process started |
+| `internet_probe_gateway_up{gateway}` | 1 if the gateway answered or refused in the last round |
+| `internet_probe_gateway_rtt_seconds{gateway}` | gateway round trip; absent when down |
+| `internet_probe_last_outage_start_timestamp_seconds`, `internet_probe_last_outage_end_timestamp_seconds` | the latest closed outage; absent until there is one |
+| `internet_probe_last_outage_duration_seconds{cause}` | its length; `cause` is `local` (the gateway did not answer) or `upstream` (it did) |
+| `internet_probe_lan_up{name,target}` | 0 if any round failed to reach the LAN target within the last 15 s, else 1; a connect that succeeds or is refused is up. Never changes `internet_probe_up` |
+| `internet_probe_lan_rtt_seconds{name,target}` | connect time in the last round; absent when it failed |
+| `internet_probe_lan_failures_total{name,target}` | failed rounds since the process started |
+| `internet_probe_lan_outage_active{name}` | 1 while a confirmed LAN outage is open (same `--confirm-rounds` as the internet) |
+| `internet_probe_lan_down_seconds_total{name}`, `internet_probe_lan_outages_total{name}` | restored from the ledger table `lan_outages`, so they survive restarts; the first includes the open outage |
+| `internet_probe_path_up{name}` | 0 if any round failed to reach the internet over the named path within the last 15 s, else 1; the path is up when any of its `tcp` or `dns` targets answers. Never changes `internet_probe_up` |
+| `internet_probe_path_rtt_seconds{name,target}` | round trip of a path target in the last round; absent when it failed |
+| `internet_probe_path_failures_total{name,target}` | failed probes of a path target since the process started |
+| `internet_probe_path_outage_active{name}` | 1 while a confirmed path outage is open (same `--confirm-rounds` as the internet) |
+| `internet_probe_path_down_seconds_total{name}`, `internet_probe_path_outages_total{name}` | restored from the ledger table `path_outages`, so they survive restarts; the first includes the open outage |
+| `internet_probe_ledger_ok` | 1 if the last ledger operation succeeded, 0 if it failed or the ledger could not be opened (a failed ledger is re-checked every minute, so it recovers without waiting for an outage); the probe keeps running and counts in memory (`ledger_error` line in the journal) |
+| `internet_probe_interval_seconds` | seconds between rounds |
+| `internet_probe_timestamp_seconds` | when the file was written; stale means the host or the probe is down |
+
+Downtime over the time picker, robust to restarts:
+
+```promql
+sum by (site) (increase(internet_probe_down_seconds_total[$__range]))
+```
+
+The probe also writes logfmt lines to its journal, which Alloy ships to Loki
+under `{host="<probe host>", unit="internet-probe.service"}`. The event is the
+first word:
+
+| Line | Fields |
+|---|---|
+| `startup` | `site`, `interval`, `confirm_rounds`, `targets`, `gateway` |
+| `outage_start` | `site`, `start`, `cause`, `gateway_up` |
+| `outage_end` | `site`, `start`, `end`, `duration_seconds`, `cause`, `closed_by` (`probe`, or `restart` if the process died during the outage) |
+| `blip` | `site`, `start`, `duration_seconds`, `gateway_up` |
+| `lan_down` | `site`, `name`, `target`, `start` |
+| `lan_up` | `site`, `name`, `target`, `start`, `end`, `duration_seconds`, `closed_by` (`probe` or `restart`) |
+| `lan_blip` | `site`, `name`, `target`, `start`, `duration_seconds` |
+| `path_down` | `site`, `name`, `start` |
+| `path_up` | `site`, `name`, `start`, `end`, `duration_seconds`, `closed_by` (`probe` or `restart`) |
+| `path_blip` | `site`, `name`, `start`, `duration_seconds` |
+| `ledger_error`, `textfile_error` | `site`, `op` (ledger only), `error`; at most one per operation per 10 minutes |
+
+```logql
+{unit="internet-probe.service"} |~ "^outage_end " | logfmt
+```
+
+Prometheus keeps 7 days and Loki 30. The ledger on the probe host keeps every
+outage; read it with `internet-probe.py --report outages` or `--report daily` (see
+the `internet_probe` section of the Ansible playbooks reference).
+
+## Home device usage
+
+Written to `mirror-usage.prom` every 15 s by `mirror-usage`, from
+`ansible/roles/mirror_usage`, on t7920 (site `home`). It counts the internet IP
+bytes of each device from the ER605 port mirror on `nic0`; see the
+`mirror_usage` section of the Ansible playbooks reference for the setup and
+what is not counted. Every series carries `site`; Alloy adds `host` and
+`instance`. Device series carry `mac`, `ip` (the last IPv4 address seen, empty
+for IPv6-only traffic) and `name` (inventory name, else DHCP hostname, else
+empty). A device unseen for 7 days leaves the metrics (the ledger keeps it).
+
+| Metric | Meaning |
+|---|---|
+| `mirror_usage_bytes_total{mac,ip,name,direction}` | internet IP bytes per device; `direction` is `download` (router to device) or `upload`; committed values: they follow the ledger (up to the flush interval, 60 s, behind live traffic), and a start seeds from it, so an unclean exit does not lower them |
+| `mirror_usage_packets_total{mac,ip,name,direction}` | the same in packets (wire packets, GRO is off on the NIC) |
+| `mirror_usage_frames_total{kind}` | frames since the process started: `counted`, `lan` (to or from the router, remote not public), `other` (not to or from the router), `non_ip`, and `device_cap` (a new device dropped because the in-memory table of 4096 devices was full) |
+| `mirror_usage_routed_private_bytes_total` | IP bytes between a device and a private address through the router (inter-VLAN, and traffic to the router itself); not per device |
+| `mirror_usage_kernel_drops_total` | frames the kernel dropped from the capture socket since the process started; above 0, usage is undercounted |
+| `mirror_usage_link_speed_mbps{interface}` | negotiated speed of the mirror NIC, -1 when unknown; below 1000 the mirror drops frames |
+| `mirror_usage_last_frame_timestamp_seconds` | Unix time of the last frame received, 0 if none yet |
+| `mirror_usage_devices` | devices with a counted frame in the last 10 minutes |
+| `mirror_usage_ledger_ok` | 1 if the last ledger write succeeded, 0 if it failed (`error` line in the journal) |
+| `mirror_usage_start_time_seconds` | Unix time the process started |
+| `mirror_usage_timestamp_seconds` | Unix time the file was written |
+
+```promql
+# Home devices by usage over the range
+sum by (name, mac) (increase(mirror_usage_bytes_total[$__range]))
+# Share of the ER605 WAN bytes the mirror saw
+sum(increase(mirror_usage_bytes_total[$__range])) / sum(increase(er605_if_octets_total{role="wan"}[$__range]))
+```
+
+The ledger on t7920 keeps every hour; read it with `mirror-usage.py --report`
+(see the Ansible playbooks reference). The 90-day tier keeps
+`mirror_usage_bytes_total`, `mirror_usage_link_speed_mbps`,
+`mirror_usage_kernel_drops_total` and `mirror_usage_devices`.
+
+## ER605 home router
+
+Written to `er605.prom` every 30 s by `er605-poll`, from `ansible/roles/er605_snmp`
+on ubuntu-dev, which reads the ER605 over SNMPv3 through a local `snmp_exporter`.
+Alloy adds `host` (`ubuntu-dev`). The router forwards in hardware and syncs its
+counters tens of seconds late, so rates under a minute are not meaningful; totals
+are exact. A failed poll writes only `er605_poll_success 0`, the poll duration and
+the last good `er605_last_scrape_timestamp_seconds`, so the counters show a gap
+instead of a frozen value.
+
+| Metric | Meaning |
+|---|---|
+| `er605_if_octets_total{interface,role,direction}` | bytes on every WAN port (`role="wan"`, `interface` is the port, for example `eth1`; `in` is download, `out` is upload) and on `eth0` (`role="lan"`, the LAN side); `sum(...{role="wan"})` is the household total whatever the number of WANs; restarts from zero on a router reboot |
+| `er605_if_errors_total{interface,role,direction}` | input errors on `eth1` and `eth0` |
+| `er605_if_discards_total{interface,role,direction}` | input and output discards on `eth1` |
+| `er605_last_scrape_timestamp_seconds` | when the poller last read the router; stale means the poller stopped or the router did not answer |
+| `er605_cpu_percent{core}` | load per core (0 to 3) |
+| `er605_memory_bytes{state}` | `total`, `used`, `cached` and `buffers` |
+| `er605_uptime_seconds` | time since the router booted |
+| `er605_if_up{interface,role}` | 1 if the interface is up: each WAN port (`wan`), `eth0` (`lan`) and each PPPoE session interface such as `pe-wan1_poe` (`pppoe`) |
+| `er605_wan_info{wan,interface,pppoe,isp}` | one series per configured WAN, value 1; `pppoe` and `isp` are empty when unset. Source of the `wan` variable on the dashboards |
+| `er605_wan_up{wan}` | 1 if the WAN port is up and, for a PPPoE WAN, its session interface exists and is up. A configured WAN whose interface the router does not report is 0 |
+| `er605_pppoe_session_seconds{wan}` | age of the WAN's current PPPoE session (uptime minus the last change of its session interface); drops to zero on a reconnect |
+| `er605_pppoe_reconnects_total{wan}` | PPPoE reconnects per WAN, counted from the ledger table `reconnects`, so it survives poller restarts; a router reboot is not counted |
+| `er605_pppoe_octets_total{wan,direction}` | bytes of the WAN's current PPPoE session; restarts from zero on a reconnect |
+| `er605_poll_success` | 1 if the last poll read the router, 0 if it failed |
+| `er605_poll_duration_seconds` | how long the last poll took |
+
+Household download over the range, robust to counter restarts:
+
+```promql
+sum(increase(er605_if_octets_total{role="wan",direction="in"}[$__range]))
+```
+
+The poller also writes logfmt lines to its stdout. Alloy ships container logs to
+Loki under `{host="ubuntu-dev", job="docker", container="er605-poll"}`
+(`compose_service` is `er605-poll` too). The event is the first word:
+
+| Line | Fields |
+|---|---|
+| `startup` | `interval`, `keep_days`, `data` |
+| `usage` | `hour` (UTC hour start), `wan`, `download_bytes`, `upload_bytes` from that WAN's port; one per WAN per closed hour |
+| `pppoe_reconnect` | `at` (start of the new session), `wan`, `previous_session_seconds` |
+| `wan_down` | `at`, `wan`; the WAN's `er605_wan_up` went to 0 (also logged once for a WAN first seen down or whose interface is missing) |
+| `wan_up` | `at`, `wan`, `duration_seconds` |
+| `router_reboot` | `at` (estimated boot time) |
+| `poll_error` | `error`; at most one per 10 minutes |
+
+```logql
+sum(sum_over_time({host="ubuntu-dev", job="docker", container="er605-poll"} |~ "^usage " | logfmt | unwrap download_bytes [1d]))
+```
+
+Prometheus keeps 7 days and Loki 30. The ledger `usage.db` keeps every hour, and
+the raw CSV days are kept 400 days; read the ledger with `--report hour|day|month|reconnects|wan`
+(see the `er605_snmp` section of the Ansible playbooks reference).
+
+## OPNsense
+
+Scraped by the central Alloy from the firewall's LAN (`alloy_extra_scrape_targets`
+in `ansible/inventory/group_vars/central`), with `host="opnsense"`,
+`role="firewall"`. How it is set up: [Routers and firewall](../monitoring/routers.md#opnsense).
+
+| Job | Source | Notable series |
+|---|---|---|
+| `opnsense-node` | the `os-node_exporter` plugin, `10.10.50.1:9100` | `node_cpu_seconds_total`, `node_memory_*`, `node_network_*`, `node_filesystem_*`, `node_load1` (FreeBSD names differ from Linux in places) |
+| `opnsense-api` | `opnsense-exporter`, `10.10.50.125:9201` | `opnsense_interfaces_{received,transmitted}_bytes_total`, `opnsense_firewall_{in,out}_ipv{4,6}_{pass,block}_packets`, `opnsense_pf_states_{current,limit}`, `opnsense_gateways_info`, `opnsense_gateways_monitor_info`, `opnsense_services_status`, `opnsense_firmware_*`, `opnsense_arp_table_entries`, `opnsense_protocol_tcp_connection_count_by_state`, `opnsense_unbound_dns_*` |
+
+`opnsense_up` reads 0 on OPNsense 26.7 even when everything works; see
+[the warning](../monitoring/routers.md#opnsense).
+
 
 | Metric | Used by |
 |---|---|
@@ -274,6 +518,50 @@ CPU 1's package is hot.
 | `container_start_time_seconds` | restarts and uptime |
 | `container_oom_events_total` | per-container OOM |
 | `container_health_state` | **[ambiguous](../monitoring/container-metrics.md#container_health_state-does-not-mean-what-it-looks-like)** |
+
+## Inter-segment traffic
+
+Written by `segflows.py` on the firewall (cron, every 5 minutes) to
+`/var/tmp/node_exporter/segflows.prom`, which `os-node_exporter` serves as the
+`opnsense-node` job (`host="opnsense"`, `role="firewall"`). The counters come
+from NetFlow records, each counted once, and are restored from the firewall's
+state file, so they only reset if that file is deleted. Setup and the
+permanent ledger: [Routers and firewall](../monitoring/routers.md#inter-segment-traffic).
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `opnsense_segflow_bytes_total` | counter | `src_segment`, `dst_segment` | bytes of flows from one segment to another |
+| `opnsense_segflow_packets_total` | counter | `src_segment`, `dst_segment` | packets of the same flows |
+| `opnsense_segflow_flows_total` | counter | `src_segment`, `dst_segment` | NetFlow records (a long connection is several) |
+| `opnsense_segflow_last_run_timestamp_seconds` | gauge | none | Unix time the last run finished |
+| `opnsense_segflow_run_duration_seconds` | gauge | none | how long the last run took |
+| `opnsense_segflow_lag_seconds` | gauge | none | now minus the receive time of the newest flow processed |
+| `opnsense_segflow_capture_interfaces` | gauge | `interface`, `segment` | 1 for each interface that has a NetFlow capture node; `segment` is the OPNsense interface label (`TENANT`, `LEASE`, `WAN`, ...) |
+
+Segment values: `LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE` (the firewall's own
+subnets), `HOME` (the home LAN, `10.10.0.0/24`, `10.10.1.0/24`, `10.10.2.0/24`,
+`192.168.0.0/16`), `TAILNET` (`100.64.0.0/10`), `FIREWALL` (the firewall's own
+addresses), `LINKLOCAL` (multicast, broadcast and link-local), `PRIVATE` (any
+other private range) and `INTERNET` (everything else). Only traffic that
+crosses a captured interface is a flow: traffic inside one segment is not
+counted. Used by the [Inter-LAN dashboard](../monitoring/dashboards.md#inter-lan).
+
+## Network history
+
+Written by `net-history.py` (the `network_history` role) on the central host to
+`net-history.prom`, which the central Alloy ships. No labels except where noted.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `net_history_last_run_timestamp_seconds` | gauge | none | Unix time the last aggregator run finished, successful or not |
+| `net_history_run_success` | gauge | none | 1 if the last run succeeded, 0 if Prometheus, Loki or the database failed |
+| `net_history_rows` | gauge | `table` | rows stored in each table of schema `net` in PostgreSQL (`internet_daily`, `lan_daily`, `path_daily`, `wan_daily`, ..., `outage_events`); written only after a successful run, so absent after any failed run (Prometheus, Loki or the database failing) |
+
+The 90-day tier (`prometheus-network.service`) holds the same metrics as the
+central Prometheus for the network dashboards, copied by federation, so it adds
+no metric names of its own except `up{job="federate-central"}` inside that store.
+The permanent tables and views are listed by `SELECT * FROM net.catalog`; see
+[Data flow](../architecture/data-flow.md#long-term-network-history).
 
 ## Query recipes
 

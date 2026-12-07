@@ -1,0 +1,17 @@
+---
+# Home internet usage per device, counted from a switch port mirror cabled to a
+# spare NIC. Keeps an hourly ledger and writes textfile metrics.
+#
+#   ansible-playbook playbooks/mirror-usage.yml --limit t7920 --check --diff
+#   ansible-playbook playbooks/mirror-usage.yml --limit t7920
+#
+# Inert unless the host's inventory entry sets mirror_usage_enabled and
+# mirror_usage_router_macs (see roles/mirror_usage/defaults/main.yml). No secrets.
+# Dashboard: monitoring/grafana/dashboards/fleet/internet-usage.json (playbooks/dashboards.yml).
+
+- name: Deploy the home device usage capture
+  hosts: monitored
+  become: true
+  gather_facts: false
+  roles:
+    - mirror_usage
