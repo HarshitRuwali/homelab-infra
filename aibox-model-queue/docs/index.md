@@ -227,11 +227,12 @@ outlive any one client process, and the CLI and cron reach the box too.
 
 ## Tests
 
-The tests need only Python 3 and `aiohttp`. In a container:
+The tests need Python 3, `aiohttp` and `hypothesis` (only `test_properties.py` uses the latter). In a container:
 
 ```bash
-docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
-  'pip install -q aiohttp && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD":/w -w /w python:3.13-slim sh -c \
+  'pip install -q aiohttp hypothesis && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
 ```
 
 | File | Covers |
@@ -243,3 +244,5 @@ docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
 | `test_release_cancel.py` | a cancelled handler does not leak its gate slot |
 | `test_limits.py` | defaults (`:8090`, loopback, no token), bearer token and its non-forwarding, `413`, `504`/`502`, upstream error logging |
 | `test_install.py` | `install.sh` keeps an installed unit's bind and port, probes every bound address |
+| `test_docs.py` | docs, installer and code agree on environment variables, the default upstream and the unit placeholders |
+| `test_properties.py` | the general rule behind each fixed bug and the module's invariants, generated with Hypothesis or exhaustive: schema cleaning, reasoning off-switch, byte-for-byte relay, bearer token, upstream failures, body limit, gate fairness and release, `install.sh` bind and upstream rendering, default upstream agreement. Runs derandomized. Defects it found and the module does not fix yet are listed in `KNOWN_VIOLATIONS`, reproduced on every run, and the run fails once one is fixed so the entry gets removed |
