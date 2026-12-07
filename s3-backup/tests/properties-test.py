@@ -7,22 +7,28 @@ invariant the module relies on without stating it:
   - restic retention (bug: `forget` grouped by host and tags, every snapshot
     carries a unique date tag, so nothing was ever deleted): the exact `forget`
     arguments restic_retention builds are run by a REAL restic against a real
-    repository holding snapshots from several path sets, hosts and tags.
+    repository holding snapshots from several path sets, hosts and tags; the
+    exact set of survivors is asserted, and another host holds as many
+    snapshots as this one.
   - RCLONE_COMPARE (bug: one HEAD per object per night): every accepted value
     maps to its own rclone comparison flag, and every other string is refused
     at config load.
   - dump completeness (bug: a truncated dump is valid gzip and valid SQL):
-    every proper prefix of a dump, plain and gzipped, is rejected; a complete
-    dump is accepted whatever trailer the dump tool appends within the last 20
-    lines; verify_dump removes whatever it rejects.
+    cuts of generated dumps (random bodies; mysqldump and pg_dump rows holding
+    marker-like words; a 3-database pg_dumpall) are rejected, except the
+    KNOWN_VIOLATIONS the current code still accepts, which fail the test once
+    fixed; a complete dump is accepted whatever trailer the dump tool appends
+    within the last 20 lines; verify_dump removes whatever it rejects.
   - prune_staging (bug: plain and legacy .gz dumps must age out together):
     against a model over random file sets and modification times.
   - docker rm -v (bug: scratch database volumes survived the drill): every
     docker rm in bin/ carries -v and every container the drill starts is
     registered for that cleanup.
   - cross-file invariants: the S3 lifecycle prefixes are the prefixes the code
-    writes, every default in load_config is in the config template, every
-    systemd ExecStart exists, every command runs under pipefail.
+    writes and nothing expires the restic repository, every default in
+    load_config is in the config template, every systemd ExecStart and timer
+    resolves to a real script and argument, no file turns strict mode off, every
+    placeholder in aws/*.json is substituted by a sed line that runs.
 
 Needs python3, bash and (for the retention check) docker with the restic image
 the runner is built from. Nothing is installed on the host and nothing outside
@@ -31,8 +37,9 @@ a temporary directory is written.
     python3 -I tests/properties-test.py        # from s3-backup/
 
 S3_BACKUP_DIR=<dir> tests another copy of the module, which is how the checks
-were tried against deliberate breakage. NO_DOCKER=1 skips the restic check.
+were tried against deliberate breakage. NO_DOCKER=1 skips the restic check (reported as skipped).
 """
+import datetime
 import glob
 import gzip
 import json
@@ -49,7 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.environ.get("S3_BACKUP_DIR") or os.path.join(HERE, ".."))
 LIB = os.path.join(ROOT, "bin", "lib")
 
-PASS = FAIL = 0
+PASS = FAIL = SKIP = 0
 
 
 def check(desc, cond, detail=""):
@@ -62,6 +69,12 @@ def check(desc, cond, detail=""):
         print("  FAIL " + desc, flush=True)
         for line in str(detail).splitlines()[:14]:
             print("        | " + line, flush=True)
+
+
+def skip(what):
+    global SKIP
+    SKIP += 1
+    print("  SKIP " + what, flush=True)
 
 
 def read(*p):
@@ -80,11 +93,20 @@ def bash(body, env=None, timeout=120):
 # ---------------------------------------------------------------------------
 print("== restic retention deletes old snapshots (real restic) ==", flush=True)
 
-KEEP = {"daily": 7, "weekly": 4, "monthly": 6, "yearly": 1}
+# Every rule contributes a snapshot of its own: yearly 3 keeps the two old
+# yearly snapshots (days 500 and 900), so keep-yearly 0, 1 or 2 is told apart.
+KEEP = {"daily": 7, "weekly": 4, "monthly": 6, "yearly": 3}
+# The kept set for the scenario below, measured against the real restic with
+# the policy above: days 0-6 (daily), 20 and 25 (weekly), 90, 120, 150, 180
+# (monthly), 500 and 900 (yearly).
+WANT_KEPT_DAYS = {0, 1, 2, 3, 4, 5, 6, 20, 25, 90, 120, 150, 180, 500, 900}
+BASE_DATE = datetime.date(2026, 12, 3)
 
 
 def restic_image():
     m = re.search(r"^ARG RESTIC_VERSION=(\S+)", read("docker", "Dockerfile"), re.M)
+    if not m:
+        sys.exit("no ARG RESTIC_VERSION in docker/Dockerfile")
     return "restic/restic:" + m.group(1)
 
 
@@ -105,44 +127,47 @@ def retention_args(extra_env=None):
 
 
 if os.environ.get("NO_DOCKER"):
-    print("  skipped (NO_DOCKER)")
+    skip("restic retention (NO_DOCKER)")
+elif shutil.which("docker") is None:
+    skip("restic retention (no docker on PATH)")
 else:
     img = restic_image()
     if subprocess.run(["docker", "image", "inspect", img], capture_output=True).returncode != 0:
         subprocess.run(["docker", "pull", "-q", img], capture_output=True)
-    # Snapshot times, newest first. 10 daily, 8 daily a few weeks back, one a
-    # month for 5 months, then two from earlier years. Everything older than 15
-    # days was taken before Nextcloud was enabled, so it covers a different path
-    # set: grouping by paths would keep that group on its own policy.
-    base_days = list(range(0, 10)) + list(range(20, 28)) + [30 * m for m in range(3, 8)] + [500, 900]
+    # Snapshot days back from BASE_DATE, newest first: 10 daily, 8 daily a few
+    # weeks back, one a month for 5 months, then two from earlier years.
+    # Everything older than 15 days was taken before Nextcloud was enabled, so
+    # it covers a different path set: grouping by paths would keep that group
+    # on its own policy. Another host owns the same 25 snapshots, so a forget
+    # without --host would delete some of them; a manual-tag snapshot must
+    # survive a forget without --tag.
+    days = list(range(0, 10)) + list(range(20, 28)) + [30 * m for m in range(3, 8)] + [500, 900]
     scen = []
-    for i, days in enumerate(base_days):
-        t = "%s 01:30:00" % (__import__("datetime").date(2026, 12, 3) - __import__("datetime").timedelta(days=days)).isoformat()
-        paths = "/w/data/a /w/data/b" if days < 15 else "/w/data/a"
-        scen.append((t, "host1", "s3-backup-automation,run-%d" % days, paths, "own"))
-    scen.append(("2026-01-05 01:30:00", "other-host", "s3-backup-automation,run-x", "/w/data/a", "foreign-host"))
-    scen.append(("2026-01-06 01:30:00", "host1", "manual", "/w/data/a", "foreign-tag"))
+    for host in ("host1", "other-host"):
+        for n in days:
+            t = "%s 01:30:00" % (BASE_DATE - datetime.timedelta(days=n)).isoformat()
+            scen.append((t, host, "s3-backup-automation,run-%d" % n, "/w/data/a /w/data/b" if n < 15 else "/w/data/a"))
+    scen.append(("2026-01-06 01:30:00", "host1", "manual", "/w/data/a"))
     with tempfile.TemporaryDirectory() as d:
         os.chmod(d, 0o777)
         with open(os.path.join(d, "scenario"), "w") as fh:
-            for t, host, tags, paths, _ in scen:
-                fh.write("%s|%s|%s|%s\n" % (t, host, tags, paths))
+            for row in scen:
+                fh.write("|".join(row) + "\n")
         with open(os.path.join(d, "args"), "wb") as fh:
             fh.write(retention_args())
-        inner = r"""
-set -eu
-export RESTIC_REPOSITORY=/w/repo RESTIC_PASSWORD=property-test-only RESTIC_CACHE_DIR=/tmp/c HOME=/tmp
-mkdir -p /w/data/a /w/data/b; echo a > /w/data/a/f; echo b > /w/data/b/f
-restic init -q >/dev/null
-while IFS='|' read -r t host tags paths; do
-  # shellcheck disable=SC2086
-  restic backup -q --time "$t" --host "$host" --tag "$tags" $paths >/dev/null
-done < /w/scenario
-restic snapshots --json > /w/before.json
-xargs -0 restic < /w/args > /w/forget.out 2>&1
-restic snapshots --json > /w/after.json
-"""
-        p = subprocess.run(["docker", "run", "--rm", "--user", "%d:%d" % (os.getuid(), os.getgid()),
+        # Backups into one repository take shared locks, so they run in
+        # parallel: 51 sequential runs took 42 s, ten at a time about 12 s.
+        one = ('IFS="|" read -r t host tags paths <<EOF\n$1\nEOF\n'
+               'restic backup -q --time "$t" --host "$host" --tag "$tags" $paths >/dev/null')
+        inner = ("set -eu\n"
+                 "export RESTIC_REPOSITORY=/w/repo RESTIC_PASSWORD=property-test-only RESTIC_CACHE_DIR=/tmp/c HOME=/tmp\n"
+                 "mkdir -p /w/data/a /w/data/b; echo a > /w/data/a/f; echo b > /w/data/b/f\n"
+                 "restic init -q >/dev/null\n"
+                 "tr '\\n' '\\0' < /w/scenario | xargs -0 -P 10 -n 1 sh -c '%s' sh\n"
+                 "restic snapshots --json > /w/before.json\n"
+                 "xargs -0 restic < /w/args > /w/forget.out 2>&1\n"
+                 "restic snapshots --json > /w/after.json\n") % one.replace("'", "'\\''")
+        p = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "%d:%d" % (os.getuid(), os.getgid()),
                             "-v", d + ":/w", "--entrypoint", "sh", img, "-c", inner],
                            capture_output=True, text=True, timeout=600)
         if p.returncode != 0:
@@ -155,19 +180,21 @@ restic snapshots --json > /w/after.json
 
             def own(s):
                 return s.get("hostname") == "host1" and "s3-backup-automation" in (s.get("tags") or [])
+
+            def day_of(s):
+                return (BASE_DATE - datetime.date.fromisoformat(s["time"][:10])).days
             ob, oa = [s for s in before if own(s)], [s for s in after if own(s)]
-            limit = sum(KEEP.values())
-            check("the scenario has more own snapshots than the policy keeps (%d > %d)" % (len(ob), limit), len(ob) > limit)
-            check("retention removed some (%d -> %d)" % (len(ob), len(oa)), len(oa) < len(ob))
-            check("and keeps at most daily+weekly+monthly+yearly = %d" % limit, len(oa) <= limit, "kept %d" % len(oa))
-            newest7 = sorted(ob, key=lambda s: s["time"], reverse=True)[:7]
-            kept_ids = {s["id"] for s in oa}
-            check("the 7 newest snapshots are all kept", all(s["id"] in kept_ids for s in newest7))
+            check("the scenario holds %d own snapshots, as many as it was built from" % len(days), len(ob) == len(days), len(ob))
+            kept = sorted(day_of(s) for s in oa)
+            check("retention keeps exactly the snapshots the policy names (days back %s)" % sorted(WANT_KEPT_DAYS),
+                  set(kept) == WANT_KEPT_DAYS and len(kept) == len(WANT_KEPT_DAYS),
+                  "kept %s\nwanted %s" % (kept, sorted(WANT_KEPT_DAYS)))
             after_ids = {s["id"] for s in after}
-            check("another host's snapshot is untouched",
-                  all(s["id"] in after_ids for s in before if s.get("hostname") == "other-host"))
-            check("a snapshot without the s3-backup-automation tag is untouched",
-                  all(s["id"] in after_ids for s in before if "s3-backup-automation" not in (s.get("tags") or [])))
+            lost = [s for s in before if not own(s) and s["id"] not in after_ids]
+            check("snapshots of another host or without the s3-backup-automation tag are untouched "
+                  "(%d of them, another host owns as many as this one)" % sum(1 for s in before if not own(s)),
+                  not lost and sum(1 for s in before if not own(s)) > len(days),
+                  "%d removed" % len(lost))
 
 # ---------------------------------------------------------------------------
 print("== RCLONE_COMPARE: accepted values map to their flag, all else is refused ==", flush=True)
@@ -229,6 +256,23 @@ echo "MODE $RCLONE_COMPARE"; cat "$OUT"
     leaked = [v for v in sorted(corpus) if "REFUSED" not in mode_run(v)]
     check("%d other strings (case, spacing, separators, injection attempts) are all refused at load" % len(corpus),
           not leaked, "\n".join(repr(v) for v in leaked))
+    # The two case statements, parsed: what load_config accepts must be exactly what immich_sync maps to a flag.
+    def case_block(text, subject):
+        mm = re.search(r'case "\$%s" in\n(.*?)^\s*esac' % subject, text, re.M | re.S)
+        labels = set()
+        for l in (mm.group(1) if mm else "").splitlines():
+            lm = re.match(r"\s*([^\s()|]+(?:\|[^\s()|]+)*)\)", l)
+            if lm:
+                labels.update(lm.group(1).split("|"))
+        labels.discard("*")
+        return labels
+    accepted = case_block(read("bin", "lib", "common.sh"), "RCLONE_COMPARE")
+    mapped = set()
+    for mm in re.finditer(r'case "\$RCLONE_COMPARE" in\n(.*?)^\s*esac', read("bin", "lib", "immich-sync.sh"), re.M | re.S):
+        mapped |= case_block(mm.group(0), "RCLONE_COMPARE")
+    check("the values load_config accepts (%s) are exactly the ones immich_sync maps to a comparison (%s), and are the documented three"
+          % (", ".join(sorted(accepted)), ", ".join(sorted(mapped))),
+          accepted == mapped == set(want), (sorted(accepted), sorted(mapped)))
 
 # ---------------------------------------------------------------------------
 print("== dump completeness: no truncated dump is accepted, no complete one refused ==", flush=True)
@@ -319,6 +363,109 @@ with tempfile.TemporaryDirectory() as d:
     acc = [l for l in out.splitlines() if l.startswith("ACCEPTED")]
     check("a .gz cut at any of its %d proper byte offsets fails the integrity check" % len(raw), not acc, "\n".join(acc[:5]))
 
+    # Realistic dump shapes with marker-like words in data rows, and a pg_dumpall of several databases.
+    # Every cut that leaves out the final marker must be refused. Cuts the current code wrongly accepts
+    # are KNOWN_VIOLATIONS: the check reports them, and fails once one is fixed so the entry gets removed.
+    REAL_MARKER = re.compile(r"^-- (PostgreSQL database (cluster )?dump complete|Dump completed)( on .*)?$")
+    LOOSE = re.compile(r"dump complete|Dump completed on", re.I)
+    KNOWN_VIOLATIONS = [
+        {"id": "mysqldump-data-row",
+         "file": "bin/lib/common.sh dump_complete",
+         "what": "a mysqldump cut mid-table is accepted when one of the last 20 lines is a data row containing 'dump complete' "
+                 "(e.g. a file named 'Nightly DB dump complete.txt')",
+         "why": "the marker is searched with an unanchored grep -i over the last 20 lines, so row text counts as the marker"},
+        {"id": "pg-copy-data-row",
+         "file": "bin/lib/common.sh dump_complete",
+         "what": "a pg_dump / pg_dumpall COPY block cut after a row such as 'screenshot of pg dump complete.png' is accepted",
+         "why": "same unanchored match: COPY rows are plain text in the last 20 lines"},
+        {"id": "pg_dumpall-cut-after-database",
+         "file": "bin/lib/common.sh dump_complete",
+         "what": "a pg_dumpall cut inside a later database is accepted because an earlier database already ended with "
+                 "'-- PostgreSQL database dump complete'; the cluster marker is never required",
+         "why": "any per-database marker within the last 20 lines satisfies the check, for pg_dumpall output too"},
+    ]
+    ROW_WORDS = {
+        "mysql": ["Nightly DB dump complete.txt", "Dump completed on the 5th", "plain row"],
+        "pgcopy": ["screenshot of pg dump complete.png", "report - dump complete", "plain row"],
+        "nearmiss": ["task complete", "incomplete", "completed", "dump", "Dump compl", "complete.txt"],
+        "pg_dumpall": ["plain row"],
+    }
+
+    def shape(name):
+        """(lines, index of the final marker line): a whole dump of that tool, ending in its marker and trailers."""
+        words = ROW_WORDS[name]
+        L = ["-- header", "SET statement_timeout = 0;"]
+        if name == "mysql":
+            for t in range(3):
+                L += ["DROP TABLE IF EXISTS `t%d`;" % t, "CREATE TABLE `t%d` (id int, name text);" % t, "LOCK TABLES `t%d` WRITE;" % t]
+                L += ["INSERT INTO `t%d` VALUES (%d,'%s');" % (t, i, words[i % len(words)]) for i in range(8)]
+                L += ["UNLOCK TABLES;"]
+            L.append("-- Dump completed on 2026-12-03  1:30:00")
+            return L + [""], len(L) - 1
+        if name in ("pgcopy", "nearmiss"):
+            for t in range(3):
+                L += ["COPY public.t%d (id, name) FROM stdin;" % t]
+                L += ["%d\t%s" % (i, words[i % len(words)]) for i in range(9)] + ["\\.", ""]
+            L.append("-- PostgreSQL database dump complete")
+            return L + ["", "\\unrestrict AbC123"], len(L) - 1
+        L += ["-- PostgreSQL database cluster dump", "CREATE ROLE postgres;", ""]
+        for db in ("template1", "immich", "postgres"):
+            L += ["\\connect %s" % db, "-- PostgreSQL database dump", "COPY public.t (id, name) FROM stdin;"]
+            L += ["%d\tplain row %d" % (i, i) for i in range(6)] + ["\\.", "", "-- PostgreSQL database dump complete", ""]
+        L.append("-- PostgreSQL database cluster dump complete")
+        return L + ["", "\\unrestrict AbC123"], len(L) - 1
+
+    def classify(name, prefix_lines):
+        """Which known class explains why the code accepts this cut, or None."""
+        tail = prefix_lines[-20:]
+        if name == "pg_dumpall":
+            return "pg_dumpall-cut-after-database" if any(l == "-- PostgreSQL database dump complete" for l in tail) else None
+        if name in ("mysql", "pgcopy") and any(LOOSE.search(l) and not REAL_MARKER.match(l) for l in tail):
+            return "mysqldump-data-row" if name == "mysql" else "pg-copy-data-row"
+        return None
+
+    sweep = {}   # shape -> (cut cases, accepted)
+    seen = {"cuts": 0, "row-text in the last 20 lines": 0, "after a per-database marker": 0, "near-miss rows in the last 20 lines": 0}
+    sd = os.path.join(d, "shapes")
+    os.mkdir(sd)
+    cases, script = {}, ['source "$LIB/common.sh"']
+    for name in ROW_WORDS:
+        lines, fin = shape(name)
+        write_dump(os.path.join(sd, name + "-whole.sql"), lines)
+        script.append('dump_complete "%s/%s-whole.sql" && echo "WHOLE %s"' % (sd, name, name))
+        for k in range(1, fin + 1):                         # every line boundary before the final marker
+            for variant, text in (("line", lines[:k]), ("mid", lines[:k] + [lines[k][:7]])):
+                p = os.path.join(sd, "%s-%03d-%s.sql" % (name, k, variant))
+                with open(p, "w") as fh:
+                    fh.write("\n".join(text) + ("\n" if variant == "line" else ""))
+                cases[p] = (name, text)
+                script.append('dump_complete "%s" && echo "ACCEPTED %s"' % (p, p))
+                seen["cuts"] += 1
+                tail = text[-20:]
+                seen["row-text in the last 20 lines"] += any(LOOSE.search(l) and not REAL_MARKER.match(l) for l in tail)
+                seen["near-miss rows in the last 20 lines"] += name == "nearmiss" and any(re.search(r"complete|dump", l, re.I) for l in tail)
+                seen["after a per-database marker"] += name == "pg_dumpall" and any(l == "-- PostgreSQL database dump complete" for l in tail)
+    rc, out, err = bash("\n".join(script))
+    whole_ok = {l.split()[1] for l in out.splitlines() if l.startswith("WHOLE")}
+    accepted = [l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("ACCEPTED")]
+    check("the generator reached every branch: %s" % ", ".join("%s=%d" % kv for kv in seen.items()),
+          all(v > 0 for v in seen.values()) and rc == 0, "%s\n%s" % (seen, err))
+    check("a whole dump of every shape (%s) is accepted" % ", ".join(ROW_WORDS), whole_ok == set(ROW_WORDS), sorted(whole_ok))
+    by_class, unexplained = {}, []
+    for p in accepted:
+        name, text = cases[p]
+        cls = classify(name, text)
+        if cls is None or cls not in {k["id"] for k in KNOWN_VIOLATIONS}:
+            unexplained.append("%s accepted although its marker is missing; last lines: %r" % (os.path.basename(p), text[-3:]))
+        else:
+            by_class.setdefault(cls, []).append(os.path.basename(p))
+    check("%d cuts of mysqldump, pg_dump COPY, near-miss rows and a 3-database pg_dumpall: every one is refused unless it is a KNOWN_VIOLATION"
+          % seen["cuts"], not unexplained, "\n".join(unexplained[:6]))
+    for kv in KNOWN_VIOLATIONS:
+        n = len(by_class.get(kv["id"], []))
+        check("KNOWN VIOLATION %s (%d cuts accepted), not fixed by this PR: %s | why: %s" % (kv["id"], n, kv["what"], kv["why"]),
+              n > 0, "no longer a violation: remove it from KNOWN_VIOLATIONS (%s)" % kv["file"])
+
     # verify_dump removes whatever it refuses and keeps what it accepts
     cases = {
         "empty.sql": (b"", False),
@@ -377,62 +524,204 @@ check("40 random staging directories (mixed .sql, .sql.gz, apps lists, unrelated
 # ---------------------------------------------------------------------------
 print("== scratch containers: every docker rm removes volumes, every drill container is registered ==", flush=True)
 
+
+def code_lines(text):
+    """(number, line) of every line that is not a comment; a trailing ` # ...` is cut off."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        out.append((n, re.sub(r"\s#.*$", "", line)))
+    return out
+
+
 bins = [p for p in sorted(glob.glob(os.path.join(ROOT, "bin", "*")) + glob.glob(os.path.join(LIB, "*"))) if os.path.isfile(p)]
-rm_bad, run_bad = [], []
+check("bin/ and bin/lib/ were found (%d files)" % len(bins), len(bins) >= 8, bins)
+rm_bad, run_bad, registered = [], [], 0
+
+
+def shell_value(expr, assigns):
+    """expr with $var / ${var} replaced by the quoted assignments seen on the same line."""
+    for var, val in assigns.items():
+        expr = expr.replace("${%s}" % var, val).replace("$%s" % var, val)
+    return expr.strip('"')
+
+
 for p in bins:
-    lines = open(p, encoding="utf-8").read().splitlines()
-    for n, line in enumerate(lines):
-        code = line.split("#")[0]
-        if re.search(r"\bdocker rm\b", code) and not re.search(r"docker rm +-[a-z]*v", code):
-            rm_bad.append("%s:%d: %s" % (os.path.basename(p), n + 1, line.strip()))
-        if re.search(r"\bdocker run\b", code) and "--rm" not in code:
-            prev = next((lines[i] for i in range(n - 1, -1, -1) if lines[i].strip() and not lines[i].lstrip().startswith("#")), "")
-            if "SCRATCH+=(" not in prev:
-                run_bad.append("%s:%d: %s" % (os.path.basename(p), n + 1, line.strip()))
+    cl = code_lines(open(p, encoding="utf-8").read())
+    for i, (n, code) in enumerate(cl):
+        if re.search(r"\bdocker (container )?rm\b", code) and not re.search(r"\bdocker (container )?rm +-[a-z]*v", code):
+            rm_bad.append("%s:%d: %s" % (os.path.basename(p), n, code.strip()))
+        if re.search(r"\bdocker (container )?run\b", code) and "--rm" not in code:
+            prev = cl[i - 1][1] if i else ""
+            assigns = dict(re.findall(r'\b(\w+)="([^"]*)"', prev))
+            reg = re.search(r"SCRATCH\+=\(([^)]*)\)", prev)
+            nm = re.search(r'--name +("[^"]*"|\S+)', code)
+            if not (reg and nm and shell_value(reg.group(1), assigns) == shell_value(nm.group(1), assigns)):
+                run_bad.append("%s:%d: registered %r, started %r" % (
+                    os.path.basename(p), n, reg.group(1) if reg else None, nm.group(1) if nm else None))
+            else:
+                registered += 1
 check("every `docker rm` in bin/ passes -v (no anonymous volume left behind)", not rm_bad, "\n".join(rm_bad))
-check("every `docker run` without --rm is registered in SCRATCH on the line before, so the EXIT cleanup removes it", not run_bad, "\n".join(run_bad))
-drill = read("bin", "s3-backup-restore-drill")
-check("the drill's cleanup is an EXIT trap that loops over SCRATCH with rm -fv",
-      re.search(r'for c in "\$\{SCRATCH\[@\]:-\}"; do .*docker rm -fv "\$c"', drill) and "trap cleanup EXIT" in drill)
+check("every `docker run` without --rm is registered in SCRATCH on the line before, under the very name it starts (%d found)" % registered,
+      not run_bad and registered >= 1, "\n".join(run_bad) or "no docker run found")
+
+drill_path = os.path.join(ROOT, "bin", "s3-backup-restore-drill")
+drill_code = code_lines(read("bin", "s3-backup-restore-drill"))
+traps = [(n, c.strip()) for n, c in drill_code if re.match(r"\s*trap\b", c)]
+exit_traps = [t for t in traps if re.search(r"\bEXIT\b", t[1])]
+check("the drill sets exactly one EXIT trap, and its handler is cleanup (a later trap would replace it)",
+      len(exit_traps) == 1 and re.fullmatch(r"trap +'?cleanup'? +EXIT", exit_traps[0][1]) is not None, traps)
+first_run = next((n for n, c in drill_code if re.search(r"\bdocker run\b", c)), None)
+check("the EXIT trap is set before the first container is started",
+      bool(exit_traps) and first_run is not None and exit_traps[0][0] < first_run, (exit_traps, first_run))
+# Run the real cleanup function: it must remove each registered container with -fv and the work directory.
+fn = re.search(r"^cleanup\(\) \{\n.*?^\}\n", read("bin", "s3-backup-restore-drill"), re.M | re.S)
+check("the drill defines cleanup()", fn is not None)
+if fn:
+    with tempfile.TemporaryDirectory() as d:
+        work = os.path.join(d, "work")
+        os.mkdir(work)
+        log = os.path.join(d, "log")
+        rc, out, err = bash(fn.group(0) + '\ndocker() { echo "$*" >> "$LOG"; }\nshred_runtime_secrets() { echo shred >> "$LOG"; }\n'
+                            'SCRATCH=("drill-a-1" "drill-b-2"); cleanup', {"WORK": work, "LOG": log})
+        got = open(log).read().split("\n") if os.path.exists(log) else []
+        check("cleanup() runs `docker rm -fv` on every registered container, removes the work dir and shreds the secrets",
+              "rm -fv drill-a-1" in got and "rm -fv drill-b-2" in got and "shred" in got and not os.path.exists(work),
+              "rc=%s log=%s err=%s" % (rc, got, err))
 
 # ---------------------------------------------------------------------------
 print("== cross-file invariants ==", flush=True)
 
 lifecycle = json.loads(read("aws", "lifecycle.json"))
-prefixes = {r["ID"]: r.get("Filter", {}).get("Prefix") for r in lifecycle["Rules"]}
+check("the lifecycle has rules, each with an ID and a Status", bool(lifecycle.get("Rules"))
+      and all("ID" in r and "Status" in r for r in lifecycle["Rules"]), lifecycle)
+
+
+def rule_prefixes(rule):
+    """Every key prefix a lifecycle rule applies to ('' is the whole bucket): Filter.Prefix,
+    Filter.And.Prefix, the legacy top-level Prefix; a filter with none of them (empty, tags,
+    sizes) covers every key."""
+    f = rule.get("Filter")
+    if f is None:
+        return [rule.get("Prefix", "")]
+    out = []
+    if "Prefix" in f:
+        out.append(f["Prefix"])
+    if "And" in f:
+        out.append(f["And"].get("Prefix", ""))
+    return out or [""]
+
+
+def expires_restic(rule):
+    """True when an active rule could delete current objects at or under restic/."""
+    if rule.get("Status") == "Disabled":
+        return False
+    exp = rule.get("Expiration") or {}
+    if "Days" not in exp and "Date" not in exp:
+        return False
+    return any("restic/".startswith(p) or p.startswith("restic/") for p in rule_prefixes(rule))
+
+
+# The rule matcher itself, against rules built to get past a naive one.
+BAD_RULES = [
+    {"Status": "Enabled", "Filter": {}, "Expiration": {"Days": 365}},
+    {"Status": "Enabled", "Filter": {"Prefix": ""}, "Expiration": {"Days": 365}},
+    {"Status": "Enabled", "Filter": {"Prefix": "re"}, "Expiration": {"Days": 365}},
+    {"Status": "Enabled", "Filter": {"And": {"Prefix": "restic/", "Tags": [{"Key": "a", "Value": "b"}]}}, "Expiration": {"Days": 1}},
+    {"Status": "Enabled", "Filter": {"Prefix": "restic/data/"}, "Expiration": {"Days": 1}},
+    {"Status": "Enabled", "Filter": {"Tag": {"Key": "a", "Value": "b"}}, "Expiration": {"Date": "2030-01-01T00:00:00Z"}},
+    {"Status": "Enabled", "Prefix": "", "Expiration": {"Days": 1}},
+    {"Status": "Enabled", "Prefix": "restic/", "Expiration": {"Days": 1}},
+]
+GOOD_RULES = [
+    {"Status": "Enabled", "Filter": {"Prefix": "_deleted/"}, "Expiration": {"Days": 90}},
+    {"Status": "Disabled", "Filter": {}, "Expiration": {"Days": 1}},
+    {"Status": "Enabled", "Filter": {}, "Expiration": {"ExpiredObjectDeleteMarker": True}},
+    {"Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 30}},
+    {"Status": "Enabled", "Filter": {"Prefix": "restic/data/"}, "Transitions": [{"Days": 30, "StorageClass": "STANDARD_IA"}]},
+]
+check("the restic-expiry matcher flags all %d expiring rules that reach restic/ (empty filter, shorter prefix, And, legacy, tags) "
+      "and none of %d harmless ones" % (len(BAD_RULES), len(GOOD_RULES)),
+      all(expires_restic(r) for r in BAD_RULES) and not any(expires_restic(r) for r in GOOD_RULES),
+      [r for r in BAD_RULES if not expires_restic(r)] + [r for r in GOOD_RULES if expires_restic(r)])
+check("nothing in the lifecycle expires the restic repository, through any prefix, filter shape or legacy field",
+      not [r["ID"] for r in lifecycle["Rules"] if expires_restic(r)], [r["ID"] for r in lifecycle["Rules"] if expires_restic(r)])
+
 common_src = read("bin", "lib", "common.sh")
 immich_src = read("bin", "lib", "immich-sync.sh")
 m = re.search(r'--backup-dir "s3:\$\{S3_BUCKET\}/([^/$"]+/)', immich_src)
-check("rclone's --backup-dir prefix (%s) is the prefix the lifecycle expires" % (m.group(1) if m else "?"),
-      bool(m) and m.group(1) in prefixes.values(), prefixes)
-rp = re.search(r':\s+"\$\{RESTIC_PREFIX:=([^}]+)\}"', common_src).group(1)
-check("the lifecycle's restic data prefix is the default RESTIC_PREFIX (%s) plus /data/" % rp,
-      (rp + "/data/") in prefixes.values(), prefixes)
-expired = [r for r in lifecycle["Rules"] if r.get("Filter", {}).get("Prefix") == "restic/"
-           and "Expiration" in r]
-check("nothing in the lifecycle expires the restic repository itself", not expired)
-for r in lifecycle["Rules"]:
-    if r.get("Filter", {}).get("Prefix", "").startswith("restic/"):
-        check("lifecycle rule %s does not expire current objects under the restic prefix" % r["ID"], "Expiration" not in r)
+days_m = re.search(r"Lifecycle expires it after (\d+) days", immich_src)
+doc_m = re.search(r"expire (\d+) days later", read("docs", "architecture.md"))
+check("the graveyard's expiry in days is stated in immich-sync.sh and docs/architecture.md",
+      bool(days_m and doc_m and days_m.group(1) == doc_m.group(1)), (days_m and days_m.group(1), doc_m and doc_m.group(1)))
+grave = [r for r in lifecycle["Rules"] if m and m.group(1) in rule_prefixes(r)]
+check("rclone's --backup-dir prefix (%s) has an Enabled lifecycle rule that expires after the documented %s days"
+      % (m.group(1) if m else "?", days_m.group(1) if days_m else "?"),
+      bool(m and days_m and grave) and all(r["Status"] == "Enabled" and str((r.get("Expiration") or {}).get("Days")) == days_m.group(1)
+                                           for r in grave), grave)
+rp = re.search(r':\s+"\$\{RESTIC_PREFIX:=([^}]+)\}"', common_src)
+data_rules = [r for r in lifecycle["Rules"] if rp and (rp.group(1) + "/data/") in rule_prefixes(r)]
+check("the lifecycle's restic data prefix is the default RESTIC_PREFIX (%s) plus /data/, in an Enabled rule" % (rp.group(1) if rp else "?"),
+      bool(data_rules) and all(r["Status"] == "Enabled" for r in data_rules), lifecycle["Rules"])
 
 env_src = read("config", "backup.env.example")
 keys = re.findall(r':\s+"\$\{([A-Z0-9_]+):?=', common_src)
 documented = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", env_src, re.M))
 check("each of the %d defaults in load_config is documented in config/backup.env.example" % len(keys),
-      not (set(keys) - documented), sorted(set(keys) - documented))
+      bool(keys) and not (set(keys) - documented), sorted(set(keys) - documented))
 
-missing = []
-for unit in sorted(glob.glob(os.path.join(ROOT, "systemd", "*.service"))):
+
+def case_labels(text):
+    """Every pattern word in a bash `case` arm: `a|b) ...` gives a and b."""
+    out = set()
+    for l in text.splitlines():
+        mm = re.match(r"\s*([^\s()|]+(?:\|[^\s()|]+)*)\)", l)
+        if mm:
+            out.update(mm.group(1).split("|"))
+    out.discard("*")
+    return out
+
+
+problems = []
+services = sorted(glob.glob(os.path.join(ROOT, "systemd", "*.service")))
+timers = sorted(glob.glob(os.path.join(ROOT, "systemd", "*.timer")))
+if len(services) < 2 or len(timers) < 2:
+    problems.append("found %d services and %d timers, expected at least 2 of each" % (len(services), len(timers)))
+execs = 0
+for unit in services:
     for l in open(unit):
-        if l.startswith("ExecStart="):
-            exe = l.split("=", 1)[1].split()[0]
-            local = os.path.join(ROOT, exe.replace("/opt/s3-backup/", "", 1))
-            if not (os.path.isfile(local) and os.access(local, os.X_OK)):
-                missing.append("%s: %s" % (os.path.basename(unit), exe))
-check("every systemd ExecStart is an executable file in this module", not missing, "\n".join(missing))
-timers = glob.glob(os.path.join(ROOT, "systemd", "*.timer"))
-bad_t = [t for t in timers if not os.path.isfile(os.path.join(ROOT, "systemd", re.search(r"^Unit=(.+)$", open(t).read(), re.M).group(1)))]
-check("every timer's Unit= is a unit file here", not bad_t, bad_t)
+        if not l.startswith("ExecStart="):
+            continue
+        argv = l.split("=", 1)[1].lstrip("-@+!:").split()
+        exe, args = argv[0], argv[1:]
+        execs += 1
+        if not exe.startswith("/opt/s3-backup/"):
+            problems.append("%s: %s is not under /opt/s3-backup/" % (os.path.basename(unit), exe))
+            continue
+        local = os.path.join(ROOT, exe[len("/opt/s3-backup/"):])
+        if not (os.path.isfile(local) and os.access(local, os.X_OK)):
+            problems.append("%s: %s is not an executable of this module" % (os.path.basename(unit), exe))
+            continue
+        labels = case_labels(open(local).read())
+        for a in args:
+            if a not in labels:
+                problems.append("%s: argument %s is not accepted by %s (it accepts %s)" % (
+                    os.path.basename(unit), a, os.path.basename(local), sorted(labels)))
+check("every systemd ExecStart (%d) is an executable of this module under /opt/s3-backup/, and each argument is one the script accepts" % execs,
+      not problems and execs >= 2, "\n".join(problems))
+bad_t = []
+for t in timers:
+    stem = os.path.basename(t)[:-len(".timer")]
+    um = re.search(r"^Unit=(.+)$", open(t).read(), re.M)
+    unit = um.group(1).strip() if um else stem + ".service"
+    if unit != stem + ".service":
+        bad_t.append("%s triggers %s, not %s.service" % (os.path.basename(t), unit, stem))
+    if not os.path.isfile(os.path.join(ROOT, "systemd", unit)):
+        bad_t.append("%s: no unit file %s here" % (os.path.basename(t), unit))
+check("every timer (%d) triggers the service of its own name, and that unit file exists (Unit= or the default)" % len(timers),
+      not bad_t and bool(timers), "\n".join(bad_t))
+
 
 def strict_mode(text):
     """True when the first set line turns on errexit, nounset and pipefail (in any spelling,
@@ -458,17 +747,105 @@ def strict_mode(text):
     return False
 
 
-nopipe = [os.path.basename(p) for p in glob.glob(os.path.join(ROOT, "bin", "s3-backup*"))
-          if not strict_mode(open(p).read())]
-check("every command in bin/ starts with set -e, -u and -o pipefail before running anything", not nopipe, nopipe)
+def strict_off(text):
+    """(line number, statement) of every `set` that turns errexit, nounset or pipefail off."""
+    out = []
+    for n, code in code_lines(text):
+        for stmt in re.split(r"[;&|(){}]+|&&|\|\|", code):
+            w = stmt.split()
+            if not w or w[0] != "set":
+                continue
+            i = 1
+            while i < len(w):
+                if w[i].startswith("+") and w[i] != "+o" and set(w[i][1:]) & {"e", "u"}:
+                    out.append((n, stmt.strip()))
+                if w[i] == "+o" and i + 1 < len(w) and w[i + 1] in ("pipefail", "errexit", "nounset"):
+                    out.append((n, stmt.strip()))
+                    i += 1
+                i += 1
+    return out
+
+
+def toplevel_set(text):
+    """(line number, line) of every `set` at column 0, i.e. one that runs when the file is sourced."""
+    return [(n, c.strip()) for n, c in code_lines(text) if re.match(r"set\b", c)]
+
+
+# The matchers against the spellings that slip past a first-line check.
+check("the strict-mode matchers flag `set +o pipefail`, `set +eu`, `set +e; ...`, `|| set +u` and a top-level `set -a`, "
+      "and accept `set -euo pipefail`",
+      all(strict_off(s) for s in ("set +o pipefail", "set +eu +o pipefail", "x; set +e; y", "a || set +u", "  set +o errexit"))
+      and not strict_off("set -euo pipefail\nset -a\nset +a") and toplevel_set("a\nset -a\n  set +a") == [(2, "set -a")]
+      and strict_mode("set -e -u -o pipefail") and not strict_mode("set -eo pipefail") and not strict_mode("echo hi\nset -euo pipefail"))
+# s3-backup's cleanup() turns errexit off on purpose, so that every cleanup step runs.
+ALLOWED_OFF = {("s3-backup", "set +e")}
+nopipe, turned_off, sourced_set = [], [], []
+for p in glob.glob(os.path.join(ROOT, "bin", "s3-backup*")):
+    text = open(p).read()
+    if not strict_mode(text):
+        nopipe.append(os.path.basename(p))
+for p in bins:
+    text = open(p).read()
+    for n, stmt in strict_off(text):
+        if (os.path.basename(p), stmt) not in ALLOWED_OFF:
+            turned_off.append("%s:%d: %s" % (os.path.basename(p), n, stmt))
+    if p.startswith(LIB + os.sep):
+        sourced_set += ["%s:%d: %s" % (os.path.basename(p), n, c) for n, c in toplevel_set(text)]
+check("every command in bin/ starts with set -e, -u and -o pipefail before running anything", not nopipe and bool(bins), nopipe)
+check("no file in bin/ or bin/lib/ turns errexit, nounset or pipefail off again (only s3-backup's cleanup() does, on purpose), "
+      "and no library runs `set` when sourced", not turned_off and not sourced_set, "\n".join(turned_off + sourced_set))
 
 setup = read("bin", "s3-backup-setup-aws")
-unsub = []
-for f in glob.glob(os.path.join(ROOT, "aws", "*.json")):
-    for ph in sorted(set(re.findall(r"\b(BUCKET_NAME|SECRET_ARN)\b", open(f).read()))):
-        if not re.search(r"sed [\"'][^\"']*%s[^\"']*[\"'][^\n]*%s" % (ph, re.escape(os.path.basename(f))), setup):
-            unsub.append("%s: %s" % (os.path.basename(f), ph))
-check("every placeholder in aws/*.json is substituted by s3-backup-setup-aws before use", not unsub, "\n".join(unsub))
+aws_files = sorted(glob.glob(os.path.join(ROOT, "aws", "*.json")))
+PH = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+NOT_PLACEHOLDERS = {"STANDARD_IA"}   # an S3 storage class, not a template field
 
-print("\n%d passed, %d failed" % (PASS, FAIL))
+
+def json_strings(node):
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            yield from json_strings(k)
+            yield from json_strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from json_strings(v)
+
+
+def placeholders(text):
+    return sorted({m_ for s in json_strings(json.loads(text)) for m_ in PH.findall(s)} - NOT_PLACEHOLDERS)
+
+
+check("the placeholder finder sees ACCOUNT_ID and BUCKET_NAME inside JSON strings and ignores STANDARD_IA and lower-case text",
+      placeholders('{"a": ["arn:aws:s3:::BUCKET_NAME/*", {"aws:ResourceAccount": "ACCOUNT_ID"}], "c": "STANDARD_IA", "d": "s3_x"}') == ["ACCOUNT_ID", "BUCKET_NAME"])
+# Run the real sed lines of s3-backup-setup-aws with dummy values and look at what they stage.
+sed_lines = re.findall(r'^\s*(sed "s[/|][^"\n]*" "\$AWS_DIR/([\w.-]+)"\s*> "\$WORK/([\w.-]+)")', setup, re.M)
+unsub = []
+with tempfile.TemporaryDirectory() as d:
+    for stmt, src, dst in sed_lines:
+        rc, out, err = bash(stmt, {"AWS_DIR": os.path.join(ROOT, "aws"), "WORK": d, "BUCKET": "dummy-bucket", "SECRET_ARN": "arn:dummy"})
+        if rc != 0:
+            unsub.append("%s: sed failed: %s" % (src, err))
+    staged = {src: os.path.join(d, dst) for _, src, dst in sed_lines}
+    for f in aws_files:
+        name = os.path.basename(f)
+        need = placeholders(open(f).read())
+        if not need:
+            continue
+        if name not in staged:
+            unsub.append("%s: has %s but no sed line of s3-backup-setup-aws reads it as \"$AWS_DIR/%s\"" % (name, need, name))
+        elif os.path.exists(staged[name]):
+            left = placeholders(open(staged[name]).read())
+            if left:
+                unsub.append("%s: still has %s after the sed line" % (name, left))
+check("every placeholder in aws/*.json (%s) is substituted by the sed line that reads that very file" %
+      ", ".join(sorted({p_ for f in aws_files for p_ in placeholders(open(f).read())})),
+      not unsub and len(sed_lines) >= 2, "\n".join(unsub) or "found %d sed lines" % len(sed_lines))
+
+
+if PASS == 0:
+    FAIL += 1
+    print("FAIL no check ran")
+print("\n%d passed, %d failed, %d skipped" % (PASS, FAIL, SKIP))
 sys.exit(1 if FAIL else 0)
