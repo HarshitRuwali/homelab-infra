@@ -113,13 +113,19 @@ python3 -I tests/config-test.py    # the installers, upgrade and provisioning sc
 ./tests/properties-test.sh         # Hypothesis properties: segflows, the Wazuh cleanup, _configure.py
 ```
 
-`config-test.py` needs only python3 and bash. It runs every installer script
-against shims that log each call and change nothing, so it checks what the
-scripts would do to a host: dry runs, the upgrade preflight and holds, agent
-group creation, HTTPS-only downloads, and the guest table against the docs.
+`config-test.py` needs only python3, bash and curl (one check runs a real curl
+against a local server and fails, not skips, when curl is missing). It runs
+every installer script against shims that log each call and change nothing,
+and against a sandboxed copy of the system directories it writes to, so it
+checks what the scripts would do to a host: dry runs, the upgrade preflight and
+holds, agent group creation, HTTPS-only downloads, and the guest table against
+the docs. Both test files list the defects they found in the shipped code in a
+`KNOWN_VIOLATIONS` table: each is reported on every run, and a check fails with
+"no longer a violation: remove it" once the code is fixed.
 `properties-test.sh` runs in a `python:3.12-slim` container (or a python3 that
 has `hypothesis` and `pyyaml`) and installs nothing on the host.
-`PROP_EXAMPLES=N` changes the example count. `SECURITY_DIR_UNDER_TEST` points
+`PROP_EXAMPLES=N` changes the example count; the draws are fixed, and
+`PROP_SEED=N` draws another set. `SECURITY_DIR_UNDER_TEST` points
 either test at another copy of the module, for example the code before a fix.
 
 ## Licences

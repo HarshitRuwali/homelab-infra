@@ -23,10 +23,16 @@ Properties, and the change each one guards:
     class. (eace429: it only printed the code.)
   * a refused API call (HTTP 4xx or 5xx) stops the script before the indexer is
     stopped, for each of the calls that must not be ignored. (eace429: `curl -f`.)
+    Each call is also refused on its own (the 2nd settings change, the final
+    health query), because a script that ignored only the later ones passes
+    when every call of a kind is refused.
   * every curl call in the module's scripts turns an HTTP error into a failure,
     unless it only reads a status code.
-  * without --apply no installer script runs a mutating tool (dry run is the
-    default, and the default must be safe), and every script parses.
+  * without --apply no installer script exits non-zero, stops before its last line,
+    runs a mutating tool or changes a file (dry run is the default, and the
+    default must be safe: the system paths the scripts write to are moved into the
+    sandbox, so a write is seen whatever tool made it, and never reaches the host),
+    and every script parses with the shell its shebang names.
   * provision-security-stack.sh and docs/reference/index.md describe the same
     guests, and the documented totals are the sums of the rows. (PR #46: the
     guest was resized in the script and the docs had to follow.)
@@ -47,7 +53,11 @@ Properties, and the change each one guards:
   * download_file refuses plain http (real curl against a local server), and
     replaces the destination only with a complete, non-empty download; every
     curl and wget in the module is https-only, and one that follows redirects
-    pins --proto and --proto-redir. (45188d3, 9b34adf)
+    pins --proto and --proto-redir (every wget follows them: it must pass
+    --max-redirect=0). (45188d3, 9b34adf)
+  * KNOWN_VIOLATIONS lists the defects of the shipped code these checks found and
+    that are not fixed here; each is reported on every run and its entry must go
+    when the code is fixed.
   * the guests sit in VMIDs 110 to 119 and every doc quotes the same ids (6b60c9e);
     the sec-wazuh disk holds the documented disk budget with a quarter free
     (cb99095).
@@ -60,6 +70,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -69,6 +80,65 @@ INSTALL = SEC / "install"
 BASE_PATH = "/usr/bin:/bin"
 
 PACKAGES = ["wazuh-indexer", "wazuh-manager", "wazuh-dashboard"]
+
+# Real defects in the shipped code that these checks expose and that are not fixed in the change that adds
+# the checks. Each one is reported on every run. A check fails on any violation that is not listed here, and
+# fails with "no longer a violation: remove it" once the code is fixed, so a fix is never silent.
+KNOWN_VIOLATIONS = {
+    "download/wget-follows-redirects": (
+        "provision-security-stack.sh",
+        "the cloud image is fetched with `run wget -q -O ... \"$CLOUD_IMAGE_URL\"`",
+        "wget follows redirects, including to plain http, and nothing verifies the image that becomes a VM disk "
+        "(fix: download_file's curl with --proto and --proto-redir pinned, plus Debian's SHA512SUMS)"),
+    "only/empty-element": (
+        "provision-security-stack.sh:84",
+        "`--only ,` passes the name validation",
+        "`for _n in ${ONLY//,/ }` drops empty elements, so a list with no guest in it selects nothing and exits 0"),
+    "only/blank-element": (
+        "provision-security-stack.sh:84,107",
+        "`--only ' sec-dns'` passes the name validation and selects no guest",
+        "word splitting trims the blank, but selected() compares the untrimmed string, so nothing matches and exit is 0"),
+    "only/glob": (
+        "provision-security-stack.sh:84",
+        "`--only 'sec-d*'` passes the name validation in a directory that holds a file named sec-dns",
+        "the unquoted `${ONLY//,/ }` is globbed against the current directory (fix: IFS=, read -ra)"),
+    "docs/readme-totals": (
+        "README.md:15",
+        "the README totals do not equal the sums of the GUESTS rows",
+        "the README still gives the old disk total; docs/reference/index.md gives the right one"),
+}
+
+
+def logical_lines(text):
+    """(first line number, text) with backslash continuations joined, so a finding cites the line the command starts on."""
+    out, buf, start = [], [], None
+    for n, line in enumerate(text.splitlines(), 1):
+        if start is None:
+            start = n
+        if line.endswith("\\"):
+            buf.append(line[:-1])
+            continue
+        buf.append(line)
+        out.append((start, " ".join(buf)))
+        buf, start = [], None
+    if buf:
+        out.append((start, " ".join(buf)))
+    return out
+
+
+def check_known(test, scope, found):
+    """Fail on a violation that is not in KNOWN_VIOLATIONS and on a known one that is gone; print the known ones.
+
+    scope is the prefix of the keys this check owns; found maps a key to a detail string."""
+    owned = {k for k in KNOWN_VIOLATIONS if k.startswith(scope)}
+    for key in sorted(found):
+        if key in owned:
+            where, what, why = KNOWN_VIOLATIONS[key]
+            print(f"\nKNOWN VIOLATION {key} ({where}): {what}. {why}. Found: {found[key]}", file=sys.stderr)
+    new = {k: v for k, v in found.items() if k not in owned}
+    test.assertEqual(new, {}, "violations that are not in KNOWN_VIOLATIONS: " + "; ".join(f"{k}: {v}" for k, v in new.items()))
+    gone = sorted(owned - set(found))
+    test.assertEqual(gone, [], "".join(f"{k} is no longer a violation: remove it from KNOWN_VIOLATIONS. " for k in gone))
 
 
 # ----------------------------------------------------------------- sandbox
@@ -104,10 +174,19 @@ case "$name" in
     # " -w " as a word: a temporary directory name such as sec-prop-w7p... contains "-w" too
     if [[ " $args " == *" -w "* ]]; then printf '%s' "$(cat "$STATE/code")"; exit 0; fi
     if [[ "$args" == *raw.githubusercontent.com* ]]; then exit 6; fi
+    # fail is "kind" (every call of that kind) or "kind:N" (only the Nth call of that kind). Kinds: health (the
+    # status queries), verify (the final health query with ?pretty), put (cluster settings), flush.
+    spec="$(cat "$STATE/fail")"; fkind="${spec%%:*}"; fnth=""; [[ "$spec" == *:* ]] && fnth="${spec#*:}"
+    kind=""
+    [[ "$args" == *"_cluster/health"* ]] && kind=health
+    [[ "$args" == *"_cluster/health?pretty"* ]] && kind=verify
+    [[ "$args" == *"-X PUT"* ]] && kind=put
+    [[ "$args" == *"_flush"* ]] && kind=flush
     fail=""
-    [[ "$args" == *"_cluster/health"* && "$(cat "$STATE/fail")" == health ]] && fail=1
-    [[ "$args" == *"-X PUT"* && "$(cat "$STATE/fail")" == put ]] && fail=1
-    [[ "$args" == *"_flush"* && "$(cat "$STATE/fail")" == flush ]] && fail=1
+    if [[ -n "$kind" ]]; then
+      n=$(( $(cat "$STATE/n.$kind" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$STATE/n.$kind"
+      [[ "$fkind" == "$kind" && ( -z "$fnth" || "$fnth" == "$n" ) ]] && fail=1
+    fi
     if [[ -n "$fail" ]]; then
       # a server answering 503: curl exits 22 only when told to fail on HTTP errors
       if has_fail_flag "$@"; then echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; fi
@@ -120,7 +199,7 @@ exit 0
 """
 TOOLS = ["apt-get", "apt-cache", "apt-mark", "dpkg-query", "systemctl", "curl", "tar", "install", "cp", "filebeat",
          "sleep", "wget", "docker", "mkdir", "mv", "chmod", "chown", "rm", "cscli", "crowdsec", "pveam", "qm", "pct", "pvesm",
-         "python3", "openssl"]
+         "python3", "openssl", "tee", "ln", "touch", "sh"]
 
 # Stands in for /var/ossec/bin/agent_groups. Like the real one it prints a message and exits 0 whether or not it
 # did anything, and it only creates the group while the manager is running, from the Nth running call on.
@@ -145,7 +224,7 @@ def is_mutating(call):
     if name == "apt-mark":
         return "hold" in rest and "showhold" not in rest
     if name in ("tar", "install", "cp", "filebeat", "wget", "docker", "mkdir", "mv", "chmod", "chown", "cscli", "crowdsec",
-                "pveam", "qm", "pct"):
+                "pveam", "qm", "pct", "rm", "tee", "ln", "touch", "sh"):
         return True
     if name.startswith("agent_groups"):
         return True
@@ -154,6 +233,11 @@ def is_mutating(call):
     if name == "curl":
         return "-X PUT" in rest or "-X POST" in rest
     return False
+
+
+# Directories the installer scripts write under, and the paths that name them.
+SYSTEM_DIRS = ["usr/local/sbin", "etc/systemd/system", "etc/crowdsec/tls", "etc/filebeat", "var/cache/homelab-security", "root", "opt"]
+SYSTEM_PATH = re.compile(r"(?<![\w./$-])/(?:usr/local|etc|var|root|opt)(?![\w-])")
 
 
 class Sandbox:
@@ -177,8 +261,16 @@ class Sandbox:
         authd = self.ossec / "bin" / "wazuh-authd"
         authd.write_text('#!/bin/bash\necho "wazuh-authd $*" >>"$CALLS"\n')
         authd.chmod(0o755)
+        # Every other absolute path the scripts write to is moved under a directory of the sandbox, so that a write the
+        # shims cannot see (a redirect, `cat >`, `sed -i`, a bare `rm`) lands there, cannot reach the machine running the
+        # test even as root, and shows up in snapshot().
+        self.root = self.tmp / "root"
+        for d in SYSTEM_DIRS:
+            (self.root / d).mkdir(parents=True)
+            (self.root / d / "present-before").write_text("untouched")
         for f in self.inst.glob("*.sh"):
-            f.write_text(f.read_text().replace("/etc/wazuh-indexer/certs", str(certs)).replace("/var/ossec", str(self.ossec)))
+            text = f.read_text().replace("/etc/wazuh-indexer/certs", str(certs)).replace("/var/ossec", str(self.ossec))
+            f.write_text(SYSTEM_PATH.sub(lambda m: f"{self.root}{m.group(0)}", text))
         self.shims = self.tmp / "shims"
         self.shims.mkdir()
         for t in TOOLS:
@@ -200,10 +292,25 @@ class Sandbox:
             else:
                 (self.state / k).write_text(v)
 
+    def removes_only_scratch(self, call):
+        """`rm -f <file from mktemp>`: a script cleaning up its own scratch file under TMPDIR is not a change."""
+        name, *args = call.split()
+        paths = [a for a in args if not a.startswith("-")]
+        return name == "rm" and bool(paths) and all(a.startswith(str(self.tmp / "tmpdir") + "/") for a in paths)
+
+    def snapshot(self):
+        """Every file under the sandboxed system directories, the Wazuh tree and the certificates, with its content."""
+        out = {}
+        for base in (self.root, self.ossec, self.tmp / "certs"):
+            for q in sorted(base.rglob("*")):
+                out[str(q.relative_to(self.tmp))] = q.read_bytes() if q.is_file() else "dir"
+        return out
+
     def run(self, script, *args, env=None):
         self.calls.write_text("")
+        (self.tmp / "tmpdir").mkdir(exist_ok=True)
         e = {"PATH": f"{self.shims}:{BASE_PATH}", "CALLS": str(self.calls), "STATE": str(self.state), "HOME": str(self.tmp),
-             "LC_ALL": "C", "OSSEC": str(self.ossec)}
+             "LC_ALL": "C", "OSSEC": str(self.ossec), "TMPDIR": str(self.tmp / "tmpdir")}
         e.update(env or {})
         p = subprocess.run(["bash", str(self.inst / script), *args], capture_output=True, text=True, env=e, timeout=60, cwd=self.tmp)
         calls = [c for c in self.calls.read_text().splitlines() if c]
@@ -277,6 +384,38 @@ class Upgrade(unittest.TestCase):
                 self.assertNotIn("systemctl stop wazuh-indexer", calls)
                 self.assertEqual([c for c in calls if c.startswith("apt-get install")], [])
 
+    def test_every_api_call_of_the_upgrade_is_checked_one_call_at_a_time(self):
+        """Refuse exactly one call (HTTP 503) and nothing else: the re-enable of allocation and the final health query
+        come after the indexer was upgraded, so a script that ignored them would still look fine when every call of a
+        kind is refused. Each refusal must end the run non-zero and stop everything that follows it."""
+        # failing call -> what must not have happened by the time the run ends
+        cases = {
+            "health:1": [r"^systemctl stop wazuh-indexer", r"^apt-get install"],
+            "put:1": [r"^systemctl stop wazuh-indexer", r"^apt-get install"],
+            "flush:1": [r"^systemctl stop wazuh-indexer", r"^apt-get install"],
+            "put:2": [r"^apt-get install .*wazuh-manager", r"^systemctl restart wazuh-manager", r"^apt-get install .*wazuh-dashboard"],
+            "verify:1": [],
+        }
+        for fail, forbidden in cases.items():
+            with self.subTest(failing=fail):
+                self.sb.set(fail=fail)
+                for f in self.sb.state.glob("n.*"):
+                    f.unlink()
+                p, calls = self.sb.run("upgrade-sec-wazuh.sh", "--apply")
+                self.assertNotEqual(p.returncode, 0, f"a refused {fail} was treated as success:\n{p.stdout}{p.stderr}")
+                self.assertIsNone(re.search(r"ok\S*\s+Wazuh \S+", p.stdout), "the run reported success after a refused call")
+                for f in forbidden:
+                    self.assertFalse([c for c in calls if re.search(f, c)], f"{f!r} ran after the refused {fail}")
+        # the sandbox really issues the later calls: without a refusal all of them happen, so the cases above are not vacuous
+        self.sb.set(fail="none")
+        for f in self.sb.state.glob("n.*"):
+            f.unlink()
+        p, calls = self.sb.run("upgrade-sec-wazuh.sh", "--apply")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        counts = {f.name: int(f.read_text()) for f in self.sb.state.glob("n.*")}
+        self.assertEqual((counts["n.put"], counts["n.flush"], counts["n.verify"]), (2, 1, 1), counts)
+        self.assertGreaterEqual(counts["n.health"], 2)
+
 
 class Scripts(unittest.TestCase):
     SCRIPTS = sorted(p.name for p in INSTALL.glob("*.sh") if not p.name.startswith("_"))
@@ -285,20 +424,55 @@ class Scripts(unittest.TestCase):
         self.assertGreaterEqual(len(self.SCRIPTS), 6)
 
     def test_every_script_parses(self):
+        # the parser is the one the shebang names: the OPNsense scripts are #!/bin/sh for FreeBSD sh, and bash -n accepts
+        # bash-only syntax in them (an array, [[ ]]) that sh rejects
+        probe = subprocess.run(["sh", "-n", "-c", "a=(1 2)"], capture_output=True, text=True)
+        self.assertNotEqual(probe.returncode, 0, "sh accepts bash arrays, so sh -n cannot tell a POSIX script from a bash one here")
+        used = set()
         for f in [*INSTALL.glob("*.sh"), SEC / "provision-security-stack.sh", *(SEC / "opnsense").rglob("*.sh")]:
             with self.subTest(f.name):
-                p = subprocess.run(["bash", "-n", str(f)], capture_output=True, text=True)
+                shell = "sh" if f.read_text().startswith("#!/bin/sh") else "bash"
+                used.add(shell)
+                p = subprocess.run([shell, "-n", str(f)], capture_output=True, text=True)
                 self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(used, {"sh", "bash"})
 
-    def test_a_dry_run_runs_no_mutating_tool(self):
-        """The default (no --apply) must change nothing, for every installer script."""
+    # What the last line of a complete dry run says. A dry run that dies after the banner prints something else.
+    DRY_RUN_ENDS = {
+        "configure-sec-crowdsec.sh": "clients must trust the CA",
+        "configure-sec-wazuh-cleanup.sh": "systemctl enable --now wazuh-vd-tmp-cleanup.timer",
+        "configure-sec-wazuh.sh": "before enrolling agents",
+        "install-sec-crowdsec.sh": "cscli metrics",
+        "install-sec-dns.sh": "dig +short example.com @<this-guest>",
+        "install-sec-scan.sh": "scanner.",
+        "install-sec-wazuh.sh": "then stop one agent, confirm it goes Disconnected, start it again",
+        "upgrade-sec-wazuh.sh": "This was a dry run. Re-run with --apply.",
+    }
+
+    def test_every_script_has_a_dry_run_end_marker(self):
+        self.assertEqual(sorted(self.DRY_RUN_ENDS), self.SCRIPTS, "add the new script to DRY_RUN_ENDS")
+
+    def test_a_dry_run_changes_nothing_and_reaches_its_end(self):
+        """The default (no --apply) must change nothing, for every installer script: it exits 0, prints its last line,
+        runs no mutating tool, and leaves every file of the sandboxed system directories as it was (a write the
+        shims cannot see, such as a redirect or a bare rm, is caught by the snapshot)."""
         for script in self.SCRIPTS:
             with self.subTest(script):
                 sb = Sandbox()
                 try:
+                    before = sb.snapshot()
+                    self.assertTrue(before, "the snapshot sees no files, so it could not see a write")
                     p, calls = sb.run(script)
-                    self.assertIn("DRY RUN", p.stdout, p.stdout + p.stderr)
-                    self.assertEqual([c for c in calls if is_mutating(c)], [], f"{script} ran a mutating tool in a dry run")
+                    out = p.stdout + p.stderr
+                    self.assertEqual(p.returncode, 0, f"{script} dry run failed:\n{out}")
+                    self.assertIn("DRY RUN", p.stdout, out)
+                    last = [l for l in p.stdout.splitlines() if l.strip()][-1]
+                    self.assertIn(self.DRY_RUN_ENDS[script], last, f"{script} dry run did not reach its end:\n{out}")
+                    self.assertEqual([c for c in calls if is_mutating(c) and not sb.removes_only_scratch(c)], [],
+                                     f"{script} ran a mutating tool in a dry run")
+                    after = sb.snapshot()
+                    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+                    self.assertEqual(changed, [], f"{script} wrote files in a dry run")
                 finally:
                     sb.close()
 
@@ -307,8 +481,7 @@ class Scripts(unittest.TestCase):
         pat = re.compile(r"(?:^|\$\(|\brun\s|\bif\s|[;|&]\s*|\{\s)curl\s(?P<rest>.*)")
         seen = 0
         for f in sorted([*SEC.rglob("*.sh")]):
-            text = f.read_text().replace("\\\n", " ")
-            for n, line in enumerate(text.splitlines(), 1):
+            for n, line in logical_lines(f.read_text()):
                 if line.lstrip().startswith("#"):
                     continue
                 m = pat.search(line)
@@ -364,6 +537,14 @@ class Provisioning(unittest.TestCase):
         self.assertEqual((int(m.group(1)), float(m.group(2)), int(m.group(3)), int(m.group(4)), int(m.group(5))),
                          (cpu, ram_gb, disk, ssd, hdd))
 
+    def test_the_readme_totals_are_the_sums_of_the_rows(self):
+        rows, _ = guests()
+        want = (sum(int(r[3]) for r in rows), sum(int(r[4]) for r in rows) / 1024, sum(int(r[5]) for r in rows))
+        m = re.search(r"\*\*(\d+) vCPU, ([\d.]+) GB RAM, (\d+) GB disk\*\*", (SEC / "README.md").read_text())
+        self.assertTrue(m, "the totals sentence is gone from README.md")
+        got = (int(m.group(1)), float(m.group(2)), int(m.group(3)))
+        check_known(self, "docs/", {} if got == want else {"docs/readme-totals": f"README says {got}, the guests sum to {want}"})
+
     def test_vmids_and_names_are_unique_and_each_guest_has_an_installer(self):
         rows, _ = guests()
         self.assertEqual(len({r[0] for r in rows}), len(rows))
@@ -411,10 +592,30 @@ class Provisioning(unittest.TestCase):
         self.assertEqual(seen, 5, "the disk budget table changed shape")
         self.assertLessEqual(total_gb, disk * 0.75, f"{total_gb:.1f} GB of budget does not leave a quarter of {disk} GB free")
 
-    def run_only(self, value):
+    def run_only(self, value, files=()):
+        """The script with --only VALUE, run from a fresh directory that holds the given empty files (a glob in VALUE
+        expands against it) and nothing else, so the outcome does not depend on what /tmp holds."""
+        cwd = pathlib.Path(tempfile.mkdtemp(prefix="sec-only-"))
+        self.addCleanup(shutil.rmtree, cwd, True)
+        for f in files:
+            (cwd / f).write_text("")
         env = {"PATH": BASE_PATH, "HOME": "/nonexistent", "LC_ALL": "C"}
         return subprocess.run(["bash", str(SEC / "provision-security-stack.sh"), "--only", value], capture_output=True, text=True,
-                              env=env, timeout=30, cwd=tempfile.gettempdir())
+                              env=env, timeout=30, cwd=cwd)
+
+    def test_only_known_violations(self):
+        """Values that name no guest but pass the validation, and exit 0 as root. Recorded, not fixed here."""
+        rows, _ = guests()
+        names = [r[0] for r in rows]
+        found = {}
+        for key, value, files in (("only/empty-element", ",", ()), ("only/blank-element", " sec-dns", ()),
+                                  ("only/glob", "sec-d*", names), ("only/glob", "sec-dn?", names)):
+            p = self.run_only(value, files)
+            if p.returncode != 2:
+                found.setdefault(key, f"--only {value!r}: exit {p.returncode}")
+        # the same values are all rejected when nothing in the directory can be matched, except the first two
+        self.assertEqual(self.run_only("sec-d*").returncode, 2, "a glob with no matching file stays literal and is rejected")
+        check_known(self, "only/", found)
 
     def test_only_rejects_every_one_character_edit_of_a_guest_name(self):
         rows, _ = guests()
@@ -587,6 +788,40 @@ class AgentGroup(unittest.TestCase):
                         sb.close()
 
 
+def scan_downloads(sources):
+    """(violations, fetches) for {path: shell text}. A fetch is a curl or wget in command position, not a package name on
+    an apt line. Line numbers are those of the line the command starts on."""
+    violations, fetches = {}, {}
+    start = r"(?:^|[;&|(]|\$\(|\b(?:run|then|do|if|else|exec|sudo|time)\s|\{\s)\s*(curl|wget)\s(.*)"
+    pin = lambda opt, rest: re.search(rf"(?:^|\s){opt}\s+(['\"]?)=https\1(?=\s|$)", rest)  # noqa: E731
+    for name, text in sources.items():
+        for n, line in logical_lines(text):
+            if line.lstrip().startswith("#") or re.search(r"\bapt(?:-get)?\b.*\binstall\b", line):
+                continue
+            m = re.search(start, line)
+            if not m:
+                continue
+            tool, rest = m.group(1), m.group(2)
+            url = re.search(r"(https?)://([^/\s'\"]+)", rest)
+            local = url and url.group(2).split(":")[0] in ("127.0.0.1", "localhost")
+            where = f"{name}:{n}"
+            fetches[where] = line.strip()
+            if local:
+                continue  # the local Wazuh API and dashboard
+            if url and url.group(1) != "https":
+                violations[f"download/plain-http:{where}"] = line.strip()
+            if tool == "wget":
+                # wget follows redirects by default, to any protocol
+                if not re.search(r"--max-redirect(?:=|\s+)0(?=\s|$)", rest):
+                    key = "download/wget-follows-redirects" if name == "provision-security-stack.sh" else f"download/wget-redirect:{where}"
+                    violations[key] = line.strip()
+            elif re.search(r"(?:^|\s)(?:-[A-Za-z]*L[A-Za-z]*|--location)(?=\s|$)", rest):
+                # the URL may be a variable (download_file): redirects are what matters then
+                if not (pin("--proto-redir", rest) and pin("--proto", rest)):
+                    violations[f"download/curl-redirect-unpinned:{where}"] = line.strip()
+    return violations, fetches
+
+
 class Downloads(unittest.TestCase):
     """download_file runs as root on a URL from the internet (45188d3, 9b34adf)."""
 
@@ -603,8 +838,8 @@ class Downloads(unittest.TestCase):
         import functools
         import http.server
         import threading
-        if not shutil.which("curl", path=BASE_PATH):
-            self.skipTest("curl is not installed")
+        # a check that is skipped for want of curl protects nothing: fail, and say what to install
+        self.assertTrue(shutil.which("curl", path=BASE_PATH), "curl is required for this check (README: Tests)")
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="sec-dl-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         web = tmp / "web"
@@ -650,34 +885,54 @@ class Downloads(unittest.TestCase):
                     shutil.rmtree(tmp, ignore_errors=True)
 
     def test_every_download_in_the_module_is_https_only_including_redirects(self):
-        """Static, over every shell script: no http:// fetch, and no redirect-following fetch without --proto-redir."""
-        seen = 0
-        for f in sorted(SEC.rglob("*.sh")):
-            text = f.read_text().replace("\\\n", " ")
-            for n, line in enumerate(text.splitlines(), 1):
-                m = re.search(r"(?:^|[\s;|&(])(curl|wget)\s(.*)", line)
-                if line.lstrip().startswith("#") or not m:
-                    continue
-                rest = m.group(2)
-                url = re.search(r"(https?)://([^/\s'\"]+)", rest)
-                if url and url.group(2).startswith(("127.0.0.1", "localhost")):
-                    continue  # the local Wazuh API and dashboard
-                seen += 1
-                where = f"{f.relative_to(SEC)}:{n}"
-                if url:
-                    self.assertEqual(url.group(1), "https", f"{where}: plain http download: {line.strip()}")
-                # the URL may be a variable (download_file): redirects are what matters then
-                if re.search(r"(?:^|\s)(-[A-Za-z]*L[A-Za-z]*|--location)\b", rest):
-                    self.assertRegex(rest, r"--proto-redir\s+'?=https'?", f"{where}: follows redirects to any protocol")
-                    self.assertRegex(rest, r"--proto\s+'?=https'?", f"{where}: does not pin the protocol")
-        # the download_file callers pass the URL as an argument; every literal one must be https
-        for f in sorted(INSTALL.glob("*.sh")):
-            for n, line in enumerate(f.read_text().splitlines(), 1):
+        """Over every shell script: no plain http fetch, and no redirect-following fetch (curl -L, and every wget, which
+        follows redirects by default) that does not pin the protocol."""
+        sources = {str(f.relative_to(SEC)): f.read_text() for f in sorted(SEC.rglob("*.sh"))}
+        violations, fetches = scan_downloads(sources)
+        # not vacuous: the scan sees the fetches that exist, not only package names on an apt line
+        self.assertGreaterEqual(len(fetches), 5, fetches)
+        for needed in ("install/_common.sh", "install/upgrade-sec-wazuh.sh", "provision-security-stack.sh"):
+            self.assertIn(needed, {w.rpartition(":")[0] for w in fetches}, f"the scan found no download in {needed}")
+        # every literal download_file argument must be https
+        for name, text in sources.items():
+            for n, line in logical_lines(text):
                 m = re.match(r"\s*download_file\s+(\S+)", line)
-                if m:
-                    seen += 1
-                    self.assertFalse(m.group(1).strip("'\"").startswith("http://"), f"{f.name}:{n}: {line.strip()}")
-        self.assertGreaterEqual(seen, 3, "the scan found no downloads; the pattern is stale")
+                if m and not m.group(1).strip("'\"").startswith("https://"):
+                    if not m.group(1).strip("'\"").startswith("$"):
+                        violations[f"download/plain-http:{name}:{n}"] = line.strip()
+        check_known(self, "download/", violations)
+
+    def test_the_download_scan_sees_each_way_a_fetch_can_go_wrong(self):
+        """The scan run on small scripts: it must flag every bad one and accept every good one, so a pattern that goes
+        stale fails here rather than passing on the real tree."""
+        good = {
+            "a.sh": "run curl --fail --location --proto '=https' --proto-redir '=https' --output x https://e.example/x\n",
+            "b.sh": 'run wget -q --max-redirect=0 -O x "$URL"\n',
+            "c.sh": 'run wget -q --max-redirect 0 -O x "$URL"\n',
+            "d.sh": 'curl -sk -m10 -o /dev/null -w "%{http_code}" https://127.0.0.1/\n',
+            "e.sh": 'run apt-get install -y curl wget ca-certificates\napt install curl\n',
+            "f.sh": "curl -sS https://localhost:9200/ \\\n  --cacert x\n",
+            "g.sh": "# curl http://example.com/x\ncommand -v wget >/dev/null\n",
+        }
+        bad = {
+            "plain.sh": ("curl -fsS http://example.com/x -o x\n", "plain-http:plain.sh:1"),
+            "evil.sh": ("curl -fsS http://localhost.evil.example/x -o x\n", "plain-http:evil.sh:1"),
+            "wget.sh": ('run wget -q -O x "$URL"\n', "wget-redirect:wget.sh:1"),
+            "wget2.sh": ('x=1\nif wget -q -O x "$URL"; then :; fi\n', "wget-redirect:wget2.sh:2"),
+            "noredir.sh": ("curl -fsSL --proto '=https' -o x \"$URL\"\n", "curl-redirect-unpinned:noredir.sh:1"),
+            "noproto.sh": ("curl -fsSL --proto-redir '=https' -o x \"$URL\"\n", "curl-redirect-unpinned:noproto.sh:1"),
+            "wide.sh": ("curl -fsSL --proto '=https,http' --proto-redir '=https,http' -o x \"$URL\"\n", "curl-redirect-unpinned:wide.sh:1"),
+            "wide2.sh": ("curl -fsSL --proto '=https' --proto-redir '=https,http' -o x \"$URL\"\n", "curl-redirect-unpinned:wide2.sh:1"),
+            "short.sh": ("curl -fsSL -o x \"$URL\"\n", "curl-redirect-unpinned:short.sh:1"),
+            "cont.sh": ("echo a\ncurl -fsS \\\n  -L \\\n  -o x \"$URL\"\n", "curl-redirect-unpinned:cont.sh:2"),
+        }
+        violations, fetches = scan_downloads(good)
+        self.assertEqual(violations, {}, "a good script was flagged")
+        for name, (text, key) in bad.items():
+            with self.subTest(name):
+                violations, fetches = scan_downloads({name: text})
+                self.assertEqual([k.replace("download/", "") for k in violations], [key])
+                self.assertEqual(len(fetches), 1)
 
 
 class TestSuite(unittest.TestCase):
