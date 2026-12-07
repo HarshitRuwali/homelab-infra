@@ -1,0 +1,43 @@
+---
+# sshd keeps the FIRST value it reads for a keyword. The drop-in only works if
+# the Include comes before any directive that sets one of the same keywords in
+# sshd_config itself, and no drop-in that sorts earlier sets them either.
+# Nothing here changes the host.
+
+- name: Check ansible_user is set
+  ansible.builtin.assert:
+    that:
+      - ansible_user is defined
+    fail_msg: >-
+      ansible_user is not set for {{ inventory_hostname }}. PermitRootLogin is
+      `prohibit-password` for a host Ansible logs in to as root and `no` for any
+      other, and under `become` that cannot be read off the host. Set
+      ansible_user in the inventory.
+    quiet: true
+
+- name: Read sshd_config
+  ansible.builtin.slurp:
+    src: /etc/ssh/sshd_config
+  register: sshd_hardening_main
+
+- name: Find drop-ins that set the same keywords
+  ansible.builtin.find:
+    paths: "{{ sshd_hardening_dropin | dirname }}"
+    patterns: "*.conf"
+    contains: "{{ sshd_hardening_keyword_regex }}"
+  register: sshd_hardening_setting
+
+- name: Check the Include comes first and nothing earlier conflicts
+  ansible.builtin.assert:
+    that:
+      - sshd_hardening_include_line | int >= 0
+      - sshd_hardening_conflict_lines | length == 0
+      - sshd_hardening_earlier_conflicts | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: the drop-in {{ sshd_hardening_dropin }} would
+      not take effect.
+      {{ 'sshd_config has no "Include /etc/ssh/sshd_config.d/*.conf" line. ' if sshd_hardening_include_line | int < 0 else '' }}
+      {{ ('sshd_config sets ' ~ (sshd_hardening_conflict_lines | join(', ')) ~ ' before its Include line, and sshd keeps the first value it reads. Move the Include to the top. ') if sshd_hardening_conflict_lines | length > 0 else '' }}
+      {{ ('These drop-ins sort before ours and set the same keywords: ' ~ (sshd_hardening_earlier_conflicts | join(', ')) ~ '. ') if sshd_hardening_earlier_conflicts | length > 0 else '' }}
+      Nothing was changed.
+    quiet: true

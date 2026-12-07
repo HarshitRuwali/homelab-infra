@@ -1,0 +1,34 @@
+---
+- name: Install the packages
+  ansible.builtin.apt:
+    name: "{{ bastion_packages }}"
+    state: present
+    # Debian's ansible-core recommends the whole `ansible` bundle and its
+    # dozens of dependencies; the collections the playbooks use come from
+    # requirements.yml instead.
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+# The one list of collections is ansible/requirements.yml. ansible-galaxy skips
+# what is already installed, so a second run reports nothing to do.
+- name: Read the collections this repository uses
+  ansible.builtin.set_fact:
+    bastion_collections: "{{ (lookup('ansible.builtin.file', bastion_requirements_file) | from_yaml).collections }}"
+
+- name: Install the collections for the admin user
+  ansible.builtin.command:
+    argv:
+      - ansible-galaxy
+      - collection
+      - install
+      - "{{ item.name }}:{{ item.version | default('*') }}"
+      - -p
+      - "{{ bastion_collections_path }}"
+  become: true
+  become_user: "{{ bastion_admin_user }}"
+  register: bastion_galaxy
+  changed_when: "'Nothing to do' not in bastion_galaxy.stdout"
+  loop: "{{ bastion_collections }}"
+  loop_control:
+    label: "{{ item.name }}"

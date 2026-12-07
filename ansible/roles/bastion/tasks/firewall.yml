@@ -1,0 +1,148 @@
+---
+# Load the host firewall without being able to strand the host.
+#
+#   1. render to a candidate file and check it with `nft -c -f` (nothing is
+#      loaded if the check fails)
+#   2. save the live table as a revert file and ARM A TIMER that reloads it in
+#      bastion_firewall_revert_minutes (systemd-run, a transient timer)
+#   3. load the candidate
+#   4. open a NEW ssh connection (a new TCP session, so the input rules are
+#      really tested, not the old established one)
+#   5. only if that worked: stop the timer, write /etc/nftables.conf and enable
+#      nftables.service so the ruleset survives a reboot
+#
+# If step 3 or 4 fails or the connection is lost, nothing cancels the timer and
+# the previous rules come back by themselves. Only the `inet bastion` table is
+# touched, so Tailscale's own tables are never flushed.
+
+- name: Refuse a source range that would open ssh to everyone
+  ansible.builtin.assert:
+    that:
+      - bastion_ssh_sources | select('search', '/0$') | list | length == 0
+      - bastion_ssh_sources | select('equalto', '0.0.0.0') | list | length == 0
+    fail_msg: >-
+      bastion_ssh_sources must list addresses or narrow networks, never a
+      whole-network range such as 0.0.0.0/0. Remove it.
+    quiet: true
+
+- name: Create the state directory
+  ansible.builtin.file:
+    path: "{{ bastion_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Render the candidate ruleset and check it with nft -c
+  ansible.builtin.template:
+    src: bastion.nft.j2
+    dest: "{{ bastion_firewall_candidate }}"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: nft -c -f %s
+  register: bastion_candidate
+
+- name: Look at the persisted ruleset
+  ansible.builtin.stat:
+    path: "{{ bastion_nft_conf }}"
+  register: bastion_conf
+
+- name: Look at the candidate
+  ansible.builtin.stat:
+    path: "{{ bastion_firewall_candidate }}"
+  register: bastion_candidate_stat
+
+- name: Read the live table
+  ansible.builtin.command: "nft list table inet {{ bastion_nft_table }}"
+  register: bastion_live
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Decide whether to load
+  ansible.builtin.set_fact:
+    bastion_firewall_needs_load: >-
+      {{ bastion_candidate is changed
+         or bastion_live.rc != 0
+         or (bastion_conf.stat.checksum | default('')) != (bastion_candidate_stat.stat.checksum | default('')) }}
+
+- name: Load the ruleset with an automatic revert
+  when:
+    - bastion_firewall_needs_load | bool
+    - not ansible_check_mode
+  block:
+    # An earlier, unconfirmed change is still inside its revert window. Saving
+    # the live table now would store that unconfirmed table as the restore point.
+    - name: Look for an unconfirmed earlier change
+      ansible.builtin.command: "systemctl is-active {{ bastion_firewall_revert_unit }}.timer"
+      register: bastion_revert_active
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse to run inside a revert window
+      ansible.builtin.assert:
+        that:
+          - bastion_revert_active.rc != 0
+        fail_msg: >-
+          The timer {{ bastion_firewall_revert_unit }}.timer is active: an earlier
+          firewall change on {{ inventory_hostname }} was never confirmed and is
+          about to be reverted. Wait for it to fire (at most
+          {{ bastion_firewall_revert_minutes }} minutes), or confirm it with
+          `systemctl stop {{ bastion_firewall_revert_unit }}.timer` if it is
+          good, then run again.
+        quiet: true
+
+    - name: Save what to restore
+      ansible.builtin.copy:
+        content: |
+          add table inet {{ bastion_nft_table }}
+          delete table inet {{ bastion_nft_table }}
+          {{ bastion_live.stdout if bastion_live.rc == 0 else '' }}
+        dest: "{{ bastion_firewall_revert_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Arm the revert timer
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - "--unit={{ bastion_firewall_revert_unit }}"
+          - "--on-active={{ bastion_firewall_revert_minutes }}m"
+          - --collect
+          - "--description=Restore the previous bastion firewall unless the change was confirmed"
+          - nft
+          - -f
+          - "{{ bastion_firewall_revert_file }}"
+      changed_when: true
+
+    - name: Load the candidate ruleset
+      ansible.builtin.command: "nft -f {{ bastion_firewall_candidate }}"
+      changed_when: true
+
+    # In its own file because `meta: reset_connection` ignores `when`: the
+    # include is what makes it run only on a real load.
+    - name: Confirm a new connection works
+      ansible.builtin.include_tasks: firewall_confirm.yml
+
+    - name: Cancel the revert timer
+      ansible.builtin.command: "systemctl stop {{ bastion_firewall_revert_unit }}.timer"
+      changed_when: true
+
+    - name: Persist the ruleset for the next boot
+      ansible.builtin.copy:
+        src: "{{ bastion_firewall_candidate }}"
+        remote_src: true
+        dest: "{{ bastion_nft_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+# Not in a dry run: on a host that has not got the package yet the unit does
+# not exist, and a dry run cannot install it.
+- name: Enable nftables at boot
+  ansible.builtin.systemd:
+    name: nftables
+    enabled: true
+  when: not ansible_check_mode

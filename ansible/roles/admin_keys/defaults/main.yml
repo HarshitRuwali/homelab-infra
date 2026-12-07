@@ -1,0 +1,54 @@
+---
+# Phase 2 of the admin-access plan: one ed25519 key per host group, generated on
+# the bastion, authorized on that group's hosts next to the keys already there.
+# Used from playbooks/admin-keys.yml, in two parts: `generate` runs on the
+# bastion, `authorize` on the target hosts.
+#
+# GROUPS come from the inventory: every group named admin_keys_<name> is a key
+# group, and the parent group admin_keys_targets holds all their hosts (see
+# inventory/group_vars/all/fleet-access.yml). A host belongs to exactly one.
+
+# `present` authorizes the keys. `absent` removes exactly the keys this role
+# added (matched by key body) and nothing else: the rollback.
+admin_keys_state: present
+
+# --- Generate (on the bastion) ----------------------------------------------------
+# The bastion is the one host in the `bastions` group. Keys are 0600 files in the
+# admin user's ~/.ssh, named fleet-<group>, with NO PASSPHRASE: they exist so the
+# bastion can run playbooks unattended. That is also why each is pinned with
+# from= and restrict on the target, and why they are used only from the bastion.
+admin_keys_bastion: "{{ groups['bastions'][0] }}"
+admin_keys_dir: "{{ ansible_facts['user_dir'] }}/.ssh"
+admin_keys_prefix: fleet-
+# The comment in each key is "bastion-fleet-<group>".
+admin_keys_comment_prefix: bastion-fleet-
+
+# --- Authorize (on the targets) ------------------------------------------------------
+# The from= pin names the bastion address the TARGET sees, and that depends on
+# how the bastion reaches the target, not on its key group:
+#   target address in 100.64.0.0/10   it sees the bastion's tailnet address
+#   any other address                 it sees the bastion's LAN address (its
+#                                     ansible_host). Traffic to the home LAN and
+#                                     to the segments behind OPNsense is routed,
+#                                     not NATed, so an inside host sees the LAN
+#                                     address too, not OPNsense's.
+# The target address is the host's `bastion_ssh_address` when set (a host the
+# bastion reaches by a different address than the controller does), else its
+# ansible_host. It must be an IPv4 literal.
+#
+# Per host, to override the derivation: a hostvar `admin_keys_from` listing the
+# exact addresses the target sees.
+
+# The bastion's own addresses, as the targets see them. Both are read from the
+# bastion's inventory entry, because the targets (where the pin is written) do
+# not otherwise see variables set for the bastion:
+#   ansible_host                          the LAN address
+#   admin_keys_bastion_tailnet_address    the tailnet address; it does not exist
+#                                         until the bastion has joined, so set
+#                                         it in hosts.local.yml afterwards
+#                                         (`tailscale ip -4` on the bastion). A
+#                                         group that needs it fails with that
+#                                         instruction while it is empty.
+
+# The options on every authorized key. `from` is added per host.
+admin_keys_options: restrict

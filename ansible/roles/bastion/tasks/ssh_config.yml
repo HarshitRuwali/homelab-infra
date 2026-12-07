@@ -1,0 +1,16 @@
+---
+- name: Create the admin user's .ssh directory
+  ansible.builtin.file:
+    path: "{{ bastion_ssh_config | dirname }}"
+    state: directory
+    owner: "{{ bastion_admin_user }}"
+    group: "{{ bastion_admin_user }}"
+    mode: "0700"
+
+- name: Write the ssh config
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: "{{ bastion_ssh_config }}"
+    owner: "{{ bastion_admin_user }}"
+    group: "{{ bastion_admin_user }}"
+    mode: "0600"

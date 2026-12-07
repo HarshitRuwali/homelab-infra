@@ -628,6 +628,31 @@ Every variable is prefixed `image_registry_`. The full table, with defaults and
 what each is for, is in `roles/image_registry/README.md`; it is not repeated
 here.
 
+## Bastion
+
+`roles/bastion/defaults/main.yml`
+
+Every variable is prefixed `bastion_`. The full table, with defaults and what
+each is for, is in `roles/bastion/README.md`; it is not repeated here. The
+Tailscale tag and the auth key lookup (`BASTION_TS_AUTHKEY`) are in
+`inventory/group_vars/bastions/main.yml`.
+
+## Admin keys
+
+`roles/admin_keys/defaults/main.yml`
+
+Every variable is prefixed `admin_keys_`. The full table is in
+`roles/admin_keys/README.md`. The groups it works on come from the inventory
+(`inventory/group_vars/all/fleet-access.yml`), and the bastion's tailnet address
+is the inventory variable `admin_keys_bastion_tailnet_address`.
+
+## SSH hardening
+
+`roles/sshd_hardening/defaults/main.yml`
+
+Every variable is prefixed `sshd_hardening_`. The full table is in
+`roles/sshd_hardening/README.md`.
+
 ## Container updates
 
 `roles/docker_updates/defaults/main.yml`

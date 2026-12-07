@@ -1,0 +1,7 @@
+# Phase 0 of the admin-access plan (2026-12-07): keys only, no password logins.
+# Console and the Proxmox web UI keep the root password. Remove this file to undo.
+PermitRootLogin {{ sshd_hardening_permit_root_login }}
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowAgentForwarding no
+LogLevel VERBOSE

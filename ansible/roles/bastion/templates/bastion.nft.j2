@@ -1,0 +1,101 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible: role bastion, templates/bastion.nft.j2. Do not edit here.
+#
+# Host firewall for the admin jump host. Policy DROP in both directions: this
+# machine holds the keys to the fleet, so what it may reach is as deliberate as
+# who may reach it. Only its own table is replaced (never `flush ruleset`), so
+# Tailscale's tables are left alone. The table is added and deleted first so
+# that loading this file is one atomic replace whether or not it already exists.
+
+add table inet {{ bastion_nft_table }}
+delete table inet {{ bastion_nft_table }}
+
+table inet {{ bastion_nft_table }} {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        # SSH to the bastion: from the tailnet interface, and from the named
+        # bootstrap sources only. There is deliberately no rule for a whole
+        # network.
+        iifname "{{ bastion_tailscale_interface }}" tcp dport 22 accept
+{% if bastion_ssh_sources | length > 0 %}
+        ip saddr { {{ bastion_ssh_sources | join(', ') }} } tcp dport 22 accept
+{% endif %}
+
+        # Ping, and IPv6 neighbour discovery (without it IPv6 never resolves
+        # a neighbour; IPv4 uses ARP, which is not filtered here).
+        icmp type echo-request accept
+        icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } accept
+
+        # DHCP replies from the router (the address is a DHCP reservation).
+        udp sport 67 udp dport 68 accept
+
+        limit rate 6/minute burst 10 packets log prefix "bastion-nft-in-drop: " level info
+    }
+
+    chain output {
+        type filter hook output priority 0; policy drop;
+
+        oifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        # DHCP renewals, ping out, and IPv6 neighbour discovery. There is no
+        # DHCPv6 and no MLD rule on purpose: the host has a link-local IPv6
+        # address only, runs no DHCPv6 client, and nothing in the fleet is
+        # reached over IPv6.
+        udp sport 68 udp dport 67 accept
+        icmp type echo-request accept
+        icmpv6 type { echo-request, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, nd-router-advert } accept
+
+        # DNS, to the named resolvers only.
+{% if bastion_dns_servers | length > 0 %}
+        ip daddr { {{ bastion_dns_servers | join(', ') }} } udp dport 53 accept
+        ip daddr { {{ bastion_dns_servers | join(', ') }} } tcp dport 53 accept
+{% endif %}
+
+        # Time. The pool's addresses change, so the destination is open.
+        udp dport 123 accept
+
+        # SSH to the fleet: the addresses of the hosts in the admin_keys_*
+        # inventory groups (their ansible_host) and the inside subnets, which
+        # are reached through OPNsense.
+{% if bastion_ssh_destinations | length > 0 %}
+        ip daddr { {{ bastion_ssh_destinations | join(', ') }} } tcp dport 22 accept
+{% endif %}
+
+        # Web, to any address. Not narrower on purpose: apt's mirrors sit behind
+        # a CDN, GitHub, the Ansible Galaxy and Tailscale's control plane and
+        # DERP relays publish no stable address list, and an nftables rule
+        # cannot follow a name. Port 443 and 80 carry nothing but what this
+        # host itself starts; nothing listens on them here.
+        tcp dport { 80, 443 } accept
+
+        # Tailscale. WireGuard packets leave from tailscaled's own source port,
+        # to whatever address and port a peer's NAT gave it, so no destination
+        # can be named: the match is on the source port (udp only; replies are
+        # already covered by established,related). The cost is that any local
+        # process that binds udp 41641 could send anywhere; nothing else does.
+        # STUN to the DERP relays is udp 3478.
+        udp sport 41641 accept
+        udp dport 3478 accept
+
+        # The log and metric shippers' endpoints, where they are an IPv4 address
+        # (a name is covered by the web rule above).
+{% set ingest = [] %}
+{% for url in bastion_ingest_urls | unique %}
+{% set host = url | urlsplit('hostname') %}
+{% set port = (url | urlsplit('port')) or (80 if (url | urlsplit('scheme')) == 'http' else 443) %}
+{% if host is match(bastion_ipv4_regex) and (host ~ ':' ~ port) not in ingest %}
+{% set _ = ingest.append(host ~ ':' ~ port) %}
+        ip daddr {{ host }} tcp dport {{ port }} accept
+{% endif %}
+{% endfor %}
+
+        limit rate 6/minute burst 10 packets log prefix "bastion-nft-out-drop: " level info
+    }
+}

@@ -27,6 +27,9 @@ A reference list. For what a playbook or a role *is*, see
 | `desk-appliance.yml` | `desk_appliances` | `docker` (started on first install, reloaded for `live-restore`); udev rules reloaded; `systemd-logind` told to re-read its config; `btusb` reloaded when its DKMS build changes (Bluetooth connections drop and return); never a running session | an always-on X11 desk appliance; not part of `site.yml` |
 | `tailscale-node.yml` | `tailscale_nodes` | nothing: `tailscaled` is never restarted by this role unless `tailscale_node_manage_upgrades` is true | a host on the tailnet under a tag, with services published by `tailscale serve`; not part of `site.yml` |
 | `image-registry.yml` | `image_registries` | the registry container, only when its configuration changed; during a garbage collection | the private container image registry; not part of `site.yml` |
+| `bastion.yml` | `bastions` | nothing on a rerun; a firewall change is loaded with a timed auto-revert, and `netplan apply` on a route change | the admin jump host, step by step in [the bastion guide](../fleet/bastion.md); not part of `site.yml` |
+| `ssh-hardening.yml` | `ssh_hardened`, one host at a time | `sshd` (reload, only after `sshd -t` and `sshd -T` pass) | keys only, no passwords, no agent forwarding; not fleet-wide, not part of `site.yml` |
+| `admin-keys.yml` | `bastions`, then `admin_keys_targets` | nothing | per-group keys made on the bastion and authorized on the fleet next to the existing keys; `-e admin_keys_state=absent` removes them; not part of `site.yml` |
 | `force-updates.yml` | `monitored`, except `desk_appliances` | **services, via apt** | installing pending updates NOW; never reboots |
 
 ### Common invocations
@@ -553,6 +556,40 @@ supplies the HTTPS listener and certificate.
 
 Variables and behaviour are documented in the role itself:
 `roles/image_registry/README.md`.
+
+### `bastion`
+
+Applied to the `bastions` group only: `ansible-core`, `git` and `nftables` from
+Debian, the collections in `requirements.yml` for the admin user, the login keys,
+a netplan drop-in with routes to the segments behind OPNsense, the admin user's
+`~/.ssh/config` (one block per fleet host, with its group's key), and an nftables
+host firewall with policy drop both ways. The firewall is loaded with a timed
+revert: the previous table returns after a few minutes unless a new SSH
+connection works. Tagged per concern: `packages`, `access`, `routes`,
+`ssh_config`, `firewall`. The Tailscale join is the `tailscale_node` role, in the
+playbook's second play, with the auth key read from `BASTION_TS_AUTHKEY`.
+
+The order of the steps, the owner-only prerequisites (DHCP reservation, OPNsense
+rule, Tailscale policy), the checks and the rollback are in
+[the bastion guide](../fleet/bastion.md); variables are in
+`roles/bastion/README.md`.
+
+### `admin_keys`
+
+One ed25519 key per `admin_keys_<name>` inventory group, generated without a
+passphrase on the bastion and authorized on that group's hosts next to the keys
+already there, as `from="<bastion address>",restrict`. Two parts, `generate` and
+`authorize`; `-e admin_keys_state=absent` removes what it added. Variables and
+behaviour: `roles/admin_keys/README.md`.
+
+### `sshd_hardening`
+
+Applied by membership of `ssh_hardened` only, one host at a time: the drop-in
+`10-homelab-hardening.conf` (keys only, no password logins, no agent forwarding,
+`LogLevel VERBOSE`; `PermitRootLogin prohibit-password` where Ansible logs in as
+root, `no` elsewhere). The whole configuration is validated with `sshd -t` and
+`sshd -T` before sshd is reloaded, and a rejected file is put back. Variables and
+behaviour: `roles/sshd_hardening/README.md`.
 
 ### `grafana_alerting`
 

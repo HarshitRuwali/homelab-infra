@@ -1,0 +1,108 @@
+---
+# The admin jump host. Applied to the `bastions` group only, from
+# playbooks/bastion.yml. Everything here is a default for the one VM the design
+# describes (Debian 13 cloud image, user `admin`, home LAN, netplan with
+# systemd-networkd); override it in the inventory, never in group_vars/bastions
+# (group_vars beats inventory vars; see docs/fleet/index.md, Variable precedence).
+
+# --- Who and where ---------------------------------------------------------------
+# The login user. Its ~/.ssh/config, collections and keys live under its home.
+bastion_admin_user: admin
+bastion_admin_home: "/home/{{ bastion_admin_user }}"
+
+# --- Packages (tag: packages) ------------------------------------------------------
+# What it needs to run this repository's playbooks and enforce its own firewall.
+# ansible-core comes from Debian (2.19 on Debian 13); collections come from
+# ansible/requirements.yml, below.
+# gnupg and ca-certificates are for the Tailscale apt repository step (a dry run
+# of it cannot install them, so they are here, ahead of the join).
+bastion_packages:
+  - ansible-core
+  - acl
+  - ca-certificates
+  - git
+  - gnupg
+  - nftables
+  - openssh-client
+  - python3-apt
+
+# The collections this repository's playbooks use, installed for the admin user
+# only, from ansible/requirements.yml (the one list; nothing is repeated here).
+bastion_requirements_file: "{{ playbook_dir }}/../requirements.yml"
+bastion_collections_path: "{{ bastion_admin_home }}/.ansible/collections"
+
+# --- Access (tag: access) ------------------------------------------------------------
+# Owner login keys: FIDO2 ed25519-sk public keys, one line each. Empty until the
+# hardware keys exist. Each is authorized with the options below.
+bastion_owner_keys: []
+bastion_owner_key_options: verify-required
+
+# The temporary key from ubuntu-dev (`bastion-bootstrap`): its public key line.
+# Empty means the role leaves authorized_keys alone for it. Set the state to
+# `absent` in a later run to remove it once the owner keys work; the role
+# refuses that while bastion_owner_keys is empty, so it cannot lock everyone out.
+bastion_bootstrap_key: ""
+bastion_bootstrap_key_state: present
+
+# --- Site addresses: none here, all in the inventory --------------------------------
+# The values below are neutral on purpose. Real addresses belong in
+# hosts.local.yml, group `bastions` (hosts.example.yml shows each one); a role
+# default would silently apply to a different network.
+
+# --- Routes to the segments behind OPNsense (tag: routes) ----------------------------
+# The inside segments (sandbox, DMZ) are reached from the home LAN only through
+# OPNsense's home-LAN address; OPNsense gets a narrow WAN rule for bastion to
+# the inside fleet hosts on tcp/22. Persisted as a netplan drop-in, because this
+# image manages networking with netplan on systemd-networkd. The subnets are also
+# allowed on tcp/22 by the firewall. Empty means no routes.
+bastion_inside_subnets: []
+bastion_inside_gateway: ""
+bastion_netplan_interface: eth0
+bastion_netplan_file: /etc/netplan/60-bastion-routes.yaml
+
+# The resolvers. ONE list drives both the resolver (the netplan drop-in turns
+# off the DHCP-provided DNS and sets these) and the firewall (udp and tcp 53 to
+# exactly these). Required. While there is a single AdGuard, list a public
+# resolver as the second entry, so a restart of it does not leave the bastion
+# without DNS.
+bastion_dns_servers: []
+
+# --- Firewall (tag: firewall) -----------------------------------------------------------
+# Host firewall: policy drop in both directions, in its own nftables table
+# (inet bastion) so Tailscale's tables are never flushed. The ruleset is
+# templates/bastion.nft.j2.
+bastion_nft_table: bastion
+bastion_nft_conf: /etc/nftables.conf
+bastion_state_dir: /var/lib/bastion-firewall
+
+# Sources allowed to open tcp/22 to the bastion besides the tailnet interface:
+# addresses of the machines that log in before they can use the tailnet (for
+# example OPNsense's home-LAN address, behind which a controller is NATed).
+# Tailnet logins arrive on the tailnet interface and need no entry. Empty once
+# every controller reaches the bastion over the tailnet. Never a network-wide
+# range; the role refuses 0.0.0.0/0.
+bastion_ssh_sources: []
+
+# The interface that carries tailnet traffic.
+bastion_tailscale_interface: tailscale0
+
+# The URLs of the log and metric shippers (alloy_collector). When the host is an
+# IPv4 address the firewall opens exactly that address and port; a name is
+# covered by the tcp/443 rule.
+bastion_ingest_urls:
+  - "{{ loki_write_url }}"
+  - "{{ prometheus_remote_write_url }}"
+
+# Timed auto-revert for a firewall change: the new ruleset is loaded, a systemd
+# timer is armed to restore the previous one after this many minutes, and the
+# role cancels it only after a NEW ssh connection works. A change that locks the
+# host out therefore undoes itself.
+bastion_firewall_revert_minutes: 3
+# How long the role waits for that new connection, in seconds. Keep it well
+# below bastion_firewall_revert_minutes * 60.
+bastion_firewall_confirm_timeout: 60
+
+# --- ssh client config (tag: ssh_config) ----------------------------------------------------
+# The admin user's ~/.ssh/config maps every fleet host to the key of its group.
+# The groups are the inventory's admin_keys_* groups (inventory/group_vars/all/fleet-access.yml).
+bastion_ssh_config: "{{ bastion_admin_home }}/.ssh/config"

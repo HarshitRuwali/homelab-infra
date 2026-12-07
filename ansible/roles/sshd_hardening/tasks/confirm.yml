@@ -1,0 +1,13 @@
+---
+# Included by main.yml right after sshd is reloaded. Dropping the connection
+# forces the next one to be a NEW login, which is the one thing that proves the
+# reloaded configuration still lets Ansible in. If this fails the revert timer is
+# still armed and puts the previous drop-in back.
+
+- name: Drop the old connection so the next one is a new login
+  ansible.builtin.meta: reset_connection
+
+- name: Wait for a new connection
+  ansible.builtin.wait_for_connection:
+    delay: 2
+    timeout: "{{ sshd_hardening_confirm_timeout }}"

@@ -1,0 +1,34 @@
+---
+# Keys only, no password logins, no agent forwarding, verbose auth logging, as
+# one sshd drop-in. Applied by GROUP MEMBERSHIP (`ssh_hardened`), never by an
+# in-role `when:`. See playbooks/ssh-hardening.yml.
+
+# Where the drop-in goes. The name sorts early on purpose: sshd takes the FIRST
+# value it reads for a keyword, and the Include in sshd_config is read in
+# lexical order, so a lower number wins over cloud-init's 50-cloud-init.conf.
+sshd_hardening_dropin: /etc/ssh/sshd_config.d/10-homelab-hardening.conf
+
+# The service to reload. `ssh` on Debian and Ubuntu (`sshd` is an alias).
+sshd_hardening_service: ssh
+
+# Whether Ansible logs in as root on this host. Decides PermitRootLogin below.
+# Root with a key is how the LXC guests and the hypervisor are managed, so
+# `no` there would lock Ansible out; everywhere else root has no business
+# logging in over SSH at all. It is read from ansible_user, which the inventory
+# must set for every host in `ssh_hardened` (the role fails otherwise): under
+# `become` the connecting user cannot be told from the facts, so there is no
+# fallback to guess with.
+sshd_hardening_login_is_root: "{{ ansible_user == 'root' }}"
+
+# `prohibit-password` for a host Ansible reaches as root, `no` otherwise.
+sshd_hardening_permit_root_login: "{{ 'prohibit-password' if sshd_hardening_login_is_root | bool else 'no' }}"
+
+# Where the candidate, the test config, the saved previous file and the revert
+# script live while a change is applied.
+sshd_hardening_state_dir: /var/lib/sshd-hardening
+
+# Timed auto-revert for the reload: a systemd timer removes (or restores) the
+# drop-in and reloads sshd after this many minutes unless a fresh login works
+# first. Keep the confirm timeout (seconds) well below it.
+sshd_hardening_revert_minutes: 3
+sshd_hardening_confirm_timeout: 60
