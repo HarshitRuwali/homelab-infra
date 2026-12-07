@@ -10,7 +10,8 @@
 # or %2F-encoded slashes, says it is loading until the file list arrives, and
 # shows a refused file list and retries on its own; back from an image or a
 # linked note returns to the note where it was scrolled; the Obsidian button,
-# the per-device "open links in Obsidian" setting and its fallback to this page.
+# the per-device "open links in Obsidian" setting and its fallback to this page;
+# wide tables and code break out of the reading column, and Wide frees it.
 #
 # Bench: opens NOTE (a vault id such as personal/agent-notes/x.md) in a fresh
 # browser context RUNS times (default 3) per hash form and prints one JSON line
@@ -58,6 +59,10 @@ printf '<!doctype html><title>Art</title><p>An artifact.</p>\n' > "$TMP/vault/ar
 python3 -c 'import base64, sys; open(sys.argv[1], "wb").write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))' "$TMP/vault/pic.png"
 { printf '# Long\n\n'; for i in $(seq 80); do printf 'Paragraph %s.\n\n' "$i"; done
   printf '![[pic.png]]\n\n[[README]]\n\n'; for i in $(seq 81 160); do printf 'Paragraph %s.\n\n' "$i"; done; } > "$TMP/vault/Long.md"
+# A wide table and a long code line that overflow the reading column, and a small table that does not.
+{ printf '# Wide\n\nSome prose.\n\n| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n'
+  printf '| %s | %s | %s | %s | %s | %s |\n' $(for i in $(seq 6); do printf 'wide_cell_%s_%s ' "$i" "$(printf 'x%.0s' $(seq 40))"; done)
+  printf '\n| k | v |\n|---|---|\n| one | two |\n\n```\n%s\n```\n' "$(printf 'long_code_token_%.0s' $(seq 90))"; } > "$TMP/vault/Wide.md"
 # Older than the viewer's 10-minute "may not have synced yet" window; Fresh.md is inside it.
 touch -d '1 hour ago' "$TMP/vault/README.md" "$TMP/vault/sub/Deep Note.md"
 

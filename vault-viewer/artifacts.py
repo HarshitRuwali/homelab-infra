@@ -384,6 +384,11 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin:0; background:var(--bg); color:var(--text);
   font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 36px 40px 80px; overflow-wrap: break-word; }
+/* "Wide" in the viewer's bar: the column takes the whole frame. */
+html.wide main { max-width: none; }
+/* A top-level table, code block or diagram wider than the column breaks out of it,
+   centred on the column; bleed() in NOTE_JS sets the width only when it overflows. */
+.bleed { max-width: none; position: relative; }
 h1,h2,h3,h4,h5,h6 { line-height:1.3; margin: 1.6em 0 .5em; font-weight:650; }
 h1 { font-size: 2em; margin-top: .2em; } h2 { font-size: 1.5em; border-bottom:1px solid var(--line); padding-bottom:.2em; }
 h3 { font-size: 1.22em; } h4 { font-size: 1.05em; }
@@ -498,6 +503,41 @@ pre.mermaid svg { max-width: 100%; height: auto; }
 """
 
 NOTE_JS = """
+// Break wide blocks out of the reading column. Only top-level tables, code blocks
+// and diagrams that really overflow it get wider, up to 1400 px or the frame
+// less a 24 px margin each side, centred on the column. Re-run when the layout
+// changes: Mermaid draws late, the frame resizes, and "Wide" toggles the column.
+const BLEED_MAX = 1400, BLEED_GUTTER = 48;
+function bleed() {
+  const main = document.querySelector('main');
+  if (!main) return;
+  const els = main.querySelectorAll(':scope > table, :scope > pre, :scope > .codewrap');
+  els.forEach((el) => { el.classList.remove('bleed'); el.style.width = ''; el.style.marginLeft = ''; });
+  const cs = getComputedStyle(main);
+  const col = main.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const max = Math.min(BLEED_MAX, innerWidth - BLEED_GUTTER);
+  if (max <= col) return;
+  els.forEach((el) => {
+    // highlight.js makes <code> a scroller of its own, so the overflow can sit
+    // a level or two down: in .codewrap > pre > code, not on the wrapper.
+    const inner = el.querySelectorAll(':scope > pre, :scope > code, :scope > pre > code');
+    const need = Math.max(el.scrollWidth, ...[...inner].map((c) => c.scrollWidth));
+    if (need <= el.clientWidth + 1) return;
+    const w = Math.min(need + 2, max);
+    el.classList.add('bleed');
+    el.style.width = w + 'px';
+    el.style.marginLeft = -((w - col) / 2) + 'px';
+  });
+}
+let bleedTimer = null;
+const bleedSoon = () => { clearTimeout(bleedTimer); bleedTimer = setTimeout(bleed, 120); };
+addEventListener('resize', bleedSoon);
+addEventListener('load', () => { bleed(); setTimeout(bleed, 800); setTimeout(bleed, 2500); });
+addEventListener('message', (e) => {
+  if (e.source !== parent || !e.data || e.data.type !== 'vault-layout') return;
+  document.documentElement.classList.toggle('wide', e.data.wide === true);
+  bleed();
+});
 document.addEventListener('click', (e) => {
   const a = e.target.closest('[data-id]');
   if (!a) return;
@@ -637,6 +677,7 @@ document.querySelectorAll('pre code:not(.language-mermaid)').forEach((b) => {{ t
 </script></body></html>"""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>
+<script>if (/[?&]w=1(&|$)/.test(location.search)) document.documentElement.classList.add('wide');</script>
 <link rel="stylesheet" href="{HLJS}/styles/github-dark.min.css">
 <style>{NOTE_CSS}</style>{extra_head}</head>
 <body><main>{body}</main>
@@ -2486,6 +2527,7 @@ PAGE = r"""<!doctype html>
   #obsbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:7px 14px; border-bottom:1px solid var(--line); background:#28233a; font-size:13px; }
   #obsbar span { flex:1; min-width:220px; }
   #obs .app { display:none; }
+  #wide[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
   aside footer { border-top:1px solid var(--line); padding:8px 14px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; color:var(--dim); font-size:12px; }
   aside footer span { flex:1; }
   aside footer button { font-size:12px; padding:3px 8px; }
@@ -2502,7 +2544,7 @@ PAGE = r"""<!doctype html>
     .row { padding-top:9px; padding-bottom:9px; font-size:15px; }
     .sec { margin-top:16px; }
     .bar { gap:6px; padding:6px 8px; min-height:52px; }
-    .bar .meta, #reload { display:none; }
+    .bar .meta, #reload, #wide { display:none; }
     button, a.btn { padding:8px 11px; font-size:14px; min-width:38px; }
     #obs .long { display:none; } #obs .app { display:inline; }
   }
@@ -2531,6 +2573,7 @@ PAGE = r"""<!doctype html>
         <button id="zfit" title="Fit (0)">Fit</button>
         <button id="zin" title="Zoom in (+)">+</button>
       </span>
+      <button id="wide" title="Full-width notes on this device (w)" aria-pressed="false">Wide</button>
       <button id="reload" title="Reload (r)">Reload</button>
       <button id="pdf" class="hidden" title="Download as PDF (p)">PDF</button>
       <a class="btn hidden" id="obs" title="Open in the Obsidian app (o)"><span class="long">Obsidian</span><span class="app">App</span> &#8599;</a>
@@ -2735,9 +2778,12 @@ function show(it, opts = {}) {
     if (opts.restore && frameDoc === base && !opts.anchor) return;
     frameDoc = base;
     const y = opts.keep && scrolls[it.id] ? "&y=" + scrolls[it.id] : "";
+    // The sandboxed frame cannot read this page's storage, so "Wide" travels in
+    // the URL; the note's head script applies it before the first paint.
+    const w = wideOn() ? "&w=1" : "";
     // replace(), not src =: a frame navigation would add a browser history
     // entry of its own, and back would step through the frame instead of files.
-    f.contentWindow.location.replace(base + y + (opts.anchor ? "#" + encodeURIComponent(opts.anchor) : ""));
+    f.contentWindow.location.replace(base + y + w + (opts.anchor ? "#" + encodeURIComponent(opts.anchor) : ""));
   }
 }
 
@@ -2774,6 +2820,17 @@ const store = (s) => ({
   set(k, v) { try { v === null ? s.removeItem(k) : s.setItem(k, v); } catch (e) { /* private mode */ } },
 });
 const local = store(localStorage), session = store(sessionStorage);
+// "Wide": full-width notes, remembered per device. The open note is told
+// directly, so toggling keeps its scroll position instead of reloading it.
+const wideOn = () => local.get("vault-wide") === "on";
+function paintWide() { $("wide").setAttribute("aria-pressed", wideOn() ? "true" : "false"); }
+$("wide").addEventListener("click", () => {
+  local.set("vault-wide", wideOn() ? null : "on");
+  paintWide();
+  const f = $("frame");
+  if (f.contentWindow) f.contentWindow.postMessage({ type: "vault-layout", wide: wideOn() }, "*");
+});
+paintWide();
 const obsMode = () => local.get("vault-obsidian");  // "on", "off", or null: not asked yet
 function obsNames() {
   try { const n = JSON.parse(local.get("vault-obsidian-names") || "{}"); return n && typeof n === "object" ? n : {}; }
@@ -3022,6 +3079,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "/") { e.preventDefault(); if (phone.matches) toggleSidebar(true); $("q").focus(); }
   else if (e.key === "[") toggleSidebar();
   else if (e.key === "r") current && show(current, { keep: true });
+  else if (e.key === "w" && !e.ctrlKey && !e.metaKey && !e.altKey && !phone.matches) $("wide").click();
   else if (e.key === "p" && !e.ctrlKey && !e.metaKey && !e.altKey) downloadPdf();
   else if (e.key === "o" && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!$("obs").classList.contains("hidden")) $("obs").click(); }
   else if (e.altKey && e.key === "ArrowLeft") $("back").click();

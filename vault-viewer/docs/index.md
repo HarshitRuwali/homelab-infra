@@ -22,6 +22,12 @@ input. See [Security](security.md) for the model.
   hidden and checks at once when the tab is shown again; the server reuses one
   vault scan for 2 s). Any diagram opens full screen with pan and zoom. Every code
   block has a **Copy** button (shown on hover, always on touch screens).
+- **Reads comfortably on wide screens.** Notes keep an 860 px reading column, but
+  a top-level table, code block or diagram that does not fit breaks out of it,
+  centred on the column, up to 1400 px or the window less 24 px a side. **Wide**
+  in the top bar (key `w`) gives notes the full width instead; the choice is
+  remembered per device and applies at once, without reloading the note.
+  Phones have neither: the screen is the column.
 - **Exports PDF.** Notes and text files download as a print-styled A4 PDF,
   rendered by a sandboxed headless Chromium on the host, with no network. See
   [PDF export](pdf-export.md).
@@ -38,6 +44,7 @@ Keyboard shortcuts in the viewer:
 | `/` | Focus search |
 | `[` | Show or hide the sidebar |
 | `r` | Reload the current file |
+| `w` | Full-width notes on this device, on or off |
 | `p` | Download the current note as PDF |
 | `o` | Open the current note or image in the Obsidian app |
 | `Alt` + `Left` | Back |
