@@ -54,6 +54,7 @@ while IFS= read -r line; do
   esac
 done < <(python3 -I - "$rendered" <<'PY'
 import json
+import re
 import sys
 
 cfg = json.load(open(sys.argv[1]))
@@ -109,17 +110,30 @@ say(host == ["plex", "plex-tunnel"], f"host network is used by plex and plex-tun
 #    RAM from its neighbours. Plex is left uncapped on purpose: a transcode
 #    needs room, and its peak is about 1 GiB, almost all page cache.
 UNCAPPED = {"plex"}
+
+
+def log_bytes(text):
+    m = re.fullmatch(r"(\d+)([kmg]?)b?", str(text).strip().lower())
+    return int(m.group(1)) * {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[m.group(2)] if m else None
+
+
 for name, svc in sorted(services.items()):
+    # Logs first: Plex is exempt from the memory cap, not from log rotation. The
+    # size must be a real bound (the daemon refuses 0 and negatives, and a huge
+    # size is no rotation), and so must the file count.
+    log = svc.get("logging") or {}
+    opts = log.get("options") or {}
+    size = log_bytes(opts.get("max-size", ""))
+    files = str(opts.get("max-file", ""))
+    say(log.get("driver") == "json-file" and size is not None and (1 << 20) <= size <= (100 << 20)
+        and files.isdigit() and 1 <= int(files) <= 10,
+        f"{name} rotates its logs (json-file, max-size 1m to 100m, max-file 1 to 10; found: {log!r})")
     mem = svc.get("mem_limit")
     if name in UNCAPPED:
         say(not mem, f"{name} has no memory limit (found: {mem!r})")
         continue
     say(bool(mem) and str(mem) not in ("0", "0b"),
         f"{name} has a memory limit (found: {mem!r})")
-    log = svc.get("logging") or {}
-    opts = log.get("options") or {}
-    say(log.get("driver") == "json-file" and bool(opts.get("max-size")) and bool(opts.get("max-file")),
-        f"{name} rotates its logs (json-file with max-size and max-file; found: {log!r})")
 
 # 7. The two services that had no health state have a healthcheck.
 for name in ("qbittorrent", "plex-tunnel"):
