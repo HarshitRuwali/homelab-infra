@@ -66,7 +66,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from hypothesis import HealthCheck, assume, event, example, given, seed, settings, strategies as st
+from hypothesis import HealthCheck, Phase, assume, event, example, given, seed, settings, strategies as st
 
 HERE = pathlib.Path(__file__).resolve().parent
 SEC = pathlib.Path(os.environ.get("SECURITY_DIR_UNDER_TEST", HERE.parent)).resolve()
@@ -79,10 +79,13 @@ PROFILE = settings(max_examples=int(os.environ.get("PROP_EXAMPLES", "100")), dea
                    print_blob=True, suppress_health_check=list(HealthCheck))
 
 
-def prop(*args, **kwargs):
-    """@given with the shared settings, and the seed when PROP_SEED is set."""
+def prop(*args, shrink=True, **kwargs):
+    """@given with the shared settings, and the seed when PROP_SEED is set. shrink=False reports the first failing draw as
+    it is: for a strategy of long lists, whose shrinking takes minutes and gigabytes while the assertion already says what broke."""
+    profile = PROFILE if shrink else settings(PROFILE, phases=[Phase.explicit, Phase.reuse, Phase.generate])
+
     def deco(fn):
-        fn = PROFILE(given(*args, **kwargs)(fn))
+        fn = profile(given(*args, **kwargs)(fn))
         return seed(SEED)(fn) if SEED is not None else fn
     return deco
 
@@ -269,6 +272,13 @@ WINDOW_IN = by_hand(("twin_window_edge", lan_dmz(1000, 100, 1, 30001, 1000), lan
 WINDOW_OUT = by_hand(("repeat_late", lan_dmz(1000, 100, 1, 30002, 1000), lan_dmz(1001 + sf.TWIN_WINDOW, 100, 1, 30002, 1000)))
 TOL_IN = by_hand(("twin_tol_edge", lan_dmz(1000, 100, 1, 30003, 1000), lan_dmz(1001, 100, 1, 30003, 1002.5)))
 TOL_OUT = by_hand(("repeat_end", lan_dmz(1000, 100, 1, 30004, 1000), lan_dmz(1001, 100, 1, 30004, 1003)))
+# a flow end is a float: just past the tolerance is a new flow, on either side
+TOL_OUT_FRAC = by_hand(("repeat_end", lan_dmz(1000, 100, 1, 30005, 1000), lan_dmz(1001, 100, 1, 30005, 1002.51)))
+TOL_OUT_FRAC_NEG = by_hand(("repeat_end", lan_dmz(1000, 100, 1, 30006, 1000), lan_dmz(1001, 100, 1, 30006, 997.49)))
+# The first record of a twin is 59 s before the position where a capped run stops, so it must still be kept for the
+# second one, exactly TWIN_WINDOW after it, in the next run. Run 1 reads the first two records (cap 2).
+WINDOW_SPLIT = by_hand(("twin_window_edge", lan_dmz(1000, 100, 1, 30007, 1000), lan_dmz(1000 + sf.TWIN_WINDOW, 100, 1, 30007, 1000)),
+                       ("single", rec(1000 + sf.TWIN_WINDOW - 1, POOL["LAN"], POOL["DMZ"], 0, 0, 7, 1, 30008), None))
 
 
 def scan(records, cap, last_recv=LAST_RECV, state=None):
@@ -331,6 +341,9 @@ class Accounting(unittest.TestCase):
     @example(WINDOW_OUT)
     @example(TOL_IN)
     @example(TOL_OUT)
+    @example(TOL_OUT_FRAC)
+    @example(TOL_OUT_FRAC_NEG)
+    @example(WINDOW_SPLIT)
     @example(SPLIT_TWIN)
     @prop(traffic())
     def test_one_run_counts_each_flow_once_at_the_larger_twin(self, t):
@@ -351,6 +364,9 @@ class Accounting(unittest.TestCase):
     @example(WINDOW_OUT, 1)
     @example(TOL_IN, 1)
     @example(TOL_OUT, 1)
+    @example(TOL_OUT_FRAC, 1)
+    @example(TOL_OUT_FRAC_NEG, 1)
+    @example(WINDOW_SPLIT, 2)
     @prop(traffic(), st.integers(1, 6))
     def test_capped_runs_neither_lose_nor_double_a_second(self, t, cap):
         """Run cap, through the shipped _run_locked: any cap gives the same counters and ledger as one run and as the
@@ -498,23 +514,25 @@ class Classification(unittest.TestCase):
 class Ledger(unittest.TestCase):
     @covers("ledger", "day not asked for", "rows dropped today", "rows dropped on a closed day")
     @prop(st.lists(st.tuples(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"]), st.sampled_from(["LAN", "DMZ"]),
-                              st.integers(0, 40), st.integers(0, 10 ** 6)), min_size=36, max_size=80, unique_by=lambda r: r[:3]),
-           st.sets(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"]), min_size=1), st.sampled_from(["2026-01-02", "2026-01-03"]))
+                              st.sampled_from(["DMZ", "TENANT"]), st.integers(0, 9), st.integers(0, 10 ** 6)),
+                   min_size=60, max_size=100, unique_by=lambda r: r[:4]),
+           st.sets(st.sampled_from(["2026-01-01", "2026-01-02", "2026-01-03"]), min_size=1), st.sampled_from(["2026-01-02", "2026-01-03"]),
+           shrink=False)
     def test_trim_keeps_exactly_the_largest_rows_of_the_days_it_is_given(self, rows, days, today):
         keep, work = sf.TOP_KEEP, sf.TOP_WORK
         sf.TOP_KEEP, sf.TOP_WORK = 3, 5
         try:
             db = sf.open_ledger(":memory:")
-            for day, seg, host, b in rows:
-                db.execute("INSERT INTO hosts VALUES (?,?,?,?,?,?,?,?,?,?)", (day, seg, "DMZ", f"10.0.0.{host}", "8.8.8.8", 443, 6, b, 1, 1))
-            before = db.execute("SELECT day, src_segment, src_ip, bytes FROM hosts").fetchall()
+            for day, seg, dst, host, b in rows:
+                db.execute("INSERT INTO hosts VALUES (?,?,?,?,?,?,?,?,?,?)", (day, seg, dst, f"10.0.0.{host}", "8.8.8.8", 443, 6, b, 1, 1))
+            before = db.execute("SELECT day, src_segment, dst_segment, src_ip, bytes FROM hosts").fetchall()
             if days:
                 sf.trim_hosts(db, today, days)
-            after = set(db.execute("SELECT day, src_segment, src_ip, bytes FROM hosts").fetchall())
+            after = set(db.execute("SELECT day, src_segment, dst_segment, src_ip, bytes FROM hosts").fetchall())
             groups = {}
             for r in before:
-                groups.setdefault((r[0], r[1]), []).append(r)
-            for (day, seg), members in groups.items():
+                groups.setdefault((r[0], r[1], r[2]), []).append(r)  # a segment pair is (src, dst): both must partition
+            for (day, seg, dst), members in groups.items():
                 kept = [m for m in members if m in after]
                 if day not in days:
                     seen("ledger", "day not asked for")
@@ -526,7 +544,7 @@ class Ledger(unittest.TestCase):
                     seen("ledger", "rows dropped today" if day == today else "rows dropped on a closed day")
                 dropped = [m for m in members if m not in after]
                 if kept and dropped:
-                    self.assertGreaterEqual(min(k[3] for k in kept), max(d[3] for d in dropped), "kept rows must be the largest")
+                    self.assertGreaterEqual(min(k[4] for k in kept), max(d[4] for d in dropped), "kept rows must be the largest")
             db.close()
         finally:
             sf.TOP_KEEP, sf.TOP_WORK = keep, work
