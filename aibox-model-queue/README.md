@@ -23,6 +23,7 @@ Then point clients at `http://127.0.0.1:8099/v1`. Status:
 Tests (need `aiohttp` and `hypothesis`):
 
 ```bash
-docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD":/w -w /w python:3.13-slim sh -c \
   'pip install -q aiohttp hypothesis && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
 ```
