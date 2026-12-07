@@ -123,6 +123,50 @@ The check posts a warning for each branch commit that is not conventional. Those
 warnings matter only for a non-squash merge; with a squash merge the branch
 commits never reach `master`.
 
+## Tests
+
+Every module's test suites are rows in `tests/suites.tsv` (file, module, tier,
+what it needs, command). `tests/run.sh` runs the table in parallel lanes and
+exits non-zero when any suite fails. From the repository root:
+
+```bash
+tests/run.sh --list                       # the fast tier and what each suite needs
+tests/run.sh --module vault-viewer        # one module
+tests/run.sh --tier all --jobs 4          # fast and nightly tiers
+```
+
+On a bare host the suites that need the module's tools, root or docker are
+reported as skipped. To run them as CI does, build the shared test image
+(`tests/image/`, Python 3.13 on Debian 13 with caddy, promtool, restic, dnsmasq,
+shellcheck, the docker CLI and the Python packages pinned) and run it as your own
+user with the checkout read-only:
+
+```bash
+docker build -t homelab-test tests/image
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/repo:ro \
+  homelab-test ./tests/run.sh --tier fast --needs none
+docker run --rm --user 0:0 -v "$PWD":/repo:ro homelab-test ./tests/run.sh --needs root
+```
+
+The first command runs the suites that need nothing special; the second the
+three that insist on uid 0 (stubs and a throwaway container, never your host).
+A worktree needs its common `.git` directory mounted at the same path as well.
+`./tests/run.sh --help` lists every option, including `--needs docker`, which the
+nightly workflow uses with the docker socket.
+
+**Adding a suite.** Add its row to `tests/suites.tsv`. The fast tier includes
+`tests/suites-consistency-test.sh`, which fails when a `tests/*.sh` or
+`tests/*.py` file is neither a row nor an entry (with a reason) in
+`tests/suites-allowlist.tsv`, and when a row names a file that is gone, so a
+suite cannot sit unrun.
+
+**In CI.** `checks.yml` runs the fast tier on every pull request and push to
+`master`; `nightly.yml` runs the whole table with docker every night and on
+demand. Both go through `test-suites.yml`, which pulls the image that
+`test-image.yml` publishes to GHCR, tagged with a hash of `tests/image/`, so the
+image is rebuilt only when that directory changes. The vault-viewer browser e2e
+and PDF checks are not in CI; the allowlist says why.
+
 ## Versioning
 
 Each module has its own [SemVer](https://semver.org) version, because the

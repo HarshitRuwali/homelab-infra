@@ -1,0 +1,11 @@
+# Test-shaped files that are deliberately not suites. Columns, tab separated:
+# file, reason. tests/suites-consistency-test.sh requires a reason, and fails when
+# a file here is gone or also has a row in tests/suites.tsv.
+ingress/tests/run.sh	aggregator: runs the ingress suites, which have a row each
+media/tests/run.sh	aggregator: runs the media suites, which have a row each
+s3-backup/tests/run.sh	wrapper: runs smoke-test.sh in a throwaway ubuntu container; the table runs smoke-test.sh directly as root in the test image
+s3-backup/tests/deploy-test.sh	wrapper: runs deploy-test-inner.sh in a throwaway ubuntu container; the table runs the inner script directly as root in the test image
+vault-viewer/tests/cdp.py	helper: the DevTools pipe client imported by e2e_page.py, not a suite
+vault-viewer/tests/e2e_page.py	helper: the page checks driven by e2e.sh, not run on its own
+vault-viewer/tests/e2e.sh	browser e2e left out of CI: it failed 2 of 4 consecutive runs on an idle host (the "note is back where it was left" check), so it would gate pull requests on a flake; run it by hand from vault-viewer/ until it is de-flaked, then give it a nightly row
+tests/run.sh	the runner itself: it executes the table, it is not a suite

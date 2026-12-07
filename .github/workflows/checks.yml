@@ -25,6 +25,12 @@ name: Checks
 #   helper          Runs tests/homelab-sh-test.sh, which drives homelab.sh
 #                   against stubs (a fake ssh, docker and apt-get); it reaches
 #                   no host.
+#   suites          Runs the fast tier of tests/suites.tsv (every module's test
+#                   suites) through tests/run.sh in the shared test image; see
+#                   test-suites.yml. The slow and docker-backed checks run in
+#                   nightly.yml. The release-config and helper jobs above run
+#                   scripts that the table lists too, kept as their own jobs for
+#                   a quick, separate signal.
 #
 # Checks only: it reads the repository, uses no repository secret, and never
 # starts a stack, runs a playbook or reaches a host. Event fields (the PR title
@@ -107,3 +113,14 @@ jobs:
 
       - name: Test homelab.sh
         run: bash tests/homelab-sh-test.sh
+
+  suites:
+    name: Module test suites
+    # Not on a title edit: the code did not change.
+    if: github.event.action != 'edited'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/test-suites.yml
+    with:
+      tier: fast

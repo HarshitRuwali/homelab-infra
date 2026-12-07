@@ -1,5 +1,8 @@
 # Security and automation regression checks
 
+Every module's suites, including this one, run through `tests/run.sh` (see
+`CONTRIBUTING.md`, Tests). The commands below run this one alone.
+
 These tests use temporary files, fake Proxmox/Docker commands, and Ansible
 controller-only assertions. They do not connect to the inventory or deploy
 services. Install Jinja2 and PyYAML in your test Python environment, then run:

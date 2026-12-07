@@ -1,0 +1,72 @@
+# Every module test suite, one row each. Read by tests/run.sh; kept complete by
+# tests/suites-consistency-test.sh (a test file that is neither a row here nor in
+# tests/suites-allowlist.tsv fails the fast tier).
+#
+# Columns, tab separated:
+#   file     repo path of the test file (the consistency check matches it)
+#   module   the module directory; "repo" for tests/ and .github/scripts/
+#   tier     fast: every pull request.  nightly: the scheduled workflow.
+#   needs    none: runs in the shared image as an ordinary user, repo read-only.
+#            root: needs uid 0 (the image as root; no host effect, the suites use stubs).
+#            docker: needs a docker daemon (pulls and runs containers).
+#            pdf-runtime: needs ARTIFACTS_PDF_RUNTIME (Chromium for the PDF export).
+#   command  run with bash -c from the repository root; the file's name must appear in it.
+#
+# Slowest first inside a tier: run.sh starts rows in order, so the long suites
+# begin early and the lanes finish together.
+tests/suites-consistency-test.sh	repo	fast	none	bash tests/suites-consistency-test.sh
+ansible/tests/alloy-collector-docs-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-collector-docs-test.py
+ansible/tests/alloy-firewall-syslog-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-firewall-syslog-test.py
+ansible/tests/alloy-footprint-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-footprint-test.py
+ansible/tests/dell-fan-boost-test.py	ansible	fast	none	python3 -I ansible/tests/dell-fan-boost-test.py
+ansible/tests/desk-appliance-btusb-prepare-test.py	ansible	fast	none	python3 -I ansible/tests/desk-appliance-btusb-prepare-test.py
+ansible/tests/desk-appliance-docs-test.py	ansible	fast	none	python3 -I ansible/tests/desk-appliance-docs-test.py
+ansible/tests/docker-updates-prune-test.py	ansible	fast	none	python3 -I ansible/tests/docker-updates-prune-test.py
+ansible/tests/er605-snmp-test.py	ansible	fast	none	python3 -I ansible/tests/er605-snmp-test.py
+ansible/tests/grafana-admin-user-test.py	ansible	fast	none	python3 -I ansible/tests/grafana-admin-user-test.py
+ansible/tests/image-registry-docs-test.py	ansible	fast	none	python3 -I ansible/tests/image-registry-docs-test.py
+ansible/tests/internet-probe-test.py	ansible	fast	none	python3 -I ansible/tests/internet-probe-test.py
+ansible/tests/mirror-usage-test.py	ansible	fast	none	python3 -I ansible/tests/mirror-usage-test.py
+ansible/tests/network-history-test.py	ansible	fast	none	python3 -I ansible/tests/network-history-test.py
+ansible/tests/opnsense-exporter-test.py	ansible	fast	none	python3 -I ansible/tests/opnsense-exporter-test.py
+ansible/tests/pfstats-test.py	ansible	fast	none	python3 -I ansible/tests/pfstats-test.py
+ansible/tests/pve-guest-metrics-test.py	ansible	fast	none	python3 -I ansible/tests/pve-guest-metrics-test.py
+ansible/tests/segflows-test.py	ansible	fast	none	python3 -I ansible/tests/segflows-test.py
+ansible/tests/tailscale-node-docs-test.py	ansible	fast	none	python3 -I ansible/tests/tailscale-node-docs-test.py
+ansible/tests/tenant-monitoring-test.py	ansible	fast	none	python3 -I ansible/tests/tenant-monitoring-test.py
+ansible/tests/tplink-router-poll-test.py	ansible	fast	none	python3 -I ansible/tests/tplink-router-poll-test.py
+aibox-model-queue/tests/test_disconnect.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_disconnect.py
+aibox-model-queue/tests/test_docs.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_docs.py
+aibox-model-queue/tests/test_gate.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_gate.py
+aibox-model-queue/tests/test_install.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_install.py
+aibox-model-queue/tests/test_limits.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_limits.py
+aibox-model-queue/tests/test_reasoning.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_reasoning.py
+aibox-model-queue/tests/test_release_cancel.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_release_cancel.py
+aibox-model-queue/tests/test_schema.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_schema.py
+ingress/tests/docs-consistency-test.sh	ingress	fast	none	cd ingress/tests && ./docs-consistency-test.sh
+ingress/tests/install-test.sh	ingress	fast	none	cd ingress/tests && ./install-test.sh
+ingress/tests/render-test.sh	ingress	fast	none	cd ingress/tests && ./render-test.sh
+ingress/tests/tailnet-test.sh	ingress	fast	none	cd ingress/tests && ./tailnet-test.sh
+ingress/tests/verify-target-test.sh	ingress	fast	none	cd ingress/tests && ./verify-target-test.sh
+media/tests/compose-test.sh	media	fast	none	cd media/tests && ./compose-test.sh
+media/tests/docs-consistency-test.sh	media	fast	none	cd media/tests && ./docs-consistency-test.sh
+media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh
+monitoring/tests/config-consistency-test.sh	monitoring	fast	none	bash monitoring/tests/config-consistency-test.sh
+proxmox/tests/docs-consistency-test.sh	proxmox	fast	none	bash proxmox/tests/docs-consistency-test.sh
+proxmox/tests/pve-guest-test.sh	proxmox	fast	none	bash proxmox/tests/pve-guest-test.sh
+proxmox/tests/test_pve_guest.sh	proxmox	fast	root	bash proxmox/tests/test_pve_guest.sh
+vault-viewer/tests/docs-consistency-test.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/docs-consistency-test.sh
+vault-viewer/tests/test_deploy.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/test_deploy.sh
+vault-viewer/tests/test_install.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/test_install.sh
+vault-viewer/tests/test_obsidian.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/test_obsidian.sh
+vault-viewer/tests/test_viewer.py	vault-viewer	fast	none	cd vault-viewer && python3 tests/test_viewer.py
+s3-backup/tests/docs-consistency-test.sh	s3-backup	fast	none	bash s3-backup/tests/docs-consistency-test.sh
+s3-backup/tests/smoke-test.sh	s3-backup	fast	root	REPO=$PWD/s3-backup bash s3-backup/tests/smoke-test.sh
+s3-backup/tests/deploy-test-inner.sh	s3-backup	fast	root	rm -rf /src && cp -r $PWD/s3-backup /src && bash s3-backup/tests/deploy-test-inner.sh
+s3-backup/tests/secret-parse-test.sh	s3-backup	nightly	docker	s3-backup/docker/build.sh >/dev/null && s3-backup/tests/secret-parse-test.sh
+.github/scripts/conventional-commits-test.sh	repo	fast	none	bash .github/scripts/conventional-commits-test.sh
+.github/scripts/release-config-gate-test.sh	repo	fast	none	bash .github/scripts/release-config-gate-test.sh
+.github/scripts/release-config-test.sh	repo	fast	none	bash .github/scripts/release-config-test.sh
+.github/scripts/versioning-impact-test.sh	repo	fast	none	bash .github/scripts/versioning-impact-test.sh
+tests/homelab-sh-test.sh	repo	fast	none	bash tests/homelab-sh-test.sh
+tests/test_security_automation.py	repo	fast	none	python3 -m unittest discover -s tests -p test_security_automation.py
