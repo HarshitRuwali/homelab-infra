@@ -7,35 +7,44 @@ Needs python3 with jinja2 and pyyaml; run from anywhere:
     python3 -I ansible/tests/fixed-bugs-properties-test.py
 
 Input spaces here are finite (every playbook, every role template, every
-example-inventory host, every alert rule file, every value of a small domain),
-so each check is an enumeration over the whole set, not a sample.
+example-inventory host, every value of a small domain), so each check is an
+enumeration over the whole set, not a sample.
 
 Every property is a function `checker(files) -> [error, ...]` over a dict of
 file texts. The test runs it on the real files (expecting no errors) and on
-mutated copies (expecting errors), so a checker that stops detecting its bug
-fails here, without editing the repository.
+mutated copies (expecting errors that contain the substring the mutation names),
+so a checker that stops detecting its bug fails here, without editing the
+repository. Mutations of YAML files edit the parsed document (find the task by
+name, change one key), so reformatting a playbook does not turn a real mutation
+into a no-op.
+
+The alert annotation, alerting-file and Loki reject-window checks (bugs #23 and
+#39) are not here: monitoring/tests/alert-rules-test.py owns them, so one fix to
+those files breaks one test, in one PR.
 
 Bugs (fix commit or PR) and the property each one violated:
   * #26 onboard.yml validated the private ingest certificate against the
     system trust store: EVERY uri task that talks to the ingest URL passes the
-    homelab CA as ca_path, staged before it and removed after it.
+    homelab CA as ca_path, staged before it and removed after it. The ca_path
+    expression is RENDERED: omitted when collector_ingest_ca_file is empty or
+    blank, the staged path otherwise; the staging and removal tasks run exactly
+    then; no ingest uri task turns certificate validation off.
   * #46 rootcheck on LXC guests: wazuh_rootcheck_enabled maps every value of
     its domain (bools, "true"/"false" in any case from -e) to one tag, and the
-    default is "on" exactly when the guest is not an LXC; the play that
-    installs the agent gathers the fact the default reads.
+    default is "on" exactly when the guest is not an LXC; every play that
+    applies the agent (roles: or include_role/import_role) gathers the fact
+    the default reads: gather_facts is not false and gather_subset, when set,
+    still collects `virtual`.
   * #11 upgrade-redis.yml copied the AOF directory while Redis rewrote it:
     the copy runs only with Redis stopped, and a failed copy removes the
-    partial backup, starts Redis again and fails the play.
-  * #23 alert annotations are expanded as Go templates, so a literal
-    `docker inspect --format '{{...}}'` failed on every evaluation; and a
-    rule file that was deployed but not listed in the role was deleted by the
-    next run: every annotation action is a Grafana variable, and every
-    committed alerting file is installed by grafana_alerting.
-  * #39 Docker log lines older than Loki's accepted age were rejected:
-    alloy_loki_max_entry_age is inside Loki's 168h reject_old_samples_max_age.
+    partial backup, starts Redis again and fails the play. No task before or
+    inside the backup block ignores errors or overrides failed_when, the stat
+    task checks the copy's own destination and the block runs exactly when it
+    is absent, and nothing restarts or re-images Redis before the block.
   * #10 (registry 3.x reads /etc/distribution/config.yml, 2.x reads
     /etc/docker/registry/config.yml): the mounted config path matches the
-    image major version.
+    image major version, and the rendered compose file publishes only
+    127.0.0.1:<image_registry_port>:5000 and nothing else.
   * #9/#10 fleet policy: desk appliances are never auto-patched by the fleet
     roles, and the tailnet router is never in tailscale_nodes.
 
@@ -46,11 +55,15 @@ Invariants (stated nowhere before this file):
     and a monitor_role once group_vars are applied
   * rules-availability.yaml names every monitored host exactly once
   * every variable a role template reads is defined by role defaults or vars,
-    inventory vars, a set_fact/register, or is a documented exception
+    inventory vars, a set_fact/register of the role, or is read through
+    `| default(...)` / is a documented exception
   * a role that reads gathered facts, used by a fact-free play, runs setup
-  * no two listeners the role defaults and central group_vars configure share
-    a port
+  * no two listeners the role defaults, group_vars/all and group_vars/central
+    configure share a port (the example inventory has no no_autoupdate host, so
+    the autoupdate/no_autoupdate overlap check only runs on its mutation)
 """
+import copy
+import functools
 import itertools
 import pathlib
 import re
@@ -67,6 +80,17 @@ errors = []
 
 def fail(msg):
     errors.append(msg)
+
+
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+@functools.lru_cache(maxsize=None)
+def yload(text):
+    """Parsed YAML of a text, cached: the checkers re-read the same files many times and the
+    pure-Python loader was most of the run time. The result is shared, so callers must not
+    modify it (use copy.deepcopy)."""
+    return yaml.load(text, Loader=_LOADER)
 
 
 # --------------------------------------------------------------------------
@@ -106,22 +130,88 @@ def module(task, name):
     return None
 
 
+def same(a, b):
+    """Whether two file texts mean the same: equal parsed YAML when both parse, else equal text."""
+    if a == b:
+        return True
+    if not (isinstance(a, str) and isinstance(b, str)):
+        return False
+    try:
+        return yload(a) == yload(b)
+    except yaml.YAMLError:
+        return False
+
+
+def judge(name, label, errs, expect):
+    """A mutation must be caught, and by the error it is named for."""
+    if not errs:
+        fail("%s: mutation %r was NOT caught" % (name, label))
+    elif not any(expect in e for e in errs):
+        fail("%s: mutation %r was caught, but not for %r: %s" % (name, label, expect, errs[:3]))
+
+
 def run(name, checker, files, mutations):
     """checker(files) must be clean on the real files and dirty on every
-    mutation. A mutation is (label, file key, function text -> text)."""
+    mutation. A mutation is (label, file key, function text -> text, expected error substring)."""
     real = checker(files)
     for e in real:
         fail("%s: %s" % (name, e))
     if real:
         return  # mutations only mean something on a clean baseline
-    for label, key, fn in mutations:
+    for label, key, fn, expect in mutations:
         m = dict(files)
         m[key] = fn(files[key])
-        if m[key] == files[key]:
+        if same(m[key], files[key]):
             fail("%s: mutation %r changed nothing (the mutation is a no-op)" % (name, label))
             continue
-        if not checker(m):
-            fail("%s: mutation %r was NOT caught" % (name, label))
+        judge(name, label, checker(m), expect)
+
+
+def all_tasks(play):
+    """Every task of a play, handlers included, descending into block/rescue/always."""
+    for k in ("pre_tasks", "tasks", "post_tasks", "handlers"):
+        yield from flat(play.get(k))
+
+
+def edit_yaml(fn):
+    """A text -> text mutation that edits the parsed document: fn(plays) changes it in place."""
+    def apply(text):
+        plays = copy.deepcopy(yload(text))
+        fn(plays)
+        return yaml.safe_dump(plays, sort_keys=False, width=10000)
+    return apply
+
+
+def edit_task(name, fn):
+    """Like edit_yaml, on every task called `name` (a missing task is a test bug, not a pass)."""
+    def edit(plays):
+        hit = [t for play in plays for t in all_tasks(play) if t.get("name") == name]
+        if not hit:
+            raise SystemExit("edit_task: no task named %r" % name)
+        for t in hit:
+            fn(t)
+    return edit_yaml(edit)
+
+
+def render_expr(expr, **ctx):
+    """Render a Jinja expression (a `{{ }}` string, or a bare `when:` expression) with
+    `omit` as a visible sentinel."""
+    text = str(expr).strip()
+    m = re.fullmatch(r"\{\{(.*)\}\}", text, re.S)
+    return env().from_string("{{ " + (m.group(1) if m else text) + " }}").render(omit=OMIT, **ctx)
+
+
+OMIT = "__omit__"
+
+
+def when_holds(task, **ctx):
+    w = task.get("when", True)
+    for part in (w if isinstance(w, list) else [w]):
+        if part is True:
+            continue
+        if part is False or render_expr(part, **ctx) != "True":
+            return False
+    return True
 
 
 def drop_task(text, name):
@@ -148,7 +238,7 @@ def drop_task(text, name):
 # inventory model (example inventory + group_vars + host_vars)
 # --------------------------------------------------------------------------
 def load_inventory(text):
-    inv = yaml.safe_load(text)["all"]
+    inv = yload(text)["all"]
     groups = {}
 
     def walk(name, node):
@@ -177,12 +267,12 @@ def host_groups(groups, h):
 
 def group_vars(g):
     f = ANSIBLE / "inventory" / "group_vars" / g / "main.yml"
-    return yaml.safe_load(f.read_text()) or {} if f.exists() else {}
+    return yload(f.read_text()) or {} if f.exists() else {}
 
 
 def host_vars(h):
     f = ANSIBLE / "inventory" / "host_vars" / (h + ".yml")
-    return yaml.safe_load(f.read_text()) or {} if f.exists() else {}
+    return yload(f.read_text()) or {} if f.exists() else {}
 
 
 def resolved_var(inv, groups, h, name):
@@ -247,7 +337,7 @@ def check_availability(files):
         hostvars[h] = {"monitor_hostname": mh}
     text = env().from_string(files["availability"]).render(
         groups={"monitored": mon}, hostvars=hostvars, central_host_label="main-server")
-    doc = yaml.safe_load(text)
+    doc = yload(text)
     rules = {r["uid"]: r for g in doc["groups"] for r in g["rules"]}
     expr = next(d for d in rules["fleet-host-down"]["data"] if d["refId"] == "A")["model"]["expr"]
     labels = re.findall(r'label_replace\(vector\(0\), "host", "([^"]+)"', expr)
@@ -262,43 +352,70 @@ def check_availability(files):
 # --------------------------------------------------------------------------
 # #26  private ingest CA in every ingest reachability check
 # --------------------------------------------------------------------------
+BLANKS = ["", " ", "\t", " \n "]
+STAGED = "/staged/ca.crt"
+
+
 def check_ingest_ca(files):
-    errs = []
+    errs, n = [], 0
     for pb, text in files["playbooks"].items():
-        for play in yaml.safe_load(text):
+        for play in yload(text):
             tasks = list(play_tasks(play))
             for i, t in enumerate(tasks):
                 uri = module(t, "uri")
                 if not uri or not re.search(r"prometheus_remote_write_url|loki_write_url", str(uri.get("url", ""))):
                     continue
+                n += 1
                 where = "%s: task %r" % (pb, t.get("name"))
+                if uri.get("validate_certs", True) not in (True, "true", "yes", "{{ true }}"):
+                    errs.append(where + " sets validate_certs to %r: certificate validation must stay on" % uri["validate_certs"])
                 ca = str(uri.get("ca_path", ""))
-                if "collector_ingest_ca_file" not in ca or "omit" not in ca:
-                    errs.append(where + " does not pass ca_path (set from collector_ingest_ca_file, else omit)")
+                try:
+                    names = jinja2.meta.find_undeclared_variables(
+                        env().parse("{{ %s }}" % re.sub(r"^\{\{|\}\}$", "", ca.strip())))
+                except jinja2.TemplateSyntaxError:
+                    names = set()
+                others = sorted(names - {"collector_ingest_ca_file", "omit"})
+                if not ca or "collector_ingest_ca_file" not in names or len(others) != 1:
+                    errs.append(where + " does not pass ca_path (it must depend only on collector_ingest_ca_file "
+                                "and one staged-path variable): %r" % ca)
                     continue
-                var = re.match(r"\{\{\s*(\w+)", ca).group(1)
-                path = (play.get("vars") or {}).get(var)
+                var = others[0]
+                if not (play.get("vars") or {}).get(var):
+                    errs.append(where + ": ca_path variable %s is not defined in the play vars" % var)
+                # The expression, rendered: omitted for an empty or blank file name, the staged path otherwise.
+                for blank in BLANKS:
+                    got = render_expr(ca, collector_ingest_ca_file=blank, **{var: STAGED})
+                    if got != OMIT:
+                        errs.append(where + ": ca_path renders %r for collector_ingest_ca_file=%r, want omit" % (got, blank))
+                got = render_expr(ca, collector_ingest_ca_file="/x/ca.crt", **{var: STAGED})
+                if got != STAGED:
+                    errs.append(where + ": ca_path renders %r for a CA file, want the staged path" % got)
                 staged = [x for x in tasks[:i] if module(x, "copy") and
                           str(module(x, "copy").get("dest", "")) == "{{ %s }}" % var]
                 removed = [x for x in tasks[i + 1:] if module(x, "file") and
                            module(x, "file").get("state") == "absent" and
                            str(module(x, "file").get("path", "")) == "{{ %s }}" % var]
-                if not path:
-                    errs.append(where + ": ca_path variable %s is not defined in the play vars" % var)
                 if not staged:
                     errs.append(where + ": no earlier copy stages the CA at %s" % var)
                 elif "collector_ingest_ca_file" not in str(module(staged[-1], "copy").get("src", "")):
                     errs.append(where + ": the staged CA does not come from collector_ingest_ca_file")
                 if not removed:
                     errs.append(where + ": no later file/absent task removes %s" % var)
-                for x in staged + removed:
+                for x in staged[-1:] + removed[:1]:
                     if x.get("changed_when") is not False:
                         errs.append(where + ": staging/removal task %r can report a change (breaks changed=0)"
                                     % x.get("name"))
-    if not any("uri" in t or "ansible.builtin.uri" in t
-               for t in [t for text in files["playbooks"].values() for p in yaml.safe_load(text)
-                         for t in play_tasks(p)]):
-        errs.append("found no uri task at all: the checker is looking in the wrong place")
+                    # runs exactly when a CA file is configured
+                    for blank in BLANKS:
+                        if when_holds(x, collector_ingest_ca_file=blank):
+                            errs.append(where + ": staging/removal task %r runs for collector_ingest_ca_file=%r"
+                                        % (x.get("name"), blank))
+                    if not when_holds(x, collector_ingest_ca_file="/x/ca.crt"):
+                        errs.append(where + ": staging/removal task %r does not run when a CA file is configured"
+                                    % x.get("name"))
+    if n == 0:
+        errs.append("found no uri task that talks to the ingest URL: the checker is looking in the wrong place")
     return errs
 
 
@@ -344,7 +461,7 @@ def ingest_ca_matrix():
 # --------------------------------------------------------------------------
 def check_rootcheck(files):
     errs = []
-    defaults = yaml.safe_load(files["wazuh_defaults"])
+    defaults = yload(files["wazuh_defaults"])
     e = env()
     tmpl = e.from_string(files["ossec"])
 
@@ -379,17 +496,49 @@ def check_rootcheck(files):
     return errs
 
 
+def collects_virtual(subset):
+    """Whether an Ansible gather_subset still collects the `virtual` facts (ansible_virtualization_type)."""
+    parts = [x for x in ([subset] if isinstance(subset, str) else list(subset or [])) if x]
+    if "!virtual" in parts:
+        return False
+    return "all" in parts or "virtual" in parts or not parts
+
+
+def applies_wazuh(play):
+    roles = [r if isinstance(r, str) else r.get("role") for r in play.get("roles", [])]
+    if "wazuh_agent" in roles:
+        return True
+    for t in play_tasks(play):
+        for m in ("include_role", "import_role"):
+            if (module(t, m) or {}).get("name") == "wazuh_agent":
+                return True
+    return False
+
+
+def runs_setup_first(play):
+    for t in play_tasks(play):
+        setup = module(t, "setup")
+        if setup is not None:
+            return collects_virtual(setup.get("gather_subset"))
+    return False
+
+
 def check_rootcheck_fact_gathered(files):
-    """The default reads ansible_virtualization_type: a play that installs the
-    role with gather_facts false would leave it undefined and silently turn
-    rootcheck back on in every LXC."""
-    errs = []
+    """The default reads ansible_virtualization_type: a play that applies the role with
+    gather_facts false, or with a gather_subset that leaves out `virtual`, would leave it
+    undefined and silently turn rootcheck back on in every LXC."""
+    errs, n = [], 0
     for pb, text in files["playbooks"].items():
-        for play in yaml.safe_load(text):
-            roles = [r if isinstance(r, str) else r.get("role") for r in play.get("roles", [])]
-            if "wazuh_agent" in roles and play.get("gather_facts", True) is False:
-                errs.append("%s: play %r uses wazuh_agent with gather_facts: false" % (pb, play.get("name")))
-    if not any("wazuh_agent" in t for t in files["playbooks"].values()):
+        for play in yload(text):
+            if not applies_wazuh(play):
+                continue
+            n += 1
+            where = "%s: play %r uses wazuh_agent" % (pb, play.get("name"))
+            if play.get("gather_facts", True) is False and not runs_setup_first(play):
+                errs.append(where + " with gather_facts: false")
+            if "gather_subset" in play and not collects_virtual(play["gather_subset"]):
+                errs.append(where + " with gather_subset %r, which leaves out the virtual facts" % play["gather_subset"])
+    if n == 0:
         errs.append("no playbook installs wazuh_agent")
     return errs
 
@@ -397,121 +546,113 @@ def check_rootcheck_fact_gathered(files):
 # --------------------------------------------------------------------------
 # #11  Redis AOF copied only while Redis is stopped
 # --------------------------------------------------------------------------
+def command_text(task):
+    c = module(task, "command") or module(task, "shell") or {}
+    return str(c.get("cmd", "")) + " " + str(c.get("_raw_params", ""))
+
+
 def check_redis(files):
     errs = []
-    play = yaml.safe_load(files["upgrade-redis"])[0]
+    play = yload(files["upgrade-redis"])[0]
     tasks = play["tasks"]
     copies = [(i, t) for i, t in enumerate(tasks) if "block" in t and
-              any("cp -a" in str((module(x, "command") or {}).get("cmd", "")) for x in t["block"])]
+              any("cp -a" in command_text(x) for x in t["block"])]
     if len(copies) != 1:
         return ["want exactly one block that copies the Redis data, found %d" % len(copies)]
     idx, blk = copies[0]
     body = blk["block"]
-    cp_pos = next(i for i, x in enumerate(body) if "cp -a" in str((module(x, "command") or {}).get("cmd", "")))
-    stops = [i for i, x in enumerate(body) if "docker stop redis" in str((module(x, "command") or {}).get("_raw_params", ""))]
+    cp_pos = next(i for i, x in enumerate(body) if "cp -a" in command_text(x))
+    stops = [i for i, x in enumerate(body) if "docker stop redis" in command_text(x)]
     if not stops or min(stops) > cp_pos:
         errs.append("the copy is not preceded by `docker stop redis` inside the same block")
     cp = module(body[cp_pos], "command")
     dest = cp["cmd"].split()[-1]
     if cp.get("creates") != dest:
         errs.append("the copy's creates: does not guard %s" % dest)
-    if "exists" not in str(blk.get("when", "")):
-        errs.append("the backup block is not skipped when the backup already exists")
+    # No task that must succeed may swallow its failure, or the copy runs with Redis up,
+    # the rescue never runs, or the backup is skipped without anyone noticing.
+    for x in body + tasks[:idx]:
+        if x.get("ignore_errors") not in (None, False) or x.get("ignore_unreachable") not in (None, False):
+            errs.append("task %r ignores errors (ignore_errors), so a failed step does not stop the backup" % x.get("name"))
+        if "failed_when" in x:
+            errs.append("task %r overrides failed_when, so a failed step does not stop the backup" % x.get("name"))
+    # The skip guard: the stat task looks at the copy's own destination, and the block runs
+    # exactly when that does not exist.
+    stats = [t for t in tasks[:idx] if (module(t, "stat") or {}).get("path") == dest and t.get("register")]
+    if len(stats) != 1:
+        errs.append("want one stat task of %s with a register before the backup block, found %d" % (dest, len(stats)))
+    else:
+        when = blk.get("when")
+        when = when[0] if isinstance(when, list) and len(when) == 1 else when
+        want = "not %s.stat.exists" % stats[0]["register"]
+        if re.sub(r"[\s()]", "", str(when)) != re.sub(r"\s", "", want):
+            errs.append("the backup block's when is %r, want exactly %r (skipped only when the backup exists)" % (when, want))
     rescue = blk.get("rescue") or []
     if not any((module(x, "file") or {}).get("path") == dest and (module(x, "file") or {}).get("state") == "absent"
                for x in rescue):
         errs.append("rescue does not remove the partial backup %s" % dest)
-    if not any("docker start redis" in str((module(x, "command") or {}).get("_raw_params", "")) for x in rescue):
+    if not any("docker start redis" in command_text(x) for x in rescue):
         errs.append("rescue does not start Redis again")
     if not any(module(x, "fail") for x in rescue):
         errs.append("rescue does not fail the play")
-    # Nothing that changes the image may run before the backup block.
+    # Nothing that changes or restarts Redis, or its image, may run before the backup block.
     for t in tasks[:idx]:
-        if module(t, "replace"):
+        if any(module(t, m) for m in ("replace", "lineinfile", "blockinfile", "copy", "template")):
             errs.append("task %r changes the image before the backup" % t.get("name"))
-    after = [t for t in tasks[idx + 1:] if "up -d" in str((module(t, "command") or {}).get("_raw_params", ""))]
+        if re.search(r"compose|sed -i|docker (pull|run|rm|rmi|restart|stop|start|kill)", command_text(t)):
+            errs.append("task %r changes or restarts Redis before the backup: %s" % (t.get("name"), command_text(t).strip()))
+    after = [t for t in tasks[idx + 1:] if "up -d" in command_text(t)]
     if not after:
         errs.append("no `up -d` after the backup block brings Redis back")
     return errs
 
 
 # --------------------------------------------------------------------------
-# #23  alert annotations are Go templates; every alerting file is installed
-# --------------------------------------------------------------------------
-ACTION_OK = re.compile(r'(?:\$(?:labels|values|value)(?:\.\w+)*|printf|"[^"]*"|\||humanize\w*|\s)+')
-# Known counterexample, reported and not fixed here (see the test header): the
-# runbook for fleet-container-unhealthy carries `{{json .State.Health}}`.
-KNOWN_BAD_ANNOTATIONS = {("fleet-container-unhealthy", "runbook")}
-
-
-def bad_annotations(files):
-    bad = set()
-    for name, text in files["rules"].items():
-        for grp in yaml.safe_load(text).get("groups", []):
-            for rule in grp.get("rules", []):
-                for k, v in (rule.get("annotations") or {}).items():
-                    for action in re.findall(r"\{\{(.*?)\}\}", str(v), re.S):
-                        if not ACTION_OK.fullmatch(action.strip()) or "$" not in action:
-                            bad.add((rule["uid"], k))
-    return bad
-
-
-def check_annotations(files):
-    bad = bad_annotations(files)
-    errs = ["rule %s annotation %s holds a template action Grafana cannot expand" % b
-            for b in sorted(bad - KNOWN_BAD_ANNOTATIONS)]
-    errs += ["%s %s is fixed: remove it from KNOWN_BAD_ANNOTATIONS" % b for b in sorted(KNOWN_BAD_ANNOTATIONS - bad)]
-    return errs
-
-
-def check_alerting_installed(files):
-    errs = []
-    listed = set(yaml.safe_load(files["grafana_defaults"])["grafana_alerting_static_files"])
-    committed = set(files["alerting_dir_names"])
-    for f in sorted(committed - listed):
-        errs.append("%s is committed but not in grafana_alerting_static_files, so a deploy deletes it" % f)
-    for f in sorted(listed - committed):
-        errs.append("%s is listed in grafana_alerting_static_files but not committed" % f)
-    return errs
-
-
-# --------------------------------------------------------------------------
-# #39  Alloy drops Docker log lines Loki would reject
-# --------------------------------------------------------------------------
-LOKI_REJECT_OLD_HOURS = 168  # Loki's default reject_old_samples_max_age; monitoring/loki sets no override
-
-
-def hours(s):
-    m = re.fullmatch(r"(\d+)(h|m|d|w)", str(s))
-    return int(m.group(1)) * {"m": 1 / 60, "h": 1, "d": 24, "w": 168}[m.group(2)] if m else None
-
-
-def check_loki_age(files):
-    errs = []
-    if "reject_old_samples" in files["loki"]:
-        errs.append("monitoring/loki now sets reject_old_samples*: update LOKI_REJECT_OLD_HOURS here")
-    age = yaml.safe_load(files["alloy_defaults"])["alloy_loki_max_entry_age"]
-    h = hours(age)
-    if h is None or not 0 < h < LOKI_REJECT_OLD_HOURS:
-        errs.append("alloy_loki_max_entry_age=%r is not inside Loki's %dh limit" % (age, LOKI_REJECT_OLD_HOURS))
-    return errs
-
-
-# --------------------------------------------------------------------------
 # #10  registry config path follows the image major version
 # --------------------------------------------------------------------------
+def registry_context(files, **over):
+    ctx = {"ansible_facts": {"distribution": "Debian", "architecture": "x86_64"}}
+    ctx.update(yload(files["registry_defaults"]) or {})
+    ctx.update(yload(files["registry_vars"]) or {})
+    ctx.update(over)
+    e = env()
+    for _ in range(5):  # resolve references between variables
+        for k, v in list(ctx.items()):
+            if isinstance(v, str) and ("{{" in v or "{%" in v):
+                try:
+                    ctx[k] = e.from_string(v).render(**ctx).strip()
+                except jinja2.UndefinedError:
+                    pass
+    return ctx
+
+
 def check_registry(files):
     errs = []
-    image = yaml.safe_load(files["registry_defaults"])["image_registry_image"]
-    cfg = yaml.safe_load(files["registry_vars"])["image_registry_container_config"]
+    image = yload(files["registry_defaults"])["image_registry_image"]
+    cfg = yload(files["registry_vars"])["image_registry_container_config"]
     m = re.fullmatch(r"registry:(\d+)\.\d+\.\d+", image)
     if not m:
         return ["image_registry_image %r is not pinned to registry:<major>.<minor>.<patch>" % image]
     want = "/etc/distribution/config.yml" if int(m.group(1)) >= 3 else "/etc/docker/registry/config.yml"
     if cfg != want:
         errs.append("image %s reads %s, but the role mounts the config at %s" % (image, want, cfg))
-    if not re.search(r'"127\.0\.0\.1:\{\{ image_registry_port \}\}:5000"', files["registry_compose"]):
-        errs.append("the registry port is not bound to loopback")
+    # The compose file, rendered with the defaults and with another port: it publishes the
+    # registry on loopback only, and nothing else. A comment or a second mapping cannot hide.
+    for port in (yload(files["registry_defaults"])["image_registry_port"], 5443):
+        ctx = registry_context(files, image_registry_port=port)
+        doc = yload(env().from_string(files["registry_compose"]).render(**ctx))
+        services = doc.get("services") or {}
+        if "registry" not in services:
+            errs.append("the rendered compose file has no registry service")
+            continue
+        for svc, spec in services.items():
+            ports = [str(x) for x in spec.get("ports") or []]
+            if spec.get("network_mode") == "host":
+                errs.append("service %s uses network_mode host" % svc)
+            if svc == "registry" and ports != ["127.0.0.1:%s:5000" % port]:
+                errs.append("registry publishes ports %s, want exactly ['127.0.0.1:%s:5000']" % (ports, port))
+            elif svc != "registry" and any(not x.startswith("127.0.0.1:") for x in ports):
+                errs.append("service %s publishes ports %s outside loopback" % (svc, ports))
     return errs
 
 
@@ -522,7 +663,6 @@ MAGIC = {"inventory_hostname", "hostvars", "groups", "group_names", "ansible_fac
          "role_path", "omit", "lookup", "query", "ansible_managed", "item", "loop", "lookup"}
 # Reads that are guarded where they are used; each needs the reason it is safe.
 UNDEFINED_OK = {
-    ("alloy_collector", "gpu_exporter_available"): "set by the gpu_exporter role, which collectors.yml and onboard.yml run first; read with default(false)",
     ("alloy_collector", "gpu_exporter_listen_addr"): "gpu_exporter role default; only read inside `if gpu_exporter_available`",
     ("desk_appliance", "desk_appliance_audio_default_sink"): "optional, guarded by `is defined`",
     ("desk_appliance", "desk_appliance_audio_default_source"): "optional, guarded by `is defined`",
@@ -550,12 +690,9 @@ def check_template_vars(files):
     errs = []
     inv_vars = set()
     for k, text in files["inventory_vars"].items():
-        d = yaml.safe_load(text)
+        d = yload(text)
         if isinstance(d, dict):
             inv_vars |= set(d.get("all", {}).get("vars", {})) if "all" in d else set(d)
-    pb_names = set()
-    for text in files["playbooks"].values():
-        names_in_tasks(yaml.safe_load(text), pb_names)
     class AnyName(dict):  # Ansible adds hundreds of filters and tests; only names matter here
         def __contains__(self, k):
             return True
@@ -573,19 +710,23 @@ def check_template_vars(files):
     for role, parts in files["roles"].items():
         defined = set()
         for text in parts["vars"]:
-            defined |= set(yaml.safe_load(text) or {})
+            defined |= set(yload(text) or {})
         for text in parts["tasks"]:
-            names_in_tasks(yaml.safe_load(text), defined)
+            names_in_tasks(yload(text), defined)
         for rel, text in parts["templates"].items():
             try:
                 tree = e.parse(text)
             except jinja2.TemplateSyntaxError as ex:
                 errs.append("%s/%s does not parse: %s" % (role, rel, ex))
                 continue
+            guarded = {n.node.name for n in tree.find_all(jinja2.nodes.Filter)
+                       if n.name == "default" and isinstance(n.node, jinja2.nodes.Name)}
             for name in jinja2.meta.find_undeclared_variables(tree):
                 if name in MAGIC or name.startswith("ansible_"):
                     continue
-                if name in defined or name in inv_vars or name in pb_names:
+                # a name some playbook happens to set is not defined for every role; reading it
+                # through `| default(...)` is the way to say the template copes with it missing
+                if name in defined or name in inv_vars or name in guarded:
                     continue
                 key = (role, name)
                 seen.add(key)
@@ -607,7 +748,7 @@ def check_playbook_hosts(files):
     inv, groups = load_inventory(files["inventory"])
     known = set(groups) | members(groups, "monitored") | HOSTNAMES_OK | {"all", "localhost"}
     for pb, text in files["playbooks"].items():
-        for play in yaml.safe_load(text):
+        for play in yload(text):
             pattern = play.get("hosts")
             if pattern is None:
                 continue
@@ -635,7 +776,7 @@ FACT = re.compile(r"\bansible_(?!(?:%s)\b)\w+|\bansible_facts\b" % NONFACT)
 def check_fact_free(files):
     errs = []
     for pb, text in files["playbooks"].items():
-        for play in yaml.safe_load(text):
+        for play in yload(text):
             if play.get("gather_facts", True) is not False:
                 continue
             for r in play.get("roles", []):
@@ -656,7 +797,7 @@ REMOTE = {"network_history_db_port", "wazuh_manager_enrollment_port", "wazuh_man
 def listeners(files):
     found = {}
     for role, text in files["role_defaults"].items():
-        for k, v in (yaml.safe_load(text) or {}).items():
+        for k, v in (yload(text) or {}).items():
             if k in REMOTE or not re.search(r"listen|_port$", k):
                 continue
             port = None
@@ -668,11 +809,20 @@ def listeners(files):
                 port = int(v)
             if port:
                 found["%s.%s" % (role, k)] = port
-    central = yaml.safe_load(files["central_vars"])
+    # The central host runs every role's defaults with group_vars/all and group_vars/central on top.
+    for text in (files["all_vars"], files["central_vars"]):
+        for k, v in (yload(text) or {}).items():
+            for key in [x for x in found if x.split(".", 1)[1] == k]:
+                port = re.search(r":(\d+)$", str(v))
+                if port:
+                    found[key] = int(port.group(1))
+                elif str(v).isdigit() and int(v) > 0:
+                    found[key] = int(v)
+    central = yload(files["central_vars"])
     for k in ("prometheus_remote_write_url", "loki_write_url"):
         found["central.%s" % k] = int(re.search(r":(\d+)/", central[k]).group(1))
     found["central.alloy_syslog_listener_port"] = int(central["alloy_syslog_listener_port"])
-    found["grafana_alerting.grafana_api_url"] = int(re.search(r":(\d+)$", yaml.safe_load(
+    found["grafana_alerting.grafana_api_url"] = int(re.search(r":(\d+)$", yload(
         files["role_defaults"]["grafana_alerting"])["grafana_api_url"]).group(1))
     return found
 
@@ -709,7 +859,6 @@ def collect():
         roles[r.name] = parts
         role_text[r.name] = "\n".join(read(f) for f in sorted(r.rglob("*"))
                                       if f.is_file() and f.suffix in (".yml", ".j2", ".yaml", ".sh", ".py"))
-    alerting = REPO / "monitoring" / "grafana" / "provisioning" / "alerting"
     inv_vars = {str(f): read(f) for f in sorted((ANSIBLE / "inventory").rglob("*.yml"))
                 if f.name not in ("vault.yml", "hosts.example.yml")}
     inv_vars["example"] = read(ANSIBLE / "inventory" / "hosts.example.yml")
@@ -721,23 +870,43 @@ def collect():
         "wazuh_defaults": read(ANSIBLE / "roles/wazuh_agent/defaults/main.yml"),
         "ossec": read(ANSIBLE / "roles/wazuh_agent/templates/ossec.conf.j2"),
         "upgrade-redis": pbs["upgrade-redis.yml"],
-        "rules": {p.name: read(p) for p in sorted(alerting.glob("rules-*.yaml"))},
-        "alerting_dir_names": [p.name for p in sorted(alerting.glob("*.yaml"))],
-        "grafana_defaults": read(ANSIBLE / "roles/grafana_alerting/defaults/main.yml"),
-        "alloy_defaults": read(ANSIBLE / "roles/alloy_collector/defaults/main.yml"),
-        "loki": read(REPO / "monitoring/loki/loki-config.yml"),
         "registry_defaults": read(ANSIBLE / "roles/image_registry/defaults/main.yml"),
         "registry_vars": read(ANSIBLE / "roles/image_registry/vars/main.yml"),
         "registry_compose": read(ANSIBLE / "roles/image_registry/templates/compose.yml.j2"),
         "roles": roles,
         "role_text": role_text,
         "role_defaults": role_defaults,
+        "all_vars": read(ANSIBLE / "inventory/group_vars/all/main.yml"),
         "central_vars": read(ANSIBLE / "inventory/group_vars/central/main.yml"),
     }
 
 
+def selftest():
+    """The helpers on explicit inputs that reach every branch, so a helper that stops rejecting
+    what it must fails here instead of silently passing every playbook."""
+    cases = {
+        None: True, "": True, "all": True, "!all": False, "virtual": True, "!virtual": False,
+        ("!all", "virtual"): True, ("all", "!virtual"): False, ("!all", "network"): False, ("min",): False,
+    }
+    for subset, want in cases.items():
+        got = collects_virtual(list(subset) if isinstance(subset, tuple) else subset)
+        if got != want:
+            fail("selftest: collects_virtual(%r) = %r, want %r" % (subset, got, want))
+    for ca, want in (("", OMIT), (" ", OMIT), ("/x", "S")):
+        got = render_expr("{{ S if c | trim | length > 0 else omit }}", c=ca, S="S")
+        if got != want:
+            fail("selftest: render_expr(%r) = %r, want %r" % (ca, got, want))
+    if when_holds({"when": "c | trim | length > 0"}, c="") or not when_holds({"when": "c | trim | length > 0"}, c="x"):
+        fail("selftest: when_holds is wrong")
+    if not when_holds({}) or when_holds({"when": False}) or when_holds({"when": ["c", "not c"]}, c=True):
+        fail("selftest: when_holds is wrong for absent, false and list conditions")
+
+
 def main():
     f = collect()
+    selftest()
+    N = "Confirm this host can reach the central ingest endpoint"
+    STAGE = "Stage the private ingest CA for the reachability check"
 
     def run_pb(name, checker, pb, mutations):
         real = checker(f)
@@ -745,111 +914,126 @@ def main():
             fail("%s: %s" % (name, e))
         if real:
             return
-        for label, fn in mutations:
+        for label, fn, expect in mutations:
             m = dict(f)
             m["playbooks"] = dict(f["playbooks"])
             m["playbooks"][pb] = fn(f["playbooks"][pb])
-            if m["playbooks"][pb] == f["playbooks"][pb]:
+            if same(m["playbooks"][pb], f["playbooks"][pb]):
                 fail("%s: mutation %r changed nothing" % (name, label))
-            elif not checker(m):
-                fail("%s: mutation %r was NOT caught" % (name, label))
+            else:
+                judge(name, label, checker(m), expect)
+
+    def uri(fn):
+        return edit_task(N, lambda t: fn(t["ansible.builtin.uri"]))
 
     # #26
     run_pb("onboard ingest check uses the homelab CA", check_ingest_ca, "onboard.yml", [
-        ("no ca_path", lambda t: re.sub(r"\n\s*ca_path: .*", "", t)),
-        ("CA never staged", lambda t: drop_task(t, "Stage the private ingest CA for the reachability check")),
-        ("staged CA never removed", lambda t: drop_task(t, "Remove the staged ingest CA")),
-        ("staging reports changed", lambda t: t.replace("      changed_when: false\n      when: collector_ingest_ca_file | trim | length > 0\n\n    # THE check", "      when: collector_ingest_ca_file | trim | length > 0\n\n    # THE check", 1)),
-        ("ca_path from the wrong variable", lambda t: t.replace("ca_path: \"{{ onboard_ingest_ca_tmp if collector_ingest_ca_file", "ca_path: \"{{ onboard_ingest_ca_tmp if monitoring_domain", 1)),
+        ("no ca_path", uri(lambda u: u.pop("ca_path")), "does not pass ca_path"),
+        ("CA never staged", lambda t: drop_task(t, STAGE), "no earlier copy stages"),
+        ("staged CA never removed", lambda t: drop_task(t, "Remove the staged ingest CA"), "no later file/absent task removes"),
+        ("staging reports changed", edit_task(STAGE, lambda t: t.pop("changed_when")), "can report a change"),
+        ("ca_path from the wrong variable", uri(lambda u: u.update(ca_path=u["ca_path"].replace("collector_ingest_ca_file", "monitoring_domain"))), "does not pass ca_path"),
+        ("ca_path omitted when a CA is set (inverted test)", uri(lambda u: u.update(ca_path=u["ca_path"].replace("length > 0 else", "length == 0 else"))), "renders"),
+        ("a blank CA file name counts as set", uri(lambda u: u.update(ca_path=u["ca_path"].replace("| trim ", ""))), "renders"),
+        ("certificate validation turned off", uri(lambda u: u.update(validate_certs=False)), "validate_certs"),
+        ("staging inverted", edit_task(STAGE, lambda t: t.update(when="collector_ingest_ca_file | trim | length == 0")), "staging/removal task"),
+        ("removal always runs", edit_task("Remove the staged ingest CA", lambda t: t.pop("when")), "runs for"),
+        ("removal never runs", edit_task("Remove the staged ingest CA", lambda t: t.update(when="false")), "does not run when a CA file is configured"),
     ])
     for e in ingest_ca_matrix():
         fail("collector_ingest_ca_file matrix: " + e)
 
     # #46
     run("wazuh_rootcheck_enabled", check_rootcheck, f, [
-        ("template inverts the flag", "ossec", lambda t: t.replace("'no' if", "'yes' if").replace("else 'yes'", "else 'no'")),
-        ("string 'false' counts as true", "ossec", lambda t: t.replace("(wazuh_rootcheck_enabled | string | lower) == 'true'", "wazuh_rootcheck_enabled")),
-        ("default ignores LXC", "wazuh_defaults", lambda t: t.replace("!= 'lxc'", "!= 'kvm'")),
-        ("default breaks without the fact", "wazuh_defaults", lambda t: t.replace("(ansible_virtualization_type | default(''))", "ansible_virtualization_type")),
+        ("template inverts the flag", "ossec", lambda t: t.replace("'no' if", "'yes' if").replace("else 'yes'", "else 'no'"), "renders"),
+        ("string 'false' counts as true", "ossec", lambda t: t.replace("(wazuh_rootcheck_enabled | string | lower) == 'true'", "wazuh_rootcheck_enabled"), "wazuh_rootcheck_enabled"),
+        ("default ignores LXC", "wazuh_defaults", lambda t: t.replace("!= 'lxc'", "!= 'kvm'"), "default for virtualization"),
+        ("default breaks without the fact", "wazuh_defaults", lambda t: t.replace("(ansible_virtualization_type | default(''))", "ansible_virtualization_type"), "fails"),
     ])
+
+    def wazuh_play(fn):
+        return edit_yaml(lambda plays: [fn(pl) for pl in plays if applies_wazuh(pl)])
+
+    def via_include(pl):
+        pl["roles"] = [r for r in pl["roles"] if (r if isinstance(r, str) else r.get("role")) != "wazuh_agent"]
+        pl["gather_facts"] = False
+        pl.setdefault("tasks", []).append({"name": "x", "ansible.builtin.include_role": {"name": "wazuh_agent"}})
+
     run_pb("rootcheck default needs the virtualization fact", check_rootcheck_fact_gathered, "wazuh-agents.yml", [
-        ("play is fact-free", lambda t: t.replace("  hosts: wazuh_agents\n", "  hosts: wazuh_agents\n  gather_facts: false\n", 1)),
+        ("play is fact-free", wazuh_play(lambda pl: pl.update(gather_facts=False)), "gather_facts: false"),
+        ("gather_subset leaves out virtual", wazuh_play(lambda pl: pl.update(gather_subset=["!all"])), "gather_subset"),
+        ("gather_subset excludes virtual", wazuh_play(lambda pl: pl.update(gather_subset=["all", "!virtual"])), "gather_subset"),
+        ("role applied by include_role in a fact-free play", wazuh_play(via_include), "gather_facts: false"),
     ])
 
     # #11
+    redis_block = "Back up the persistent Redis files with Redis stopped"
+    STOP = "Stop Redis so the AOF cannot be rewritten during the copy"
+    COPY = "Copy the persistent Redis files outside their Docker volume"
+
+    def redis_task(name, fn):
+        return edit_task(name, fn)
+
+    def before_block(task):
+        return edit_yaml(lambda plays: plays[0]["tasks"].insert(0, task))
+
     run("upgrade-redis backs up with Redis stopped", check_redis, f, [
-        ("no stop before the copy", "upgrade-redis", lambda t: drop_task(t, "Stop Redis so the AOF cannot be rewritten during the copy")),
-        ("no partial-backup cleanup", "upgrade-redis", lambda t: drop_task(t, "Remove the partial backup")),
-        ("no Redis restart on failure", "upgrade-redis", lambda t: drop_task(t, "Start Redis again after the failed backup")),
-        ("failure does not fail the play", "upgrade-redis", lambda t: drop_task(t, "Stop before the image change")),
-        ("copy not guarded by creates", "upgrade-redis", lambda t: t.replace("            creates: /root/redis-pre8-backup\n", "")),
-        ("backup always re-run", "upgrade-redis", lambda t: t.replace("      when: not memory_redis_backup.stat.exists\n", "")),
-    ])
-
-    # #23
-    inj = lambda t: t.replace('runbook: "docker stats --no-stream <name>; raise the limit or fix the leak"',
-                              "runbook: \"docker inspect --format '{{.HostConfig.Memory}}' <name>\"")
-    # annotations: mutate one rules file inside the dict
-    base_rules = f["rules"]
-    for e in check_annotations(f):
-        fail("alert annotations are expandable Go templates: " + e)
-    m = dict(f)
-    m["rules"] = dict(base_rules)
-    m["rules"]["rules-containers.yaml"] = inj(base_rules["rules-containers.yaml"])
-    if m["rules"]["rules-containers.yaml"] == base_rules["rules-containers.yaml"]:
-        fail("annotation mutation changed nothing")
-    elif not check_annotations(m):
-        fail("annotations: re-introducing {{.HostConfig.Memory}} was NOT caught")
-    m["rules"]["rules-containers.yaml"] = base_rules["rules-containers.yaml"].replace(
-        "{{json .State.Health}}", "docker inspect <name>")
-    if not any("is fixed" in e for e in check_annotations(m)):
-        fail("annotations: a fixed known violation is not reported as stale")
-    run("every committed alerting file is installed", check_alerting_installed, dict(f, alerting_dir_names=f["alerting_dir_names"]), [
-        ("rules-backup.yaml unlisted", "grafana_defaults", lambda t: t.replace("  - rules-backup.yaml\n", "")),
-        ("a listed file is not committed", "grafana_defaults", lambda t: t + "  - rules-ghost.yaml\n"),
-    ])
-
-    # #39
-    run("Alloy log age inside Loki's accepted age", check_loki_age, f, [
-        ("age beyond Loki's limit", "alloy_defaults", lambda t: t.replace("alloy_loki_max_entry_age: 160h", "alloy_loki_max_entry_age: 200h")),
-        ("age at exactly the limit", "alloy_defaults", lambda t: t.replace("alloy_loki_max_entry_age: 160h", "alloy_loki_max_entry_age: 168h")),
-        ("Loki grows an override", "loki", lambda t: t + "\nlimits_config:\n  reject_old_samples_max_age: 24h\n"),
+        ("no stop before the copy", "upgrade-redis", lambda t: drop_task(t, STOP), "preceded by `docker stop redis`"),
+        ("no partial-backup cleanup", "upgrade-redis", lambda t: drop_task(t, "Remove the partial backup"), "remove the partial backup"),
+        ("no Redis restart on failure", "upgrade-redis", lambda t: drop_task(t, "Start Redis again after the failed backup"), "start Redis again"),
+        ("failure does not fail the play", "upgrade-redis", lambda t: drop_task(t, "Stop before the image change"), "fail the play"),
+        ("copy not guarded by creates", "upgrade-redis", redis_task(COPY, lambda t: t["ansible.builtin.command"].pop("creates")), "creates"),
+        ("backup always re-run", "upgrade-redis", redis_task(redis_block, lambda t: t.pop("when")), "backup block's when"),
+        ("backup guard inverted", "upgrade-redis", redis_task(redis_block, lambda t: t.update(when="memory_redis_backup.stat.exists")), "backup block's when"),
+        ("stop ignores errors (copy with Redis up)", "upgrade-redis", redis_task(STOP, lambda t: t.update(ignore_errors=True)), "ignores errors"),
+        ("copy failure swallowed (rescue never runs)", "upgrade-redis", redis_task(COPY, lambda t: t.update(failed_when=False)), "failed_when"),
+        ("stat looks at the source volume", "upgrade-redis", redis_task("Check whether the Redis backup already exists", lambda t: t["ansible.builtin.stat"].update(path="/var/lib/docker/volumes/memory_redis_data/_data")), "stat task"),
+        ("image changed by sed before the block", "upgrade-redis", before_block({"name": "x", "ansible.builtin.command": "sed -i s/redis:7/redis:8/ /root/memory/docker-compose.yml"}), "before the backup"),
+        ("Redis recreated before the block", "upgrade-redis", before_block({"name": "x", "ansible.builtin.command": "docker compose -f /root/memory/docker-compose.yml up -d redis"}), "before the backup"),
+        ("image replaced before the block", "upgrade-redis", before_block({"name": "x", "ansible.builtin.replace": {"path": "/x", "regexp": "a", "replace": "b"}}), "changes the image"),
     ])
 
     # #10
     run("registry config path matches the image major", check_registry, f, [
-        ("2.x path with a 3.x image", "registry_vars", lambda t: t.replace("/etc/distribution/config.yml", "/etc/docker/registry/config.yml")),
-        ("image back to 2.x only", "registry_defaults", lambda t: t.replace("registry:3.1.2", "registry:2.8.3")),
-        ("registry published on all interfaces", "registry_compose", lambda t: t.replace('"127.0.0.1:{{ image_registry_port }}:5000"', '"{{ image_registry_port }}:5000"')),
+        ("2.x path with a 3.x image", "registry_vars", lambda t: t.replace("/etc/distribution/config.yml", "/etc/docker/registry/config.yml"), "reads"),
+        ("image back to 2.x only", "registry_defaults", lambda t: t.replace("registry:3.1.2", "registry:2.8.3"), "reads"),
+        ("registry published on all interfaces", "registry_compose", lambda t: t.replace('"127.0.0.1:{{ image_registry_port }}:5000"', '"{{ image_registry_port }}:5000"'), "publishes ports"),
+        ("loopback line commented out, all interfaces added", "registry_compose", lambda t: t.replace('      - "127.0.0.1:{{ image_registry_port }}:5000"', '      # - "127.0.0.1:{{ image_registry_port }}:5000"\n      - "{{ image_registry_port }}:5000"'), "publishes ports"),
+        ("second mapping beside the loopback one", "registry_compose", lambda t: t.replace('      - "127.0.0.1:{{ image_registry_port }}:5000"\n', '      - "127.0.0.1:{{ image_registry_port }}:5000"\n      - "5001:5000"\n'), "publishes ports"),
+        ("port fixed instead of following the variable", "registry_compose", lambda t: t.replace('127.0.0.1:{{ image_registry_port }}:5000', '127.0.0.1:5000:5000'), "publishes ports"),
+        ("host network", "registry_compose", lambda t: t.replace("    restart: unless-stopped\n", "    restart: unless-stopped\n    network_mode: host\n"), "network_mode host"),
     ])
 
     # inventory invariants
     run("example inventory groups", check_inventory, f, [
-        ("router in tailscale_nodes", "inventory", lambda t: t.replace("tailscale_nodes:\n      hosts: {}", "tailscale_nodes:\n      hosts:\n        tailscale-router: {}")),
-        ("host in autoupdate and no_autoupdate", "inventory", lambda t: t.replace("no_autoupdate:\n      hosts: {}", "no_autoupdate:\n      hosts:\n        pi-01: {}")),
-        ("desk appliance also auto-patched", "inventory", lambda t: t.replace("      hosts: {}\n\n    autoupdate:", "      hosts:\n        server-01: {}\n\n    autoupdate:")),
-        ("unmonitored host in wazuh_agents", "inventory", lambda t: t.replace("        server-01: {}\n        workstation-01: {}\n\n    desk", "        server-01: {}\n        workstation-01: {}\n        ghost-01: {}\n\n    desk")),
-        ("two central hosts", "inventory", lambda t: t.replace("            monitor-lxc: {}\n\n    # The PostgreSQL", "            monitor-lxc: {}\n            pi-01: {}\n\n    # The PostgreSQL")),
-        ("host without monitor_role", "inventory", lambda t: t.replace("                  monitor_role: server\n", "", 1)),
+        ("router in tailscale_nodes", "inventory", lambda t: t.replace("tailscale_nodes:\n      hosts: {}", "tailscale_nodes:\n      hosts:\n        tailscale-router: {}"), "tailscale_nodes"),
+        ("host in autoupdate and no_autoupdate", "inventory", lambda t: t.replace("no_autoupdate:\n      hosts: {}", "no_autoupdate:\n      hosts:\n        pi-01: {}"), "both autoupdate and no_autoupdate"),
+        ("desk appliance also auto-patched", "inventory", lambda t: t.replace("      hosts: {}\n\n    autoupdate:", "      hosts:\n        server-01: {}\n\n    autoupdate:"), "desk_appliances patched"),
+        ("unmonitored host in wazuh_agents", "inventory", lambda t: t.replace("        server-01: {}\n        workstation-01: {}\n\n    desk", "        server-01: {}\n        workstation-01: {}\n        ghost-01: {}\n\n    desk"), "not monitored"),
+        ("two central hosts", "inventory", lambda t: t.replace("            monitor-lxc: {}\n\n    # The PostgreSQL", "            monitor-lxc: {}\n            pi-01: {}\n\n    # The PostgreSQL"), "exactly one host"),
+        ("host without monitor_role", "inventory", lambda t: t.replace("                  monitor_role: server\n", "", 1), "no monitor_role"),
     ])
     run("playbook host patterns", check_playbook_hosts, f, [
-        ("a group that does not exist", "inventory", lambda t: t.replace("    wazuh_agents:\n", "    wazuh_agentz:\n", 1)),
+        ("a group that does not exist", "inventory", lambda t: t.replace("    wazuh_agents:\n", "    wazuh_agentz:\n", 1), "is not a group"),
     ])
     run("rules-availability names every monitored host", check_availability, f, [
-        ("loop over the wrong group", "availability", lambda t: t.replace("(groups['monitored'] | sort)", "(groups['monitored'] | sort)[:-1]")),
-        ("two hosts, one label", "availability", lambda t: t.replace("hostvars[h].monitor_hostname | default(h)", "'same'")),
+        ("loop over the wrong group", "availability", lambda t: t.replace("(groups['monitored'] | sort)", "(groups['monitored'] | sort)[:-1]"), "floors"),
+        ("two hosts, one label", "availability", lambda t: t.replace("hostvars[h].monitor_hostname | default(h)", "'same'"), "floors"),
     ])
     run("templates read only defined variables", check_template_vars, f, [
         ("an undefined read", "roles", lambda r: {**r, "wazuh_agent": {**r["wazuh_agent"], "templates": {
-            **r["wazuh_agent"]["templates"], "ossec.conf.j2": r["wazuh_agent"]["templates"]["ossec.conf.j2"] + "{{ wazuh_nonexistent_var }}"}}}),
+            **r["wazuh_agent"]["templates"], "ossec.conf.j2": r["wazuh_agent"]["templates"]["ossec.conf.j2"] + "{{ wazuh_nonexistent_var }}"}}}, "wazuh_nonexistent_var"),
+        ("a name another playbook sets, read unguarded", "roles", lambda r: {**r, "wazuh_agent": {**r["wazuh_agent"], "templates": {
+            **r["wazuh_agent"]["templates"], "ossec.conf.j2": r["wazuh_agent"]["templates"]["ossec.conf.j2"] + "{{ onboard_ingest_ca_tmp }}"}}}, "onboard_ingest_ca_tmp"),
     ])
     run("fact readers in fact-free plays run setup", check_fact_free, f, [
-        ("gpu_exporter stops running setup", "role_text", lambda r: {**r, "gpu_exporter": r["gpu_exporter"].replace("ansible.builtin.setup", "ansible.builtin.ping")}),
-        ("a fact-free play's role starts reading a fact", "role_text", lambda r: {**r, "update_metrics": r["update_metrics"] + "\n{{ ansible_distribution }}"}),
+        ("gpu_exporter stops running setup", "role_text", lambda r: {**r, "gpu_exporter": r["gpu_exporter"].replace("ansible.builtin.setup", "ansible.builtin.ping")}, "never runs setup"),
+        ("a fact-free play's role starts reading a fact", "role_text", lambda r: {**r, "update_metrics": r["update_metrics"] + "\n{{ ansible_distribution }}"}, "never runs setup"),
     ])
     run("no two listeners share a port", check_ports, f, [
-        ("alloy collides with snmp_exporter", "role_defaults", lambda d: {**d, "alloy_collector": d["alloy_collector"].replace("alloy_listen_addr: 127.0.0.1:12345", "alloy_listen_addr: 127.0.0.1:9116")}),
-        ("registry on Prometheus' port", "role_defaults", lambda d: {**d, "image_registry": d["image_registry"].replace("image_registry_port: 5000", "image_registry_port: 9091")}),
+        ("alloy collides with snmp_exporter", "role_defaults", lambda d: {**d, "alloy_collector": d["alloy_collector"].replace("alloy_listen_addr: 127.0.0.1:12345", "alloy_listen_addr: 127.0.0.1:9116")}, "9116"),
+        ("registry on Prometheus' port", "role_defaults", lambda d: {**d, "image_registry": d["image_registry"].replace("image_registry_port: 5000", "image_registry_port: 9091")}, "9091"),
+        ("central group_vars move alloy onto the network_history port", "central_vars", lambda t: t + "\nalloy_listen_addr: 127.0.0.1:9091\n", "9091"),
     ])
 
     if errors:
