@@ -102,6 +102,12 @@ KNOWN_VIOLATIONS = [
                    ("docker-compose.yml", "grafana"), ("docker-compose.yml", "collector"),
                    ("docker-compose.collector.yml", "collector"))
     for what in ("memory limit", "healthcheck")
+] + [
+    dict(check="compose_privilege", file=f"monitoring/{f}", what=f"service collector {what}",
+         why="the collector reads the host's /proc, /sys and Docker state; privileged and the host PID "
+             "namespace give a compromised Alloy full control of the host")
+    for f in ("docker-compose.yml", "docker-compose.collector.yml")
+    for what in ("runs privileged", "shares the host PID namespace")
 ]
 
 fails = []
@@ -1082,6 +1088,19 @@ def compose_limits():
     return v
 
 
+def compose_privilege():
+    """No Compose service runs privileged or in the host PID namespace except the ones listed in
+    KNOWN_VIOLATIONS."""
+    found = {}
+    for fname, c in compose_files().items():
+        for svc, s in c["services"].items():
+            if s.get("privileged") in (True, "true"):
+                found[(f"monitoring/{fname}", f"service {svc} runs privileged")] = ""
+            if s.get("pid") == "host":
+                found[(f"monitoring/{fname}", f"service {svc} shares the host PID namespace")] = ""
+    return known_split("compose_privilege", found)
+
+
 def availability_rendered():
     """The availability rules are rendered by the role; they must render and hold rules, so the
     annotation, label, routing and structure checks above cover them too."""
@@ -1197,6 +1216,7 @@ def main():
     check("Alloy's log age cap is below the reject window of both Loki configs (#39)", alloy_age_under_loki_window)
     check("Prometheus retention default agrees in Compose, .env.example and the installer", prometheus_retention)
     check("every Compose service has a memory limit and a healthcheck", compose_limits)
+    check("no Compose service is privileged or shares the host PID namespace", compose_privilege)
     check("installer and Compose Prometheus configs scrape the same jobs", prometheus_jobs_match_installer)
     if fails:
         print(f"{len(fails)} of {checks} check(s) failed")

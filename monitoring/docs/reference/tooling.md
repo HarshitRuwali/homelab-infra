@@ -264,15 +264,16 @@ finite set, so a pass covers every one of them. It covers:
   tag (not `latest` or `main`), loopback `*_BIND` defaults in `.env.example`,
   every variable documented there, one Prometheus retention default in
   `docker-compose.yml`, `.env.example` and `scripts/lxc-install.sh`, and a
-  memory limit and a healthcheck on every service
+  memory limit and a healthcheck on every service, none privileged or in the
+  host PID namespace
 
 Violations the test found in the shipped files and did not fix are listed in
 `KNOWN_VIOLATIONS` in the script (file, what, why). The test prints them under
 the check, and fails with "no longer a violation: remove it" once the file is
 fixed, and fails on any other value of the same setting. Today they are the
 `{{json .State.Health}}` runbook, the Compose Prometheus retention default
-(`30d` against `7d`), and the Compose services that have no memory limit or
-healthcheck.
+(`30d` against `7d`), the Compose services that have no memory limit or
+healthcheck, and the collector that runs privileged in the host PID namespace.
 
 It needs PyYAML and Jinja2 and runs itself in a `python:3.12-slim` container
 when either is missing. `MONITORING_ROOT` and `REPO_ROOT` point it at another copy of the
