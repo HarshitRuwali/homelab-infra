@@ -229,6 +229,7 @@ media/          compose.yaml: Plex and qBittorrent behind gluetun, installer, te
 ingress/        render.sh, install.sh: Caddy and dnsmasq for https://<name>.lan
 proxmox/        pve-guest.sh: VM template, new VMs and containers
 docs-landing/   The static index page of the published docs site
+tests/           tests/run.sh runs every module's test suites (CONTRIBUTING.md, Tests)
 .github/        Workflows (docs, releases, PR checks) and the scripts they run
 CONTRIBUTING.md Commit messages, pull requests, versioning and the release flow
 release-please-config.json

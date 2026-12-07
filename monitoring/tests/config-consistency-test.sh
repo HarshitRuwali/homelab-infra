@@ -60,21 +60,30 @@ check "no dashboard refreshes at 10s or faster" \
 # Links into the install page must not use anchors that do not exist.
 check "getting-started has no install.md anchors" lacks 'install\.md#' docs/getting-started/index.md
 
-# Prometheus config is valid (needs docker; skipped if unavailable). Both the
-# Compose file and the config the installer writes into the LXC are checked.
-if command -v docker >/dev/null 2>&1 && docker image inspect prom/prometheus:v2.53.3 >/dev/null 2>&1; then
-  check "promtool accepts prometheus.yml" \
-    docker run --rm --entrypoint promtool -v "$ROOT/prometheus:/p:ro" prom/prometheus:v2.53.3 check config /p/prometheus.yml
+# Prometheus config is valid. Both the Compose file and the config the installer
+# writes into the LXC are checked, with promtool from PATH (the shared test image
+# has it) or else from the Prometheus image the Compose file pins, when docker
+# has it; skipped when neither is available.
+prom_image="$(sed -n 's/^ *image: *\(prom\/prometheus:[^ ]*\).*/\1/p' docker-compose.yml | head -n 1)"
+promtool_check() { # promtool_check <dir holding prometheus.yml>
+  if command -v promtool >/dev/null 2>&1; then
+    promtool check config "$1/prometheus.yml"
+  else
+    docker run --rm --entrypoint promtool -v "$1:/p:ro" "$prom_image" check config /p/prometheus.yml
+  fi
+}
+if command -v promtool >/dev/null 2>&1 \
+   || { [[ -n "$prom_image" ]] && command -v docker >/dev/null 2>&1 && docker image inspect "$prom_image" >/dev/null 2>&1; }; then
+  check "promtool accepts prometheus.yml" promtool_check "$ROOT/prometheus"
   promdir="$(mktemp -d)"
   chmod 0755 "$promdir"
   sed -n "/prometheus\.yml <<'EOF'/,/^EOF\$/p" scripts/lxc-install.sh | sed '1d;$d' > "$promdir/prometheus.yml"
   chmod 0644 "$promdir/prometheus.yml"
   check "installer heredoc is not empty" test -s "$promdir/prometheus.yml"
-  check "promtool accepts the installer's prometheus.yml" \
-    docker run --rm --entrypoint promtool -v "$promdir:/p:ro" prom/prometheus:v2.53.3 check config /p/prometheus.yml
+  check "promtool accepts the installer's prometheus.yml" promtool_check "$promdir"
   rm -rf "$promdir"
 else
-  echo "skip promtool check (docker image prom/prometheus:v2.53.3 not present)"
+  echo "skip promtool check (no promtool on PATH and docker image ${prom_image:-prom/prometheus} not present)"
 fi
 
 if [[ "$fails" -ne 0 ]]; then
