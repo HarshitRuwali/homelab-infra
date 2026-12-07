@@ -85,6 +85,12 @@ URL (`WAZUH_VERSION`, default `4.14`). Vendor scripts and the Greenbone Compose
 file still come from upstream and are a supply-chain trust dependency. Mutable
 upstream content is not reproducible.
 
+The VM cloud image that `provision-security-stack.sh` imports as the sec-wazuh
+and sec-scan disk follows the same rule: https only, with redirects pinned to
+https too, and verified against the SHA512SUMS list published beside it before
+it is used. A cached copy is verified again on each run. See the module
+README for the variables and limits.
+
 ## Bootstrap inputs
 
 Before installing Wazuh or CrowdSec, place these files on the intended guest

@@ -48,6 +48,9 @@ SSH_PUBKEY="${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
 LXC_TEMPLATE_FAMILY="${LXC_TEMPLATE_FAMILY:-debian-13-standard}"
 LXC_TEMPLATE="${LXC_TEMPLATE:-}"
 CLOUD_IMAGE_URL="${CLOUD_IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2}"
+# Debian publishes SHA512SUMS next to every image. The image is checked against
+# it before it can become a VM disk; override only for a mirror that does the same.
+CLOUD_IMAGE_SUMS_URL="${CLOUD_IMAGE_SUMS_URL:-${CLOUD_IMAGE_URL%/*}/SHA512SUMS}"
 # The ISO dir, not template/cache: that one is the vztmpl directory and PVE's
 # vztmpl lister only globs tar.*, so a qcow2 parked there is invisible to the
 # UI and to `pvesm list`.
@@ -282,23 +285,78 @@ ensure_lxc_template() {
   run pveam download "$STORAGE_TMPL" "$LXC_TEMPLATE"
 }
 
+# Fetch a URL over https only. This runs as root on the Proxmox host: --proto
+# alone does not stop a redirect to plain http, --proto-redir does. Downloads to
+# DEST.part first, so an interrupted transfer never leaves a truncated DEST.
+# With a third argument (a lowercase SHA-512) the file must match it before it
+# is renamed; on a mismatch the partial file is removed and the script dies.
+download_file() {
+  local url="$1" dest="$2" want="${3:-}" got
+  run curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --connect-timeout 20 --max-time 1800 --output "${dest}.part" "$url"
+  run test -s "${dest}.part"
+  if [[ -n "$want" ]]; then
+    got="$(sha512sum -- "${dest}.part" | cut -d' ' -f1)"
+    if [[ "$got" != "$want" ]]; then
+      rm -f -- "${dest}.part"
+      die "checksum mismatch for $(basename "$dest"): expected $want, got $got"
+    fi
+  fi
+  run mv -f "${dest}.part" "$dest"
+}
+
+# Prints the SHA-512 listed for file NAME in the checksum list SUMS. Exactly one
+# exact-name entry is required; otherwise it prints nothing and fails.
+published_sha512() {
+  local sums="$1" name="$2"
+  awk -v n="$name" '{ f = $2; sub(/^\*/, "", f); if (f == n && $1 ~ /^[0-9a-f]{128}$/) { print $1; c++ } } END { if (c != 1) exit 1 }' "$sums"
+}
+
 # Sets CLOUD_IMAGE_PATH rather than echoing it: this function logs, and a
 # command substitution would capture those log lines into the path.
 CLOUD_IMAGE_PATH=""
+SUMS_DIR=""
 ensure_cloud_image() {
-  local img
-  img="$CLOUD_IMAGE_CACHE/$(basename "$CLOUD_IMAGE_URL")"
-  if [[ -f "$img" ]]; then
-    ok "cloud image present: $(basename "$img")"
+  local img name want="" got
+  name="$(basename "$CLOUD_IMAGE_URL")"
+  img="$CLOUD_IMAGE_CACHE/$name"
+
+  run mkdir -p "$CLOUD_IMAGE_CACHE"
+  if (( APPLY )); then
+    SUMS_DIR="$(mktemp -d)"
+    trap '[[ -z "$SUMS_DIR" ]] || rm -rf -- "$SUMS_DIR"' EXIT
   else
+    SUMS_DIR="$CLOUD_IMAGE_CACHE"
+  fi
+  download_file "$CLOUD_IMAGE_SUMS_URL" "$SUMS_DIR/SHA512SUMS"
+  if (( APPLY )); then
+    want="$(published_sha512 "$SUMS_DIR/SHA512SUMS" "$name")" \
+      || die "$name is not listed exactly once in $CLOUD_IMAGE_SUMS_URL; refusing to use an unverifiable image"
+  fi
+
+  # A cached file is hashed again on every run: a truncated, replaced or
+  # tampered file in the cache must not become a VM disk. A bad one is removed
+  # and fetched again below.
+  if [[ -f "$img" ]]; then
+    if (( ! APPLY )); then
+      ok "cloud image present: $name (would be verified against SHA512SUMS)"
+    else
+      got="$(sha512sum -- "$img" | cut -d' ' -f1)"
+      if [[ "$got" == "$want" ]]; then
+        ok "cloud image present and verified: $name"
+      else
+        warn "cached cloud image does not match the published SHA512SUMS, removing it: $name"
+        rm -f -- "$img"
+      fi
+    fi
+  fi
+  if [[ ! -f "$img" ]]; then
     warn "cloud image missing, will download"
-    run mkdir -p "$CLOUD_IMAGE_CACHE"
-    # Download to .part, then rename. Writing straight to $img means an
-    # interrupted 339 MB transfer leaves a truncated file that the -f test
-    # above accepts forever after, so the NEXT run says "cloud image present"
-    # and then dies inside qm with "Image is not in qcow2 format".
-    run wget -q -O "${img}.part" "$CLOUD_IMAGE_URL"
-    run mv -f "${img}.part" "$img"
+    # download_file writes to .part and renames only after the checksum
+    # matches. Writing straight to $img means an interrupted 339 MB transfer
+    # leaves a truncated file that the -f test above would accept forever
+    # after, and qm then dies with "Image is not in qcow2 format".
+    download_file "$CLOUD_IMAGE_URL" "$img" "$want"
   fi
   CLOUD_IMAGE_PATH="$img"
 }
@@ -464,4 +522,5 @@ main() {
   (( APPLY )) || info "This was a dry run. Re-run with --apply to create."
 }
 
-main "$@"
+# Sourceable by the tests: main runs only when the file is executed.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
