@@ -188,7 +188,7 @@ all:
                 # The admin jump host, on the home LAN bridge (DHCP
                 # reservation). See docs/fleet/bastion.md.
                 bastion:
-                  pve_vmid: 115
+                  pve_vmid: 106
                   ansible_host: 10.0.0.105
                   ansible_user: admin
                   monitor_role: bastion

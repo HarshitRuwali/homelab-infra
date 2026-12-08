@@ -109,8 +109,11 @@ for rel in ("playbooks/bastion.yml", "inventory/group_vars/bastions/main.yml", "
     for arg in re.findall(r"--tags[ =]([A-Za-z0-9_,-]+)", text):
         if "join" in arg.split(",") and "install" not in arg.split(","):
             fail(f"{rel} shows --tags {arg}: joining needs install,join (the first run installs Tailscale)")
+# A Proxmox CLI line (qm, pct, pvesh) uses --tags for guest tags, not Ansible tags.
+PROXMOX_CLI = re.compile(r"^\s*(qm|pct|pvesh)\s")
 for rel, text in texts.items():
-    for arg in re.findall(r"--tags[ =]([A-Za-z0-9_,-]+)", text):
+    ansible_text = "\n".join(ln for ln in text.splitlines() if not PROXMOX_CLI.match(ln))
+    for arg in re.findall(r"--tags[ =]([A-Za-z0-9_,-]+)", ansible_text):
         for tag in arg.split(","):
             if tag not in code_tags | tailscale_tags | {"always"}:
                 fail(f"{rel} shows --tags {tag}, which no role of bastion.yml defines")
@@ -192,8 +195,8 @@ for group in ("bastions", "ssh_hardened", "admin_keys_targets", "admin_keys_hype
         fail(f"hosts.example.yml does not define the group {group}")
     if group.startswith("admin_keys_") and group != "admin_keys_targets" and f"`{group}`" not in doc:
         fail(f"bastion.md does not name the key group {group}")
-if not re.search(r"^\s+bastion:\n(\s+.+\n)*?\s+pve_vmid: 115", inv, re.M):
-    fail("hosts.example.yml has no bastion host with pve_vmid 115")
+if not re.search(r"^\s+bastion:\n(\s+.+\n)*?\s+pve_vmid: 106", inv, re.M):
+    fail("hosts.example.yml has no bastion host with pve_vmid 106")
 if "admin_keys_bastion_tailnet_address" not in inv:
     fail("hosts.example.yml does not show admin_keys_bastion_tailnet_address")
 group_vars = read(ANSIBLE / "inventory" / "group_vars" / "bastions" / "main.yml")

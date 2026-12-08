@@ -16,7 +16,7 @@ are the variable references.
 
 | | |
 |---|---|
-| Guest | Proxmox VM 115 `bastion` on the hypervisor |
+| Guest | Proxmox VM 106 `bastion` on the hypervisor, tag `infra`, boot order 9 (after the other infra guests) |
 | OS | Debian 13 cloud image, cloud-init user `admin` with passwordless sudo |
 | Network | the **home LAN** bridge `vmbr0`, address by DHCP reservation |
 | Tailnet | joined as `tag:bastion` |
@@ -42,7 +42,7 @@ and the work VMs. Neither is in an `admin_keys_*` group.
 | Phase | State |
 |---|---|
 | sshd hardening on the hypervisor (keys only, no passwords) | live; `sshd_hardening` renders the same file |
-| VM 115 built, running, bootstrap key from the controller | done |
+| VM 106 built, running, bootstrap key from the controller | done |
 | DHCP reservation for the VM | **pending** (owner, on the router) |
 | `bastion` role and playbook | written, **not applied** |
 | OPNsense WAN rule for the inside segments | **pending** (owner) |
@@ -131,8 +131,11 @@ On the hypervisor, with the script in `proxmox/` (every command is a dry run unt
 
 # the VM: cloud-init takes the user and key from SSH_PUBKEY (the bootstrap key)
 export SSH_PUBKEY=/root/.ssh/bastion-bootstrap.pub
-./pve-guest.sh vm --name bastion --vmid 115 --cores 2 --memory 2048 --disk 16 --bridge vmbr0 --template 9000
-./pve-guest.sh vm --name bastion --vmid 115 --cores 2 --memory 2048 --disk 16 --bridge vmbr0 --template 9000 --apply
+./pve-guest.sh vm --name bastion --vmid 106 --cores 2 --memory 2048 --disk 16 --bridge vmbr0 --template 9000
+./pve-guest.sh vm --name bastion --vmid 106 --cores 2 --memory 2048 --disk 16 --bridge vmbr0 --template 9000 --apply
+
+# the script sets no tag or boot order for a vm; the infra guests carry both
+qm set 106 --tags infra --startup order=9,up=30
 ```
 
 ## The steps
@@ -143,7 +146,7 @@ Run from `ansible/` on the current controller. Every step has a dry run (`--chec
 ### Step 1: The VM exists
 
 Done. Check: `ssh -i ~/.ssh/bastion-bootstrap admin@<address> true`.
-Rollback: `qm stop 115 && qm destroy 115` on the hypervisor.
+Rollback: `qm stop 106 && qm destroy 106` on the hypervisor.
 
 ### Step 2: Reserve the address
 

@@ -1,6 +1,6 @@
 # bastion
 
-The admin jump host: Proxmox VM 115 `bastion`, Debian 13, on the home LAN. This
+The admin jump host: Proxmox VM 106 `bastion`, Debian 13, on the home LAN. This
 role configures it. What the host is, why it is where it is, the order of the
 steps, how to check each and how to undo it are in
 [the bastion guide](../../docs/fleet/bastion.md); this page is the variable
