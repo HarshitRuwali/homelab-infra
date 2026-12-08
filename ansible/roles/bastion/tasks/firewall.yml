@@ -126,6 +126,20 @@
     - name: Confirm a new connection works
       ansible.builtin.include_tasks: firewall_confirm.yml
 
+    - name: Check the revert timer has not fired yet
+      ansible.builtin.command: "systemctl is-active {{ bastion_firewall_revert_unit }}.timer"
+      register: bastion_revert_state
+      changed_when: false
+      failed_when: false
+
+    - name: Stop if the revert already ran
+      ansible.builtin.fail:
+        msg: >-
+          The revert timer fired before the change was confirmed, so the previous
+          ruleset is back and the candidate was not kept. Something in the candidate
+          stalled the connection; read the kernel log for bastion-nft drops.
+      when: bastion_revert_state.stdout != 'active'
+
     - name: Cancel the revert timer
       ansible.builtin.command: "systemctl stop {{ bastion_firewall_revert_unit }}.timer"
       changed_when: true

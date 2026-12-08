@@ -44,6 +44,16 @@ table inet {{ bastion_nft_table }} {
         ct state invalid drop
         ct state established,related accept
 
+        # Replies of the SSH sessions the input chain admits. A session that
+        # was open before this table loaded (Ansible's own, when the ruleset is
+        # first applied) is unknown to conntrack, so its first packet out is
+        # classified new, not established; without these two rules it is
+        # dropped and the session hangs until the revert timer fires.
+        oifname "{{ bastion_tailscale_interface }}" tcp sport 22 accept
+{% if bastion_ssh_sources | length > 0 %}
+        ip daddr { {{ bastion_ssh_sources | join(', ') }} } tcp sport 22 accept
+{% endif %}
+
         # DHCP renewals, ping out, and IPv6 neighbour discovery. There is no
         # DHCPv6 and no MLD rule on purpose: the host has a link-local IPv6
         # address only, runs no DHCPv6 client, and nothing in the fleet is

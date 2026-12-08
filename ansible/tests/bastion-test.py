@@ -356,6 +356,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     inp, out = chain(ruleset, "input"), chain(ruleset, "output")
     check(re.search(r"type filter hook input priority 0; policy drop;", inp) is not None, "input chain must have policy drop")
+    # SSH replies must leave whether or not conntrack saw the session start: the
+    # first apply runs over a session opened before the table existed.
+    est = out.find("ct state established,related accept")
+    ts_if = wb.value(BASTION, "bastion_tailscale_interface")
+    for rule in ('oifname "%s" tcp sport 22 accept' % ts_if,
+                 "ip daddr { %s } tcp sport 22 accept" % ", ".join(wb.value(BASTION, "bastion_ssh_sources"))):
+        pos = out.find(rule)
+        check(pos != -1, "output must let SSH replies out: %s" % rule)
+    check("tcp sport 22 accept" not in out.replace('oifname "%s" tcp sport 22 accept' % ts_if, "").replace(
+        "ip daddr { %s } tcp sport 22 accept" % ", ".join(wb.value(BASTION, "bastion_ssh_sources")), ""),
+        "no other output rule may accept tcp sport 22")
     check(re.search(r"type filter hook output priority 0; policy drop;", out) is not None, "output chain must have policy drop")
     check("ct state established,related accept" in inp and "ct state established,related accept" in out,
           "both chains must accept established,related")
@@ -472,7 +483,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Firewall step order: guard, save the restore point, arm, load, fresh connection, cancel, persist.
     names_in_order("bastion", "firewall.yml", [
         "Render the candidate ruleset and check it with nft -c", "Refuse to run inside a revert window", "Save what to restore",
-        "Arm the revert timer", "Load the candidate ruleset", "Confirm a new connection works", "Cancel the revert timer",
+        "Arm the revert timer", "Load the candidate ruleset", "Confirm a new connection works",
+        "Check the revert timer has not fired yet", "Stop if the revert already ran", "Cancel the revert timer",
         "Persist the ruleset for the next boot"])
     names_in_order("bastion", "firewall_confirm.yml", ["Drop the old connection so the next one is a new session", "Wait for a new connection"])
     window = task_by_name("bastion", "firewall.yml", "Refuse to run inside a revert window")
