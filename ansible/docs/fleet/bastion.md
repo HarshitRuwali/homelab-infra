@@ -78,15 +78,21 @@ The inside segments are reached from the home LAN through OPNsense's home-LAN
 address. Add one pass rule on the **WAN** interface (the home-LAN side):
 
 - source: the bastion's LAN address
-- destination: the inside fleet hosts (an alias of their addresses)
+- destination: the inside fleet hosts that the bastion reaches by their inside
+  address (an alias of those addresses; a host it reaches by a home-LAN or
+  tailnet address needs no entry)
 - protocol and port: TCP, 22
 - no other port, no other source
+- advanced options: **Disable reply-to** checked. OPNsense adds `reply-to <WAN
+  gateway>` to every pass rule on an interface that has a gateway, so without it
+  the replies to the bastion are sent to the home router instead of straight
+  back, and the router sees only half of each connection.
 
-Check that **Block private networks** is not enabled on that interface, or it
-drops the rule's traffic before it is evaluated (unverified here: the setting was
-not read). The inside hosts reply through OPNsense, their own gateway, so no NAT
-rule is needed or wanted: the `from=` pin depends on the bastion's address
-arriving unchanged.
+**Block private networks** must stay off on that interface, or it drops the
+rule's traffic before it is evaluated (read from `config.xml` on 2026-12-08: off,
+and **Block bogon networks** off too). The inside hosts reply through OPNsense,
+their own gateway, so no NAT rule is needed or wanted: the `from=` pin depends on
+the bastion's address arriving unchanged.
 
 ### Tailscale policy
 
