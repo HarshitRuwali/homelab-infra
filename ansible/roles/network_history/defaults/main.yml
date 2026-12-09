@@ -106,6 +106,7 @@ network_history_hermes_skill_dir: .hermes/skills
 #   network_history_backup_enabled: true
 #   network_history_backup_ssh_dest: harshit@100.83.72.78
 #   network_history_backup_ssh_host_fingerprint: SHA256:...
+#   network_history_backup_ssh_from: [<this host's address as cloud-services sees it>]
 # Turning it off again (the flag false on a client host) removes the units and the metrics file.
 # Runs on the client host (tasks/backup.yml, needs network_history_client_enabled):
 # the memory LXC cannot reach cloud-services, and this host can reach both. A
@@ -140,9 +141,17 @@ network_history_backup_random_delay: 15min
 network_history_backup_ssh_dest: ""
 network_history_backup_ssh_host_fingerprint: ""
 network_history_backup_ssh_port: 22
-# The service runs as root, so the key is named explicitly (IdentitiesOnly). The deploy fails when the
-# file does not exist. To use a key made only for this copy, see ansible/docs/reference/playbooks.md.
-network_history_backup_ssh_key: "{{ network_history_client_home }}/.ssh/infra-worker"
+# The key the root-run service uses (IdentitiesOnly). The role generates it (ed25519, no passphrase) when
+# the file is missing and never replaces an existing one. It is authorised on cloud-services for one
+# forced command only, the receiver below, and only from network_history_backup_ssh_from. To use a key
+# you made yourself, point this at it; the role still authorises its .pub.
+network_history_backup_ssh_key: /etc/net-history-backup/id_ed25519
+# REQUIRED when enabled: the source addresses (IPv4 or IPv4 CIDR) cloud-services sees this host connect
+# from, written into from="..." on the authorised key. Never 0.0.0.0/0.
+#   network_history_backup_ssh_from: [100.100.10.20]
+network_history_backup_ssh_from: []
+# The forced command installed on cloud-services (root:root 0755). It accepts only "<dump name> <sha256>".
+network_history_backup_receiver: /usr/local/libexec/net-history-receive
 # Inventory name of that host, where the directory below is created, and the directory
 # s3-backup is told to include (EXTRA_BACKUP_PATHS in /etc/s3-backup/backup.env there).
 network_history_backup_remote_host: cloud-services

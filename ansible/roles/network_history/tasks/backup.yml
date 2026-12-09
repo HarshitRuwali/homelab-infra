@@ -13,7 +13,11 @@
           - network_history_client_enabled | bool
           - network_history_backup_ssh_dest is match('^[A-Za-z0-9._-]+@[A-Za-z0-9._:-]+$')
           - network_history_backup_ssh_host_fingerprint is match('^SHA256:[A-Za-z0-9+/]+$')
-          - network_history_backup_ssh_key | length > 0
+          - network_history_backup_ssh_key is match('^/[A-Za-z0-9_./-]+$')
+          - network_history_backup_receiver is match('^/[A-Za-z0-9_./-]+$')
+          - network_history_backup_ssh_from is sequence
+          - network_history_backup_ssh_from is not string
+          - network_history_backup_ssh_from | length > 0
           - network_history_backup_remote_dir is match('^/[A-Za-z0-9_./-]+$')
           - network_history_backup_remote_incoming_dir is match('^/[A-Za-z0-9_./-]+$')
           - network_history_backup_remote_incoming_dir != network_history_backup_remote_dir
@@ -26,24 +30,28 @@
           and image), network_history_backup_ssh_dest (user@host), network_history_backup_ssh_host_fingerprint
           (SHA256:... of the cloud-services ed25519 host key), absolute paths with only letters, digits and
           ._/- in them (the incoming directory must be outside the destination directory, so an interrupted
-          copy is never backed up), and keep counts of at least 1.
+          copy is never backed up), and keep counts of at least 1. network_history_backup_ssh_from is the
+          list of source addresses cloud-services sees this host connect from.
         quiet: true
 
-    # A dedicated key is supported by pointing network_history_backup_ssh_key at it; say so
-    # clearly instead of letting the first nightly run fail on a missing file.
-    - name: Check that the SSH key exists
-      ansible.builtin.stat:
-        path: "{{ network_history_backup_ssh_key }}"
-      register: nh_backup_key
-
-    - name: Fail if the SSH key is missing
-      ansible.builtin.fail:
-        msg: >-
-          network_history_backup_ssh_key {{ network_history_backup_ssh_key }} does not exist on
-          {{ inventory_hostname }}. Create it (ssh-keygen -t ed25519 -N '' -f {{ network_history_backup_ssh_key }}),
-          authorise its .pub on the cloud-services user, or point the variable at an existing key.
-          A key restricted to this copy is described in ansible/docs/reference/playbooks.md.
-      when: not nh_backup_key.stat.exists
+    # Written into from="..." on the authorised key, so each entry must be a plain IPv4 address or
+    # IPv4 CIDR. A /0 would allow every source and is refused.
+    - name: Refuse a source list that is not IPv4 addresses or CIDRs
+      ansible.builtin.assert:
+        that:
+          - item is string
+          - item is match(nh_backup_ipv4_regex)
+          - not (item is match('^.*/0$'))
+          - item != '0.0.0.0'
+        fail_msg: >-
+          network_history_backup_ssh_from entry {{ item | string | quote }} is not an IPv4 address or IPv4 CIDR
+          (for example 100.100.10.20 or 192.168.1.0/24); /0 and 0.0.0.0 are refused.
+        quiet: true
+      loop: "{{ network_history_backup_ssh_from }}"
+      vars:
+        nh_backup_ipv4_regex: '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(/(3[0-2]|[12]?[0-9]))?$'
+      loop_control:
+        label: "{{ item | string }}"
 
     - name: Ensure the backup directories exist
       ansible.builtin.file:
@@ -62,6 +70,36 @@
         owner: root
         group: root
         mode: "0755"
+
+    # The dedicated key. Generated once, never replaced: creates: makes a second run a no-op
+    # and keeps an existing key (also one the operator pointed the variable at).
+    - name: Generate the backup SSH key when it is missing
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -t
+          - ed25519
+          - -N
+          - ""
+          - -C
+          - "net-history-backup@{{ inventory_hostname }}"
+          - -f
+          - "{{ network_history_backup_ssh_key }}"
+        creates: "{{ network_history_backup_ssh_key }}"
+
+    - name: Set the owner and mode of the backup SSH key
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ network_history_backup_ssh_key }}", mode: "0600" }
+        - { path: "{{ network_history_backup_ssh_key }}.pub", mode: "0644" }
+      loop_control:
+        label: "{{ item.path }}"
+      when: not ansible_check_mode
 
     # The host key is pinned, not trusted on first use. ssh-keyscan only fetches
     # the key; it is written to known_hosts only when its fingerprint is exactly
@@ -156,6 +194,47 @@
         - "{{ network_history_backup_remote_dir }}"
         - "{{ network_history_backup_remote_incoming_dir }}"
       delegate_to: "{{ network_history_backup_remote_host }}"
+
+    # The receiver is the only command the backup key may run there (forced command below).
+    - name: Create the receiver directory on cloud-services
+      ansible.builtin.file:
+        path: "{{ network_history_backup_receiver | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      delegate_to: "{{ network_history_backup_remote_host }}"
+
+    - name: Install the receiver on cloud-services
+      ansible.builtin.template:
+        src: net-history-receive.sh.j2
+        dest: "{{ network_history_backup_receiver }}"
+        owner: root
+        group: root
+        mode: "0755"
+        validate: /bin/sh -n %s
+      delegate_to: "{{ network_history_backup_remote_host }}"
+
+    # The private key never leaves this host: only the .pub is read. Absent in --check mode
+    # on a first run (the key is not generated there), so the authorisation is skipped then.
+    - name: Read the backup public key
+      ansible.builtin.slurp:
+        src: "{{ network_history_backup_ssh_key }}.pub"
+      register: nh_backup_pub
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    # Never exclusive: the user's other keys stay. restrict turns off forwarding, the pty and
+    # ~/.ssh/rc; from limits the source; command forces the receiver whatever the client asks for.
+    - name: Authorise the backup key on cloud-services for the receiver only
+      ansible.posix.authorized_key:
+        user: "{{ network_history_backup_ssh_dest.split('@')[0] }}"
+        key: "{{ nh_backup_pub.content | b64decode | trim }}"
+        comment: "net-history-backup@{{ inventory_hostname }}"
+        key_options: 'restrict,from="{{ network_history_backup_ssh_from | join(",") }}",command="{{ network_history_backup_receiver }}"'
+        exclusive: false
+        state: present
+      delegate_to: "{{ network_history_backup_remote_host }}"
+      when: nh_backup_pub.content is defined
 
     - name: Check that s3-backup is told to include that directory
       ansible.builtin.shell: |

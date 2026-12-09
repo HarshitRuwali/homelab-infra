@@ -10,9 +10,10 @@
 #   2. pg_restore --list and pg_restore -f /dev/null (which decodes every data block) on the
 #      finished file, in the same image.
 #   3. keep the newest N dumps locally.
-#   4. stream the dump to cloud-services over SSH into a part file in a directory that
-#      s3-backup does not back up, check its sha256 there, move it into place and keep
-#      the newest M. Part files older than a day are removed. One SSH session, no sudo.
+#   4. stream the dump to cloud-services over SSH with a key that is authorised there for
+#      one forced command, net-history-receive, and sends only "<name> <sha256>". The receiver
+#      writes a part file in a directory that s3-backup does not back up, checks the sha256,
+#      moves it into place and keeps the newest M. One SSH session, no sudo.
 #   5. write the net_history_backup_* metrics for Alloy's textfile collector.
 #
 # The password never reaches an argument list or the environment of any process:
@@ -41,7 +42,6 @@ SSH_KEY={{ network_history_backup_ssh_key | quote }}
 SSH_PORT={{ network_history_backup_ssh_port | quote }}
 SSH_KNOWN_HOSTS={{ network_history_backup_config_dir }}/known_hosts
 REMOTE_DIR={{ network_history_backup_remote_dir | quote }}
-REMOTE_INCOMING={{ network_history_backup_remote_incoming_dir | quote }}
 REMOTE_KEEP={{ network_history_backup_remote_keep | quote }}
 
 # Who the container runs as (nobody): it only needs to read the pgpass file, which
@@ -169,26 +169,19 @@ verify_dump() {
 
 # ---- off-site copy -------------------------------------------------------------------
 offsite_copy() {
-  local file="$1" name sum script
+  local file="$1" name sum
   name="$(basename "$file")"
   sum="$(sha256sum "$file")"
   sum="${sum%% *}"
-  # One line of POSIX sh, run by the remote login shell. The part file lives in
-  # REMOTE_INCOMING, outside every directory s3-backup backs up, so an interrupted
-  # copy is never uploaded; only a matching sha256 is moved into place (same
-  # filesystem, so the move is atomic). Part files older than a day are removed,
-  # then the newest REMOTE_KEEP dumps are kept.
-  script="set -eu; umask 077; d=$REMOTE_DIR; i=$REMOTE_INCOMING; t=\"\$i/$name.part\"; "
-  script+="find \"\$i\" -maxdepth 1 -type f -name '*.part' -mmin +1440 -delete; "
-  script+="trap 'rm -f \"\$t\"' EXIT; cat > \"\$t\"; "
-  script+="[ \"\$(sha256sum \"\$t\" | cut -d' ' -f1)\" = $sum ] || { echo 'checksum mismatch after copy' >&2; exit 1; }; "
-  script+="mv -f \"\$t\" \"\$d/$name\"; "
-  script+="ls -1 \"\$d\" | grep -E '$NAME_REGEX' | sort | head -n -$REMOTE_KEEP | while read -r f; do rm -f \"\$d/\$f\"; done"
+  # The remote command is only "<name> <sha256>" and the dump is stdin. The key is
+  # authorised on cloud-services with a forced command (net-history-receive), which
+  # ignores the command line except to read these two fields: it writes a part file
+  # outside every backed-up path, checks the sha256, moves it into place and prunes.
   ssh -F /dev/null -i "$SSH_KEY" -p "$SSH_PORT" \
     -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no \
     -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null \
     -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o LogLevel=ERROR \
-    "$SSH_DEST" "sh -c $(printf '%q' "$script")" < "$file"
+    "$SSH_DEST" "$name $sum" < "$file"
 }
 
 main() {

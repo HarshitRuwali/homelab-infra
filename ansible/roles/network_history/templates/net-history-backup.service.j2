@@ -20,8 +20,8 @@ IOSchedulingClass=idle
 RuntimeDirectory=net-history-backup
 RuntimeDirectoryMode=0700
 
-# Root is needed for the docker socket and to read the SSH key. The home is
-# read-only (the key and the reader password live there); nothing but the dump
+# Root is needed for the docker socket and to read the SSH key (/etc/net-history-backup, root
+# only). The home is read-only (the reader password lives there); nothing but the dump
 # directory and the textfile directory is writable.
 NoNewPrivileges=true
 ProtectSystem=strict

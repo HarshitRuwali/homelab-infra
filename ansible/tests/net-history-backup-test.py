@@ -16,8 +16,10 @@ Checks:
   * tasks/backup.yml: units, script and the pinned known_hosts are installed only inside
     the block guarded by network_history_backup_enabled; only a client host that has it off
     gets the removal block (units, script and metrics file), so other hosts never need sudo;
-    the metrics are seeded with the deploy time once (never overwritten); a missing SSH key
-    fails the deploy; the incoming directory must be outside the destination; the playbook runs it; the host key is only written after an assert
+    the metrics are seeded with the deploy time once (never overwritten); the dedicated SSH key is
+    generated only when missing (creates:), the receiver is installed on cloud-services and the
+    key is authorised there (not exclusive) with restrict,from=...,command=<receiver>, the from list
+    is validated; the incoming directory must be outside the destination; the playbook runs it; the host key is only written after an assert
     against the pinned fingerprint; the destination directory is created on the
     cloud-services host; the whole role stays fact-free
   * templates: the Managed header, bash -n, the unit hardening, the timer fires, with its
@@ -31,6 +33,10 @@ Checks:
     ssh with BatchMode, IdentitiesOnly, strict host-key checking against the pinned file,
     checks the sha256 on the far side, keeps the newest M there; the metrics file for a
     good run, a failed dump and a failed copy (the last success timestamp survives)
+  * receiver (templates/net-history-receive.sh.j2), run locally against temp directories: a good
+    "<name> <sha256>" places the file and prunes to N; a wrong sha leaves nothing; malformed requests
+    (extra or missing field, metacharacters, traversal, bad name, bad sha, empty) write nothing;
+    old part files are cleaned; the client sends exactly "<name> <sha256>" and no shell script
   * real PostgreSQL: pg_dump -Fc --schema=net as the real reader role works under its
     30 s statement_timeout and read-only sessions, pg_restore --list verifies it, the
     dump contains no other database's data, and both documented restores work
@@ -111,6 +117,10 @@ check(DEFAULTS["network_history_backup_dir"] == "/var/backups/net-history", "def
 check(DEFAULTS["network_history_backup_remote_dir"] == "/var/lib/s3-backup/extra/net-history", "default remote directory")
 check(DEFAULTS["network_history_backup_ssh_dest"] == "" and DEFAULTS["network_history_backup_ssh_host_fingerprint"] == "",
       "the destination and the pinned fingerprint have no default (they are required when enabled)")
+check(DEFAULTS["network_history_backup_ssh_key"] == "/etc/net-history-backup/id_ed25519", "the dedicated key lives next to the pinned known_hosts")
+check(DEFAULTS["network_history_backup_ssh_from"] == [], "the source list has no default (required when enabled)")
+check(DEFAULTS["network_history_backup_receiver"] == "/usr/local/libexec/net-history-receive", "default receiver path")
+check("infra-worker" not in (ROLE / "defaults" / "main.yml").read_text(), "the fleet key is not referenced by the role defaults")
 variables_md = (ANSIBLE / "docs" / "reference" / "variables.md").read_text()
 for name in BK:
     check("`" + name + "`" in variables_md, name + " has no row in docs/reference/variables.md")
@@ -127,7 +137,7 @@ def walk(blocks):
 
 
 def module(t):
-    return next(k for k in t if k.startswith("ansible.builtin."))
+    return next(k for k in t if k.startswith(("ansible.builtin.", "ansible.posix.")))
 
 
 install, removal = tasks[0], tasks[1]
@@ -145,9 +155,44 @@ if seed:
     m_seed = re.search(r"^net_history_backup_last_success_timestamp_seconds (\d+)$", body, re.M)
     check(m_seed and abs(int(m_seed.group(1)) - time.time()) < 60, "the seed carries the deploy time as the last success: %r" % body)
     check("last_run_success" not in body, "the seed does not claim a run happened")
-check(any(m == "ansible.builtin.stat" and "network_history_backup_ssh_key" in str(t[m].get("path")) for m, t in installed)
-      and any(m == "ansible.builtin.fail" and "network_history_backup_ssh_key" in str(t) and "not nh_backup_key.stat.exists" in str(t.get("when")) for m, t in installed),
-      "a missing SSH key fails the deploy with a message")
+keygen = next((t for m, t in installed if m == "ansible.builtin.command" and "ssh-keygen" in str(t[m].get("argv")) and "-l" not in t[m]["argv"]), None)
+check(keygen is not None and "network_history_backup_ssh_key" in str(keygen["ansible.builtin.command"].get("creates"))
+      and "ed25519" in keygen["ansible.builtin.command"]["argv"] and "" in keygen["ansible.builtin.command"]["argv"],
+      "the key is generated (ed25519, empty passphrase) only when missing (creates:), never regenerated")
+check(not any(m == "ansible.builtin.stat" and "ssh_key" in str(t) for m, t in installed), "no stat/fail on a missing key any more: the role makes it")
+perm = next((t for m, t in installed if m == "ansible.builtin.file" and "ssh_key" in str(t.get("loop"))), None)
+check(perm is not None and "0600" in str(perm["loop"]) and "0644" in str(perm["loop"]) and perm["ansible.builtin.file"].get("owner") == "root",
+      "the private key is root 0600 and the .pub 0644")
+slurp = next((t for m, t in [(k, x) for x in walk(install["block"]) for k in x if k == "ansible.builtin.slurp"]), None)
+check(slurp is not None and str(slurp["ansible.builtin.slurp"]["src"]).endswith(".pub"), "only the public key is read from the client")
+auth = next((t for x in walk(install["block"]) for k, t in [(k, x) for k in x if k == "ansible.posix.authorized_key"]), None)
+check(auth is not None, "the key is authorised with ansible.posix.authorized_key")
+if auth:
+    a_ = auth["ansible.posix.authorized_key"]
+    check(a_.get("key_options") == 'restrict,from="{{ network_history_backup_ssh_from | join(",") }}",command="{{ network_history_backup_receiver }}"',
+          "authorized_key options are exactly restrict,from=\"<addresses>\",command=\"<receiver>\": %r" % a_.get("key_options"))
+    check(a_.get("exclusive") in (False, None) and a_.get("exclusive") is not True, "authorized_key is never exclusive")
+    check(a_.get("comment") == "net-history-backup@{{ inventory_hostname }}", "the key comment names the client host")
+    check("network_history_backup_remote_host" in str(auth.get("delegate_to")), "the key is authorised on the remote host")
+    check("network_history_backup_ssh_dest.split('@')[0]" in str(a_.get("user")), "authorised for the user of ssh_dest")
+    opts = jenv().from_string(a_["key_options"]).render(**resolved(network_history_backup_ssh_from=["198.51.100.4", "10.0.0.0/24"]))
+    check(opts == 'restrict,from="198.51.100.4,10.0.0.0/24",command="/usr/local/libexec/net-history-receive"', "rendered options: " + opts)
+recv_task = next((t for m, t in installed if m == "ansible.builtin.template" and t[m].get("src") == "net-history-receive.sh.j2"), None)
+check(recv_task is not None and "network_history_backup_remote_host" in str(recv_task.get("delegate_to"))
+      and recv_task["ansible.builtin.template"].get("mode") == "0755" and recv_task["ansible.builtin.template"].get("owner") == "root",
+      "the receiver is installed on cloud-services, root 0755")
+# the from list is validated: every entry IPv4 or IPv4 CIDR, never /0
+from_assert = next((t for m, t in installed if m == "ansible.builtin.assert" and "ssh_from" in str(t) and "loop" in t), None)
+check(from_assert is not None, "every entry of network_history_backup_ssh_from is validated")
+check("ssh_from | length > 0" in str(install["block"][0]), "the main assert requires a non-empty from list")
+if from_assert:
+    rx = re.compile(from_assert["vars"]["nh_backup_ipv4_regex"])
+    for good in ("100.100.10.20", "192.168.1.0/24", "10.0.0.1/32"):
+        check(rx.match(good) and not good.endswith("/0"), "from entry accepted: " + good)
+    for bad in ("0.0.0.0/0", "10.0.0.0/0", "300.1.1.1", "10.0.0.1/33", "host.example", "10.0.0.1,10.0.0.2", '10.0.0.1"', "::1", "10.0.0", ""):
+        ok = rx.match(bad) and not bad.endswith("/0")
+        check(not ok, "from entry refused: %r" % bad)
+    check("/0" in str(from_assert["ansible.builtin.assert"]["that"]) and "0.0.0.0" in str(from_assert["ansible.builtin.assert"]["that"]), "the assert names the /0 and 0.0.0.0 refusals")
 check("network_history_backup_remote_incoming_dir" in str(install["block"][0]), "the assert covers the incoming directory")
 inc = DEFAULTS["network_history_backup_remote_incoming_dir"]
 check(not (inc + "/").startswith(DEFAULTS["network_history_backup_remote_dir"] + "/") and inc != DEFAULTS["network_history_backup_remote_dir"],
@@ -236,6 +281,7 @@ def make_env(name, **extra):
     script = root / "net-history-backup"
     script.write_text(render("net-history-backup.sh.j2", **params))
     script.chmod(0o755)
+    (root / "receive").write_text(render("net-history-receive.sh.j2", **params))
     (root / "bin" / "docker").write_text(FAKE_DOCKER)
     (root / "bin" / "ssh").write_text(FAKE_SSH)
     for b in ("docker", "ssh"):
@@ -245,7 +291,7 @@ def make_env(name, **extra):
 
 def run_script(root, script, env_extra=None, args=()):
     env = {"PATH": "%s:/usr/bin:/bin" % (root / "bin"), "HOME": str(root), "FAKE_LOG": str(root / "calls.log"),
-           "FAKE_ENVLOG": str(root / "env.log"), "RUNTIME_DIRECTORY": str(root / "run"), "TMPDIR": str(root / "run")}
+           "FAKE_ENVLOG": str(root / "env.log"), "FAKE_RECEIVER": str(root / "receive"), "RUNTIME_DIRECTORY": str(root / "run"), "TMPDIR": str(root / "run")}
     env.update(env_extra or {})
     return subprocess.run(["bash", str(script)] + list(args), env=env, capture_output=True, text=True)
 
@@ -285,7 +331,9 @@ FAKE_SSH = r'''#!/bin/bash
 { printf '%s\x1f' "$@"; echo; } >> "$FAKE_LOG.ssh"
 [[ -n "${FAKE_SSH_FAIL:-}" ]] && { echo "ssh: connect: refused" >&2; exit 255; }
 last="${@: -1}"
-if [[ -n "${FAKE_SSH_CORRUPT:-}" ]]; then { cat; echo junk; } | /bin/sh -c "$last"; else /bin/sh -c "$last"; fi
+# sshd runs the forced command (the receiver) with the client's command in SSH_ORIGINAL_COMMAND.
+export SSH_ORIGINAL_COMMAND="$last"
+if [[ -n "${FAKE_SSH_CORRUPT:-}" ]]; then { cat; echo junk; } | /bin/sh "$FAKE_RECEIVER"; else /bin/sh "$FAKE_RECEIVER"; fi
 '''
 
 
@@ -367,7 +415,9 @@ for o in ("IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=yes", "P
 check("-F /dev/null" in opts and ("-i " + str(root / "key")) in opts, "ssh ignores root's config and names the key")
 check(("UserKnownHostsFile=" + str(root / "cfg" / "known_hosts")) in opts, "ssh trusts only the pinned known_hosts file")
 check("agent@203.0.113.7" in ssh and len([c for c in calls(root, ".ssh")]) == 1, "one ssh session to the destination")
-check(ssh and ssh[-1].startswith("sh -c "), "the remote command is one sh -c")
+check(dumps and ssh and ssh[-1] == "%s %s" % (dumps[0].name, __import__("hashlib").sha256(dumps[0].read_bytes()).hexdigest()),
+      "the remote command is exactly '<name> <sha256>': %r" % (ssh[-1:] ,))
+check("sh -c" not in src and "REMOTE_INCOMING" not in src, "the client no longer builds a remote shell script")
 
 # 4b. remote retention: 14 kept, newest first
 root, script = make_env("remote-prune", network_history_backup_remote_keep=4)
@@ -429,13 +479,109 @@ r = run_script(root, script)
 check(r.returncode == 0, "run with an incoming directory: " + r.stderr[-300:])
 check(not old.exists() and fresh.exists(), "a part file older than a day is pruned, a fresh one is left")
 check(not [p for p in (root / "remote").iterdir() if p.name.endswith(".part") or p.name.startswith(".")], "no part file is ever left in the destination directory")
-ssh_cmd = calls(root, ".ssh")[0][-1]
-check("/incoming/" in ssh_cmd or "incoming" in ssh_cmd, "the remote command writes its part file into the incoming directory")
-dest_part = [m for m in re.findall(r't=\\\"[^;]*', ssh_cmd)]
-check(not any(str(root / "remote") in x for x in dest_part), "the part file path is not under the destination directory")
 root, script = make_env("incoming3")
 r = run_script(root, script, {"FAKE_SSH_CORRUPT": "1"})
 check(r.returncode != 0 and not list((root / "incoming").iterdir()), "after a failed copy the part file is removed from the incoming directory")
+
+# 4j. the receiver, executed locally against temp directories (what sshd runs as the forced command)
+import hashlib
+
+RECV_NAME = "net_history-20260301T000000Z.dump"
+
+
+def recv_env(name, **extra):
+    root = TMP / name
+    for d in ("remote", "incoming"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    f = root / "receive"
+    f.write_text(render("net-history-receive.sh.j2", network_history_backup_remote_dir=str(root / "remote"),
+                        network_history_backup_remote_incoming_dir=str(root / "incoming"), **extra))
+    return root, f
+
+
+def recv_run(root, f, request, data=b"payload-bytes\n"):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(root)}
+    if request is not None:
+        env["SSH_ORIGINAL_COMMAND"] = request
+    return subprocess.run(["/bin/sh", str(f)], input=data, env=env, capture_output=True)
+
+
+def tree(root):
+    return sorted(str(p.relative_to(root)) for d in ("remote", "incoming") for p in (root / d).rglob("*"))
+
+
+rsrc = render("net-history-receive.sh.j2")
+check(subprocess.run(["/bin/sh", "-n"], input=rsrc.encode(), capture_output=True).returncode == 0, "the receiver has a syntax error")
+check("{{" not in rsrc and "{%" not in rsrc and re.search(r"^set -eu$", rsrc, re.M) and "umask 077" in rsrc, "the receiver is strict and private, no Jinja left")
+check("sudo" not in rsrc, "the receiver needs no sudo")
+good = b"payload-bytes\n"
+gsum = hashlib.sha256(good).hexdigest()
+
+root, f = recv_env("recv-good", network_history_backup_remote_keep=3)
+for n in range(1, 6):
+    (root / "remote" / ("net_history-202602%02dT000000Z.dump" % n)).write_text("old")
+(root / "remote" / "unrelated.txt").write_text("keep")
+r = recv_run(root, f, "%s %s" % (RECV_NAME, gsum), good)
+left = sorted(p.name for p in (root / "remote").iterdir())
+check(r.returncode == 0, "receiver accepts a good request: %r" % r.stderr)
+check((root / "remote" / RECV_NAME).is_file() and (root / "remote" / RECV_NAME).read_bytes() == good, "the dump is placed byte for byte")
+check([n for n in left if n.endswith(".dump")] == ["net_history-20260204T000000Z.dump", "net_history-20260205T000000Z.dump", RECV_NAME],
+      "the receiver keeps exactly the newest 3: %s" % left)
+check("unrelated.txt" in left and not list((root / "incoming").iterdir()), "other names stay, no part file is left")
+check((root / "remote" / RECV_NAME).exists() and stat.S_IMODE(os.stat(root / "remote" / RECV_NAME).st_mode) == 0o600, "the placed dump is 0600")
+
+root, f = recv_env("recv-badsum")
+r = recv_run(root, f, "%s %s" % (RECV_NAME, "0" * 64), good)
+check(r.returncode != 0 and b"checksum mismatch" in r.stderr, "a wrong sha256 is refused")
+check(tree(root) == [], "a wrong sha256 leaves no file and no part file: %s" % tree(root))
+
+rejects = {
+    "extra field": "%s %s extra" % (RECV_NAME, gsum),
+    "missing sha": RECV_NAME,
+    "missing name": " " + gsum,
+    "metacharacters": "name;rm -rf / %s" % gsum,
+    "metacharacters in sum": "%s %s;touch /tmp/x" % (RECV_NAME, gsum),
+    "command substitution": "$(touch x).dump %s" % gsum,
+    "path traversal": "../x %s" % gsum,
+    "traversal in a name": "../net_history-20260301T000000Z.dump %s" % gsum,
+    "slash in name": "sub/%s %s" % (RECV_NAME, gsum),
+    "name not matching": "other.dump %s" % gsum,
+    "name with suffix": "%s.part %s" % (RECV_NAME, gsum),
+    "uppercase sha": "%s %s" % (RECV_NAME, gsum.upper()),
+    "short sha": "%s %s" % (RECV_NAME, gsum[:63]),
+    "long sha": "%s %sa" % (RECV_NAME, gsum),
+    "double space": "%s  %s" % (RECV_NAME, gsum),
+    "newline": "%s\n%s" % (RECV_NAME, gsum),
+    "newline after a valid name": "%s\nfoo %s" % (RECV_NAME, gsum),
+    "newline after a valid sha": "%s %s\nfoo" % (RECV_NAME, gsum),
+    "tab": "%s\t%s" % (RECV_NAME, gsum),
+    "shell command": "sh -c 'cat /etc/passwd'",
+    "empty": "",
+    "dot name": ". " + gsum,
+}
+for label, req in rejects.items():
+    root, f = recv_env("recv-rej")
+    for p in list((root / "remote").iterdir()) + list((root / "incoming").iterdir()):
+        p.unlink()
+    r = recv_run(root, f, req, good)
+    check(r.returncode != 0 and r.stderr, "receiver refuses (%s) with a message: rc=%d" % (label, r.returncode))
+    check(tree(root) == [], "refused request (%s) writes nothing: %s" % (label, tree(root)))
+root, f = recv_env("recv-unset")
+r = recv_run(root, f, None, good)
+check(r.returncode != 0 and tree(root) == [], "no SSH_ORIGINAL_COMMAND (an interactive login) is refused")
+
+root, f = recv_env("recv-parts")
+old, fresh = root / "incoming" / "net_history-20260101T000000Z.dump.part", root / "incoming" / "net_history-20260102T000000Z.dump.part"
+old.write_text("x"); fresh.write_text("y")
+os.utime(old, (time.time() - 3 * 86400,) * 2)
+r = recv_run(root, f, "%s %s" % (RECV_NAME, gsum), good)
+check(r.returncode == 0 and not old.exists() and fresh.exists(), "old part files are cleaned, fresh ones stay")
+root, f = recv_env("recv-parts2")
+old = root / "incoming" / "net_history-20260101T000000Z.dump.part"
+old.write_text("x")
+os.utime(old, (time.time() - 3 * 86400,) * 2)
+recv_run(root, f, "bad request", good)
+check(old.exists(), "a refused request does nothing at all (not even cleaning)")
 
 # 4g. local pruning: source the script and call prune_local
 root, script = make_env("prune")
@@ -678,6 +824,10 @@ check(bi > 0 and pl[bi - 1].startswith("|") and pl[bi + 1].strip() == "", "the b
 check("--secrets aws" not in playbooks_md.split("Enable the off-site backup")[1].split("```")[2] if "Enable the off-site backup" in playbooks_md else False,
       "playbooks.md does not tell the operator to re-run install.sh with fixed flags")
 check("restrict,from=" in playbooks_md and "network_history_backup_ssh_key" in playbooks_md, "playbooks.md documents a restricted dedicated key")
+check("net-history-receive" in playbooks_md and "network_history_backup_ssh_from" in playbooks_md and "authorized_keys" in playbooks_md
+      and "roll back" in playbooks_md.lower(), "playbooks.md documents the receiver, the from list and the rollback")
+check("infra-worker" not in playbooks_md.split("Backs up the database off-site")[1].split("Coverage:")[0] and "infra-worker" not in variables_md.split("network_history_backup_ssh_key")[1][:600],
+      "the docs no longer name the fleet key as the backup key")
 check("network_history_backup_enabled" in playbooks_md and "net-history-backup.timer" in playbooks_md, "playbooks.md documents the backup")
 dataflow_md = (REPO / "monitoring" / "docs" / "architecture" / "data-flow.md").read_text()
 check("net_history_backup_" in dataflow_md and "retention.md" in dataflow_md or "Restore the network history" in dataflow_md, "data-flow.md points at the backup and the restore")

@@ -1,0 +1,59 @@
+#!/bin/sh
+# Managed by ansible/roles/network_history. Do not edit by hand.
+#
+# Receiver for the nightly network-history dump, run on {{ network_history_backup_remote_host }} as the
+# forced command (command="...") of the backup's dedicated SSH key. The key can do nothing
+# else: sshd ignores whatever command the client asks for and runs this script with it in
+# SSH_ORIGINAL_COMMAND.
+#
+# The request must be exactly "<name> <sha256>": a dump name of the form the client writes and
+# 64 lowercase hex digits. Anything else is refused before a byte is read or written. The
+# dump arrives on stdin and goes to a part file in the incoming directory (outside every
+# backed-up path, so an interrupted copy is never uploaded); only a matching sha256 is moved
+# into the destination directory (same filesystem, so the move is atomic). Part files older
+# than a day are removed, then the newest {{ network_history_backup_remote_keep }} dumps are kept. Runs as the SSH user that owns both
+# directories, so it needs no privilege escalation.
+set -eu
+umask 077
+LC_ALL=C
+export LC_ALL
+
+REMOTE_DIR={{ network_history_backup_remote_dir | quote }}
+INCOMING={{ network_history_backup_remote_incoming_dir | quote }}
+KEEP={{ network_history_backup_remote_keep | quote }}
+# Same pattern as NAME_REGEX in the client script (net-history-backup).
+NAME_REGEX='^net_history-[0-9]{8}T[0-9]{6}Z\.dump$'
+
+refuse() {
+  echo "net-history-receive: $*" >&2
+  exit 1
+}
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+[ -n "$cmd" ] || refuse "no request (expected: <name> <sha256>)"
+# Letters, digits, dot, underscore, hyphen and the one separating space; this alone rules out
+# shell metacharacters, slashes, tabs and newlines.
+case "$cmd" in
+  *[!A-Za-z0-9._' '-]*) refuse "refused: unexpected character in the request" ;;
+esac
+name="${cmd%% *}"
+sum="${cmd#* }"
+[ "$name $sum" = "$cmd" ] || refuse "refused: expected exactly <name> <sha256>"
+case "$sum" in
+  *' '*) refuse "refused: expected exactly <name> <sha256>" ;;
+esac
+if ! printf '%s\n' "$name" | grep -Eq "$NAME_REGEX"; then
+  refuse "refused: not a net_history dump name"
+fi
+if ! printf '%s\n' "$sum" | grep -Eq '^[0-9a-f]{64}$'; then
+  refuse "refused: the checksum is not 64 lowercase hex digits"
+fi
+
+t="$INCOMING/$name.part"
+find "$INCOMING" -maxdepth 1 -type f -name '*.part' -mmin +1440 -delete
+trap 'rm -f "$t"' EXIT
+cat > "$t"
+got="$(sha256sum "$t" | cut -d' ' -f1)"
+[ "$got" = "$sum" ] || { echo 'checksum mismatch after copy' >&2; exit 1; }
+mv -f "$t" "$REMOTE_DIR/$name"
+ls -1 "$REMOTE_DIR" | grep -E "$NAME_REGEX" | sort | head -n -"$KEEP" | while read -r f; do rm -f "$REMOTE_DIR/$f"; done
