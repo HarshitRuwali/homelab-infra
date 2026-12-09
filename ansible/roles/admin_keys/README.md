@@ -13,7 +13,7 @@ page is the variable reference.
 | Part | Runs on | Does |
 |---|---|---|
 | `generate` | the bastion | `ssh-keygen -t ed25519 -N ""` for each group that has no key yet, as `~/.ssh/fleet-<group>` (`0600`), then reads the public keys. A key that exists is never replaced. |
-| `authorize` | the hosts in `admin_keys_targets` | Adds the group's public key to the `ansible_user`'s `authorized_keys` with `from="<address>",restrict`, using `ansible.posix.authorized_key` without `exclusive`, so no other line is ever touched. With `-e admin_keys_state=absent` it removes exactly that key. |
+| `authorize` | the hosts in `admin_keys_targets` | Adds the group's public key to the `ansible_user`'s `authorized_keys` with `from="<address>",restrict,pty`, using `ansible.posix.authorized_key` without `exclusive`, so no other line is ever touched. With `-e admin_keys_state=absent` it removes exactly that key. |
 
 The keys have **no passphrase**: they exist so the bastion can run playbooks
 unattended. That is why each is pinned with `from=` and `restrict`, and why the
@@ -40,8 +40,11 @@ address the bastion uses is the host's `bastion_ssh_address` when set, else its
 
 A single host can list the exact addresses itself with the hostvar
 `admin_keys_from` (a list, for example both addresses). `authorized_key` runs with
-`follow: true`, because on Proxmox `/root/.ssh/authorized_keys` is a link into
-`/etc/pve/priv`.
+`follow: true`, so a linked `authorized_keys` is followed, not replaced. The one
+exception is a link into `/etc/pve` (Proxmox's `/root/.ssh/authorized_keys`): the
+cluster filesystem refuses the chmod and rename the module needs, so on such a host
+the key goes into `~/.ssh/authorized_keys2`, which sshd reads as well (OpenSSH's
+default `AuthorizedKeysFile`, which `sshd_hardening` leaves as it is).
 
 ## Variables
 
@@ -52,7 +55,7 @@ A single host can list the exact addresses itself with the hostvar
 | `admin_keys_dir` | the admin user's `~/.ssh` | from the `user_dir` fact |
 | `admin_keys_prefix` | `fleet-` | key file name is `<prefix><group>` |
 | `admin_keys_comment_prefix` | `bastion-fleet-` | the key comment is `<prefix><group>` |
-| `admin_keys_options` | `restrict` | authorized_keys options besides `from=` |
+| `admin_keys_options` | `restrict,pty` | authorized_keys options besides `from=`: no forwarding of any kind, but an interactive terminal works |
 
 Set in the bastion's inventory entry (`hosts.local.yml`), because the targets read
 them from there: `ansible_host` is the bastion's LAN address, and

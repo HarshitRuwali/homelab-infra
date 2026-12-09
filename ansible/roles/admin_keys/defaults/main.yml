@@ -50,5 +50,7 @@ admin_keys_comment_prefix: bastion-fleet-
 #                                         group that needs it fails with that
 #                                         instruction while it is empty.
 
-# The options on every authorized key. `from` is added per host.
-admin_keys_options: restrict
+# The options on every authorized key. `from` is added per host. `restrict` turns off
+# port, agent and X11 forwarding, ~/.ssh/rc and the terminal; `pty` gives the terminal back
+# so an interactive shell from the bastion works. Forwarding stays off.
+admin_keys_options: restrict,pty

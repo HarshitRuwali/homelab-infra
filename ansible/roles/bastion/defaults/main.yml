@@ -19,19 +19,27 @@ bastion_disable_cloud_init: true
 
 # --- Packages (tag: packages) ------------------------------------------------------
 # What it needs to run this repository's playbooks and enforce its own firewall.
-# ansible-core comes from Debian (2.19 on Debian 13); collections come from
-# ansible/requirements.yml, below.
+# ansible-core is not Debian's (2.19 on Debian 13): the playbooks are tested with
+# bastion_ansible_core_version, installed system-wide with `pipx --global` below, and
+# Debian's package is removed so there is one `ansible` on the PATH. Collections
+# come from ansible/requirements.yml.
 # gnupg and ca-certificates are for the Tailscale apt repository step (a dry run
 # of it cannot install them, so they are here, ahead of the join).
 bastion_packages:
-  - ansible-core
   - acl
   - ca-certificates
   - git
   - gnupg
   - nftables
   - openssh-client
+  - pipx
   - python3-apt
+
+# The ansible-core release the playbooks are tested with. Installed with
+# `pipx install --global` (venv under /opt/pipx, commands in /usr/local/bin): on every
+# PATH, login shell or not (ssh commands, systemd units), and owned by root.
+bastion_ansible_core_version: "2.21.4"
+bastion_ansible_bin: /usr/local/bin
 
 # The collections this repository's playbooks use, installed for the admin user
 # only, from ansible/requirements.yml (the one list; nothing is repeated here).
@@ -92,6 +100,12 @@ bastion_ssh_sources: []
 
 # The interface that carries tailnet traffic.
 bastion_tailscale_interface: tailscale0
+
+# TCP ports the tailnet interface accepts. 22 must stay in the list (the role refuses
+# a list without it). Add 443 when `tailscale serve` publishes a local service here
+# (T3 Code on the bastion: serve proxies https://<name>.<tailnet>.ts.net to
+# 127.0.0.1:3773); serve's traffic arrives on the tailnet interface and passes this table.
+bastion_tailnet_tcp_ports: [22]
 
 # The URLs of the log and metric shippers (alloy_collector). When the host is an
 # IPv4 address the firewall opens exactly that address and port; a name is

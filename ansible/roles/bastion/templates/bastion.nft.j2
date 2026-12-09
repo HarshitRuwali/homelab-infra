@@ -18,10 +18,10 @@ table inet {{ bastion_nft_table }} {
         ct state invalid drop
         ct state established,related accept
 
-        # SSH to the bastion: from the tailnet interface, and from the named
-        # bootstrap sources only. There is deliberately no rule for a whole
-        # network.
-        iifname "{{ bastion_tailscale_interface }}" tcp dport 22 accept
+        # From the tailnet interface: SSH plus any port in bastion_tailnet_tcp_ports
+        # (443 for `tailscale serve`). From the named bootstrap sources: SSH only.
+        # There is deliberately no rule for a whole network.
+        iifname "{{ bastion_tailscale_interface }}" tcp dport { {{ bastion_tailnet_tcp_ports | join(', ') }} } accept
 {% if bastion_ssh_sources | length > 0 %}
         ip saddr { {{ bastion_ssh_sources | join(', ') }} } tcp dport 22 accept
 {% endif %}

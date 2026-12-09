@@ -21,7 +21,7 @@ key group.
 | Tag | Does |
 |---|---|
 | `user` | Creates the login user `bastion_admin_user` with passwordless sudo (`/etc/sudoers.d/90-bastion-admin`, checked with `visudo`) when it is not the image's own user, and switches cloud-init off (`/etc/cloud/cloud-init.disabled`) so a change to the VM's Proxmox cloud-init settings cannot provision it again. |
-| `packages` | Installs `ansible-core`, `git`, `nftables` and a few helpers from Debian, then the collections in `ansible/requirements.yml` for the admin user (`ansible-galaxy` skips what is installed). |
+| `packages` | Installs `git`, `nftables`, `pipx` and a few helpers from Debian, removes Debian's older `ansible-core`, installs `ansible-core` `bastion_ansible_core_version` system-wide with `pipx install --global` into `/usr/local/bin` (only when that version is not already there), then the collections in `ansible/requirements.yml` for that user (`ansible-galaxy` skips what is installed). |
 | `access` | Authorizes the owner keys (a list, empty until the FIDO2 keys exist) and the bootstrap key. Refuses to remove the bootstrap key while the owner list is empty. |
 | `routes` | A netplan drop-in with the resolvers (DHCP-provided DNS off, `bastion_dns_servers` set, the same list the firewall allows) and a route per inside subnet via OPNsense's home-LAN address, checked with `netplan generate` and undone if rejected, then `netplan apply`. |
 | `ssh_config` | The admin user's `~/.ssh/config`: one `Host` block per fleet host, matching its name and its `ansible_host`, with `HostName` set to the address the bastion uses (`bastion_ssh_address`, else `ansible_host`), the key of its group (`~/.ssh/fleet-<group>`) and its user. |
@@ -86,8 +86,10 @@ default) is the address the bastion uses for it when that is not its
 | `bastion_admin_user` | `admin` | the login user; the `user` step creates it when it differs from the image's user |
 | `bastion_admin_groups` | `[sudo, adm]` | its groups |
 | `bastion_disable_cloud_init` | `true` | write `/etc/cloud/cloud-init.disabled` |
+| `bastion_ansible_core_version` | `2.21.4` | the ansible-core release, installed with `pipx --global` |
+| `bastion_ansible_bin` | `/usr/local/bin` | where `pipx --global` puts `ansible`, `ansible-playbook` and `ansible-galaxy` |
 | `bastion_admin_home` | `/home/<user>` | |
-| `bastion_packages` | `ansible-core`, `acl`, `ca-certificates`, `git`, `gnupg`, `nftables`, `openssh-client`, `python3-apt` | `gnupg` and `ca-certificates` serve the Tailscale apt repository step |
+| `bastion_packages` | `acl`, `ca-certificates`, `git`, `gnupg`, `nftables`, `openssh-client`, `pipx`, `python3-apt` | `gnupg` and `ca-certificates` serve the Tailscale apt repository step |
 | `bastion_requirements_file` | `ansible/requirements.yml` | the one list of collections |
 | `bastion_collections_path` | `<home>/.ansible/collections` | |
 | `bastion_owner_keys` | `[]` | FIDO2 `ed25519-sk` public keys, one line each |
@@ -104,6 +106,7 @@ default) is the address the bastion uses for it when that is not its
 | `bastion_state_dir` | `/var/lib/bastion-firewall` | candidate and revert files |
 | `bastion_ssh_sources` | `[]` | addresses allowed to ssh in besides the tailnet interface, for a controller that is not on the tailnet yet (OPNsense's home-LAN address, behind which one is NATed). Tailnet logins arrive on the tailnet interface and need no entry. A `/0` is refused. Empty it once every controller uses the tailnet |
 | `bastion_tailscale_interface` | `tailscale0` | |
+| `bastion_tailnet_tcp_ports` | `[22]` | TCP ports the tailnet interface accepts; must contain 22 (the run stops otherwise). Add 443 when `tailscale serve` publishes a local service, such as T3 Code |
 | `bastion_ingest_urls` | `loki_write_url` and `prometheus_remote_write_url` | an IPv4 host and port gets its own rule |
 | `bastion_firewall_revert_minutes` | `3` | |
 | `bastion_firewall_confirm_timeout` | `60` | seconds to wait for the new connection; keep below the revert time |

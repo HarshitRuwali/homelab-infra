@@ -26,7 +26,7 @@ Checks:
     block per fleet host with the key of its group and its user
   * admin_keys: the from= option names the bastion's LAN address for the
     home_lan and inside groups and its tailnet address for hypervisor and
-    personal, every key carries restrict, a host override wins, an empty
+    personal, every key carries restrict,pty, a host override wins, an empty
     tailnet address is refused, and a host in two groups is refused
   * the three playbooks pass `ansible-playbook --syntax-check`
 """
@@ -265,6 +265,9 @@ with tempfile.TemporaryDirectory() as tmp:
     got = w.render_file("sshd_hardening", "10-homelab-hardening.conf.j2", root_host)
     check(got == LIVE_DROPIN, "root host: the drop-in is not byte-identical to the live hypervisor file:\n" + repr(got))
     got_other = w.render_file("sshd_hardening", "10-homelab-hardening.conf.j2", other_host)
+    # admin_keys writes to authorized_keys2 on Proxmox, so the drop-in must leave
+    # OpenSSH's default AuthorizedKeysFile (authorized_keys and authorized_keys2) alone.
+    check("authorizedkeysfile" not in (got + got_other).lower(), "the hardening drop-in must not set AuthorizedKeysFile")
     check(got_other == LIVE_DROPIN.replace("PermitRootLogin prohibit-password", "PermitRootLogin no"),
           "non-root host: expected the live file with PermitRootLogin no:\n" + repr(got_other))
     check("PermitRootLogin no\n" in got_other and "prohibit-password" not in got_other,
@@ -379,7 +382,7 @@ with tempfile.TemporaryDirectory() as tmp:
           "the table must be added then deleted so the load is an atomic replace")
 
     # Input tcp/22: tailnet interface and named sources only.
-    ssh_in = [l.strip() for l in inp.splitlines() if "tcp dport 22" in l]
+    ssh_in = [l.strip() for l in inp.splitlines() if re.search(r"tcp dport (22|\{[^}]*\b22\b[^}]*\})( |$)", l)]
     check(len(ssh_in) == 2, "expected exactly two input tcp/22 rules (tailscale0 and the named sources): %r" % (ssh_in,))
     for line in ssh_in:
         qualified = 'iifname "tailscale0"' in line or re.search(r"ip saddr \{ [^}]+ \}", line) is not None
@@ -435,8 +438,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not re.search(r"dhcpv6|mld", code, re.I), "no DHCPv6 or MLD rule: the host has link-local IPv6 only")
 
     r_none = wb.render_file("bastion", "bastion.nft.j2", BASTION, bastion_ssh_sources=[])
-    ssh_none = [l for l in chain(r_none, "input").splitlines() if "tcp dport 22" in l]
+    ssh_none = [l for l in chain(r_none, "input").splitlines() if re.search(r"tcp dport (22|\{[^}]*\b22\b[^}]*\})( |$)", l)]
     check(len(ssh_none) == 1 and "tailscale0" in ssh_none[0], "with no bootstrap sources only the tailnet interface may ssh in: %r" % (ssh_none,))
+
+    # Extra tailnet ports (443 for `tailscale serve`): on the tailnet interface only,
+    # never for the bootstrap sources, and the role refuses a list without 22.
+    r_443 = wb.render_file("bastion", "bastion.nft.j2", BASTION, bastion_tailnet_tcp_ports=[22, 443])
+    in_443 = chain(r_443, "input")
+    tail_rule = [l.strip() for l in in_443.splitlines() if 'iifname "tailscale0"' in l and "tcp dport" in l]
+    check(tail_rule == ['iifname "tailscale0" tcp dport { 22, 443 } accept'], "tailnet ports 22 and 443 on tailscale0: %r" % (tail_rule,))
+    code_443 = [l for l in in_443.splitlines() if not l.lstrip().startswith("#")]
+    check(not [l for l in code_443 if "443" in l and "tailscale0" not in l], "443 must be accepted on the tailnet interface only")
+    default_in = [l for l in chain(wb.render_file("bastion", "bastion.nft.j2", BASTION), "input").splitlines() if not l.lstrip().startswith("#")]
+    check(not [l for l in default_in if "443" in l], "the default accepts no 443 in")
+    guard = task_by_name("bastion", "firewall.yml", "Refuse a tailnet port list that would drop SSH")
+    check(assert_holds(wb, BASTION, guard, bastion_tailnet_tcp_ports=[22, 443]), "22 and 443: the run proceeds")
+    check(not assert_holds(wb, BASTION, guard, bastion_tailnet_tcp_ports=[443]), "a tailnet port list without 22 must stop the run")
+    check(not assert_holds(wb, BASTION, guard, bastion_tailnet_tcp_ports=[22, 70000]), "a port above 65535 must stop the run")
 
     # The Loki push endpoint: an IPv4 host gets its own rule, a name does not.
     check("tcp dport 3100" not in out, "example inventory ingests through a name: no explicit endpoint rule expected")
@@ -510,6 +528,26 @@ with tempfile.TemporaryDirectory() as tmp:
     check(wb.value(BASTION, "bastion_disable_cloud_init") is True or wb.value(BASTION, "bastion_disable_cloud_init") in ("True", True),
           "bastion_disable_cloud_init defaults to true")
 
+    # ansible-core: the pinned release from pipx, Debian's package removed, and the
+    # collections installed with the pinned ansible-galaxy (sudo to the login user
+    # does not load its PATH, so the full path is used).
+    check("ansible-core" not in wb.value(BASTION, "bastion_packages"), "Debian's ansible-core must not be in bastion_packages")
+    rm_deb = task_by_name("bastion", "packages.yml", "Remove Debian's ansible-core") or {}
+    check(rm_deb.get("ansible.builtin.apt", {}).get("state") == "absent", "Debian's ansible-core must be removed")
+    pin = task_by_name("bastion", "packages.yml", "Install the pinned ansible-core for every user") or {}
+    pin_cond = pin.get("when", "")
+    render_when = lambda rc, out: wb.render(BASTION, "{{ " + pin_cond.replace("\n", " ") + " }}", bastion_ansible_version={"rc": rc, "stdout": out}) in ("True", True)
+    check(not render_when(0, "ansible [core 2.21.4]\n  config file = None"), "the pinned version already there: pipx must not run again")
+    check(render_when(0, "ansible [core 2.19.11]"), "another version there: pipx must install the pinned one")
+    check(render_when(2, ""), "no ansible there: pipx must install the pinned one")
+    check("--global" in pin.get("ansible.builtin.command", {}).get("argv", []), "ansible-core must be installed with pipx --global (on every PATH, root-owned)")
+    check("become_user" not in pin, "the global install runs as root, not as the login user")
+    galaxy = task_by_name("bastion", "packages.yml", "Install the collections for the admin user") or {}
+    check(wb.render(BASTION, galaxy.get("ansible.builtin.command", {}).get("argv", [""])[0]) == "/usr/local/bin/ansible-galaxy",
+          "the collections must be installed with the pinned ansible-galaxy, by full path")
+    names_in_order("bastion", "packages.yml", ["Install the packages", "Remove Debian's ansible-core",
+                                               "Install the pinned ansible-core for every user", "Install the collections for the admin user"])
+
     # Preflight: the inventory derivations fail loudly.
     def pf(task_name, edit=None, **kw):
         world = wb if edit is None else World(tmp + "/pf-" + str(abs(hash(task_name + str(kw)))), ["bastion"], inventory_edit=edit, extra=kw)
@@ -552,7 +590,21 @@ with tempfile.TemporaryDirectory() as tmp:
     mod = opt_task["ansible.posix.authorized_key"]
     key_options_expr = mod["key_options"]
     check("exclusive" not in mod, "authorize must never use exclusive (it would remove other keys)")
-    check(mod.get("follow") is True, "authorize must follow symlinks (Proxmox's authorized_keys is a link into /etc/pve)")
+    check(mod.get("follow") is True, "authorize must follow a symlinked authorized_keys rather than replace it")
+    # Proxmox: authorized_keys is a link into /etc/pve (pmxcfs refuses chmod and
+    # rename), so the key goes into authorized_keys2; anything else keeps the default.
+    choose = (task_by_name("admin_keys", "authorize.yml", "Choose the file the key goes into") or {}).get("ansible.builtin.set_fact", {}).get("admin_keys_file", "")
+    pick = lambda st, user="root": wk.render("hypervisor-01", choose, admin_keys_ak={"stat": st}, ansible_user=user).strip()
+    check(pick({"exists": True, "islnk": True, "lnk_source": "/etc/pve/priv/authorized_keys"}) == "~root/.ssh/authorized_keys2",
+          "a link into /etc/pve must send the key to authorized_keys2")
+    check(pick({"exists": True, "islnk": False}) == "", "a regular authorized_keys keeps the module's default file")
+    check(pick({"exists": True, "islnk": True, "lnk_source": "/srv/keys/root"}) == "", "a link elsewhere keeps the default file (followed)")
+    check(pick({"exists": False}) == "", "no authorized_keys yet keeps the default file")
+    try:
+        chosen = wk.render("hypervisor-01", mod.get("path", ""), admin_keys_file="~root/.ssh/authorized_keys2")
+    except Exception as exc:  # an omitted or broken path renders to an error, not a value
+        chosen = "<%s>" % type(exc).__name__
+    check(chosen == "~root/.ssh/authorized_keys2", "authorize must write to the chosen file, got %r" % chosen)
 
     # The pin follows the address the bastion uses for the TARGET, not its key group.
     def pin(name, **kw):
@@ -572,20 +624,20 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, (addr, sees) in cases.items():
         hv = wb.hostvars[name]
         check((hv.get("bastion_ssh_address") or hv["ansible_host"]) == addr, "example inventory: %s should be reached at %s" % (name, addr))
-        check(pin(name) == 'from="%s",restrict' % sees, "%s: key_options %r, expected from=%s" % (name, pin(name), sees))
+        check(pin(name) == 'from="%s",restrict,pty' % sees, "%s: key_options %r, expected from=%s" % (name, pin(name), sees))
     check(wk.value("hypervisor-01", "admin_keys_group") == "hypervisor" and wk.value("pi-01", "admin_keys_group") == "home_lan",
           "example groups: hypervisor-01 and pi-01")
     # The same group, either answer: only the address decides.
-    check(pin("hypervisor-01", ansible_host="100.81.1.1") == 'from="%s",restrict' % TAILNET, "a hypervisor on a tailnet address sees the tailnet address")
-    check(pin("pi-01", ansible_host="10.0.0.21") == 'from="%s",restrict' % LAN, "a home_lan host on a LAN address sees the LAN address")
+    check(pin("hypervisor-01", ansible_host="100.81.1.1") == 'from="%s",restrict,pty' % TAILNET, "a hypervisor on a tailnet address sees the tailnet address")
+    check(pin("pi-01", ansible_host="10.0.0.21") == 'from="%s",restrict,pty' % LAN, "a home_lan host on a LAN address sees the LAN address")
     # The edges of 100.64.0.0/10.
     for addr, sees in (("100.64.0.0", TAILNET), ("100.127.255.255", TAILNET), ("100.71.1.1", TAILNET), ("100.123.1.1", TAILNET),
                        ("100.63.255.255", LAN), ("100.128.0.0", LAN), ("100.0.0.1", LAN), ("10.100.64.1", LAN), ("101.64.0.1", LAN)):
-        check(pin("sec-dns", ansible_host=addr) == 'from="%s",restrict' % sees, "address %s should give from=%s" % (addr, sees))
+        check(pin("sec-dns", ansible_host=addr) == 'from="%s",restrict,pty' % sees, "address %s should give from=%s" % (addr, sees))
     # bastion_ssh_address beats ansible_host.
-    check(pin("sec-dns", ansible_host="100.64.0.9", bastion_ssh_address="10.0.0.9") == 'from="%s",restrict' % LAN, "bastion_ssh_address decides the pin")
+    check(pin("sec-dns", ansible_host="100.64.0.9", bastion_ssh_address="10.0.0.9") == 'from="%s",restrict,pty' % LAN, "bastion_ssh_address decides the pin")
     # A per-host override wins; both addresses are allowed together.
-    check(pin("sec-dns", admin_keys_from=[LAN, TAILNET]) == 'from="%s,%s",restrict' % (LAN, TAILNET), "host override of from")
+    check(pin("sec-dns", admin_keys_from=[LAN, TAILNET]) == 'from="%s,%s",restrict,pty' % (LAN, TAILNET), "host override of from")
     # The address must be an IPv4 literal.
     ipv4 = task_by_name("admin_keys", "authorize.yml", "Check the address the bastion uses for this host is an IPv4 literal")
     check(assert_holds(wk, "sec-dns", ipv4), "an IPv4 address passes")

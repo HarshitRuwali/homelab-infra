@@ -18,6 +18,7 @@ are the variable references.
 |---|---|
 | Guest | Proxmox VM 106 `bastion` on the hypervisor, tag `infra`, boot order 9 (after the other infra guests) |
 | OS | Debian 13 cloud image; cloud-init only for the first boot, then switched off by the role |
+| Tailnet services | SSH, and 443 when `bastion_tailnet_tcp_ports` lists it: `tailscale serve` publishes a service that listens on loopback (T3 Code on the owner's bastion, `https://<name>.<tailnet>.ts.net`); the service itself never binds a network address |
 | Login user | `bastion_admin_user` (the owner's name in the inventory), created by the role with passwordless sudo; the image's `admin` is removed once it works, see [The login user](#the-login-user) |
 | Network | the **home LAN** bridge `vmbr0`, address by DHCP reservation |
 | Tailnet | joined as `tag:bastion` |
@@ -43,25 +44,21 @@ and the work VMs. Neither is in an `admin_keys_*` group.
 | Phase | State |
 |---|---|
 | sshd hardening on the hypervisor (keys only, no passwords) | live; `sshd_hardening` renders the same file |
-| VM 106 built, running, bootstrap key from the controller | done |
-| DHCP reservation for the VM | **pending** (owner, on the router) |
-| `bastion` role and playbook | written, **not applied** |
-| OPNsense WAN rule for the inside segments | **pending** (owner) |
-| Tailscale policy for `tag:bastion` | **pending** (owner) |
-| `sshd_hardening` on the bastion | written, not applied |
-| `admin_keys` (one key per group) | written, **not run** |
-| FIDO2 owner keys | **pending**, the hardware does not exist yet |
-| Remove the bootstrap key | after the FIDO2 keys work |
-| Move the vault password, GPG key and `gh` admin token to the bastion | not started; a later phase |
+| VM built and running, bootstrap key from the controller | done |
+| DHCP reservation for the VM | done (owner, on the router) |
+| `bastion` role: packages, access, routes, ssh config, firewall | applied; a second run changes nothing |
+| `sshd_hardening` on the bastion | applied |
+| The login user under the owner's name | applied; the image's `admin` removed |
+| OPNsense WAN rule for the inside segments | added |
+| Tailscale policy for `tag:bastion`, the join | done |
+| `admin_keys` (one key per group) | applied on every fleet host |
+| Owner key | authorized; FIDO2 keys later |
+| Remove the bootstrap key | after the owner's first login with their key |
+| Vault password on the bastion | done; repository playbooks run **from** the bastion |
 
-!!! warning "The vault password is not on the bastion"
-    `ansible.cfg` reads the vault password from a file outside the repository,
-    and every inventory loads `group_vars/all/vault.yml`. Until that file is on
-    the bastion, repository playbooks do not run **from** it. `bastion.yml`,
-    `ssh-hardening.yml` and `admin-keys.yml` are run from the current controller
-    (ubuntu-dev) against the bastion and the fleet; the bastion's `~/.ssh/config`
-    and keys are ready for the day the vault moves. How a run from the bastion is
-    set up is [below](#running-playbooks-from-the-bastion).
+Playbooks run from the bastion as described [below](#running-playbooks-from-the-bastion).
+The controller that applied the steps above (ubuntu-dev) keeps its access until the
+old fleet key is removed from every host.
 
 ## Prerequisites outside this repository
 
@@ -323,7 +320,7 @@ The first play generates `~/.ssh/fleet-<group>` on the bastion, **without a
 passphrase** (they are for unattended runs from the bastion). The second play adds
 each public key to its group's hosts, for each host's `ansible_user`, next to the
 keys already there (and through the `authorized_keys` symlink on Proxmox), as
-`from="<bastion address>",restrict`. The address pinned follows **how the bastion
+`from="<bastion address>",restrict,pty` (no forwarding; a terminal works). The address pinned follows **how the bastion
 reaches that host**, not its group:
 
 | Address the bastion uses for the host | The host sees the bastion as |
@@ -406,11 +403,11 @@ works (or wait for the revert).
 
 ## Limits and what is not verified
 
-- The roles were rendered and checked offline (`tests/bastion-test.py`), and the
-  ruleset was checked with `nft -c`. No step in this page has been applied to the
-  live VM except a read-only `--check`.
-- Debian's `ansible-core` is older than the controller's; the roles have been
-  rendered with the newer one only.
+- The roles are rendered and checked offline (`tests/bastion-test.py`, the ruleset
+  with `nft -c`). Steps 1, 4, 5 and 6 and the login-user switch have been applied
+  to a live VM; `admin-keys.yml` (Step 7) is checked offline only until it runs.
+- The bastion runs the pinned `ansible-core` from pipx, not Debian's package, so a
+  playbook behaves there as it does on the controller it was tested on.
 - The Tailscale direct path needs the peer to reach UDP 41641 on the bastion
   first or the bastion to reach it; the input chain does not open that port, so
   a peer behind a hard NAT uses a relay.

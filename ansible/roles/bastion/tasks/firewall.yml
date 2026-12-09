@@ -25,6 +25,17 @@
       whole-network range such as 0.0.0.0/0. Remove it.
     quiet: true
 
+- name: Refuse a tailnet port list that would drop SSH
+  ansible.builtin.assert:
+    that:
+      - 22 in (bastion_tailnet_tcp_ports | map('int') | list)
+      - bastion_tailnet_tcp_ports | map('int') | select('lt', 1) | list | length == 0
+      - bastion_tailnet_tcp_ports | map('int') | select('gt', 65535) | list | length == 0
+    fail_msg: >-
+      bastion_tailnet_tcp_ports must contain 22 (the tailnet is how the owner logs in)
+      and only ports from 1 to 65535; it is {{ bastion_tailnet_tcp_ports }}.
+    quiet: true
+
 - name: Create the state directory
   ansible.builtin.file:
     path: "{{ bastion_state_dir }}"

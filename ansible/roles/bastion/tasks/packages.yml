@@ -10,6 +10,35 @@
     update_cache: true
     cache_valid_time: 3600
 
+# One ansible on the PATH: the pinned one below, not Debian's older package.
+- name: Remove Debian's ansible-core
+  ansible.builtin.apt:
+    name: ansible-core
+    state: absent
+
+- name: Read the installed ansible-core version
+  ansible.builtin.command:
+    argv: ["{{ bastion_ansible_bin }}/ansible", --version]
+  register: bastion_ansible_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# --global: one root-owned copy in /usr/local/bin, on the PATH of every shell and
+# unit, which the login user cannot change.
+- name: Install the pinned ansible-core for every user
+  ansible.builtin.command:
+    argv:
+      - pipx
+      - install
+      - --global
+      - --force
+      - "ansible-core=={{ bastion_ansible_core_version }}"
+  become: true
+  when: >-
+    bastion_ansible_version.rc != 0
+    or ('[core ' ~ bastion_ansible_core_version ~ ']') not in bastion_ansible_version.stdout
+
 # The one list of collections is ansible/requirements.yml. ansible-galaxy skips
 # what is already installed, so a second run reports nothing to do.
 - name: Read the collections this repository uses
@@ -19,7 +48,7 @@
 - name: Install the collections for the admin user
   ansible.builtin.command:
     argv:
-      - ansible-galaxy
+      - "{{ bastion_ansible_bin }}/ansible-galaxy"
       - collection
       - install
       - "{{ item.name }}:{{ item.version | default('*') }}"

@@ -54,13 +54,31 @@
       play of playbooks/admin-keys.yml (it generates the keys).
   when: admin_keys_public_key | length == 0 and not ansible_check_mode and admin_keys_state == 'present'
 
+# On Proxmox /root/.ssh/authorized_keys is a link into /etc/pve/priv, the cluster
+# filesystem, which refuses the chmod and rename the module does ("Operation not
+# permitted"). sshd also reads ~/.ssh/authorized_keys2 (OpenSSH's default
+# AuthorizedKeysFile, kept by sshd_hardening), an ordinary local file, so the key
+# goes there on such a host.
+- name: Look at the login user's authorized_keys
+  ansible.builtin.stat:
+    path: "~{{ ansible_user | default('root') }}/.ssh/authorized_keys"
+  register: admin_keys_ak
+
+- name: Choose the file the key goes into
+  ansible.builtin.set_fact:
+    admin_keys_file: >-
+      {{ ('~' ~ (ansible_user | default('root')) ~ '/.ssh/authorized_keys2')
+         if (admin_keys_ak.stat.islnk | default(false)
+             and (admin_keys_ak.stat.lnk_source | default('')) is match('/etc/pve/'))
+         else '' }}
+
 - name: Authorize the group's key
   ansible.posix.authorized_key:
     user: "{{ ansible_user | default('root') }}"
     key: "{{ admin_keys_public_key }}"
     key_options: 'from="{{ admin_keys_from_addresses | join(",") }}",{{ admin_keys_options }}'
     state: "{{ admin_keys_state }}"
-    # On Proxmox /root/.ssh/authorized_keys is a symlink into /etc/pve/priv.
-    # Without follow the module would replace the link with a regular file.
+    path: "{{ admin_keys_file if admin_keys_file | length > 0 else omit }}"
+    # Any other link is followed rather than replaced by a regular file.
     follow: true
   when: admin_keys_public_key | length > 0
