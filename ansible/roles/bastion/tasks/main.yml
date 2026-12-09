@@ -10,6 +10,11 @@
   ansible.builtin.import_tasks: preflight.yml
   tags: [always]
 
+# Before packages, which installs the collections into this user's home.
+- name: Create the login user
+  ansible.builtin.import_tasks: user.yml
+  tags: [user]
+
 - name: Install packages and collections
   ansible.builtin.import_tasks: packages.yml
   tags: [packages]

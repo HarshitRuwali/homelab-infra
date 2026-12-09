@@ -491,6 +491,25 @@ with tempfile.TemporaryDirectory() as tmp:
     check(assert_holds(wb, BASTION, window, bastion_revert_active={"rc": 3}), "no active timer: the run proceeds")
     check(not assert_holds(wb, BASTION, window, bastion_revert_active={"rc": 0}), "an active revert timer must stop the run")
 
+    # The login user: created before packages (which installs into its home), sudo
+    # through a file visudo has checked, cloud-init switched off.
+    main_steps = [t.get("ansible.builtin.import_tasks") or t.get("import_tasks")
+                  for t in yaml.safe_load((ROLES / "bastion" / "tasks" / "main.yml").read_text())]
+    check("user.yml" in main_steps and "packages.yml" in main_steps
+          and main_steps.index("user.yml") < main_steps.index("packages.yml"),
+          "roles/bastion/tasks/main.yml must import user.yml before packages.yml (collections go to that user's home)")
+    sudo = task_by_name("bastion", "user.yml", "Let the login user use sudo") or {}
+    sudo_copy = sudo.get("ansible.builtin.copy", {})
+    check(sudo_copy.get("validate") == "visudo -cf %s", "the sudoers drop-in must be validated with visudo -cf before it is installed")
+    check(sudo_copy.get("mode") == "0440", "the sudoers drop-in must be mode 0440")
+    check(wb.render(BASTION, sudo_copy.get("content", ""), bastion_admin_user="owner") == "owner ALL=(ALL) NOPASSWD:ALL\n",
+          "the sudoers line must name bastion_admin_user")
+    ci = task_by_name("bastion", "user.yml", "Stop cloud-init from provisioning the VM again") or {}
+    check(ci.get("ansible.builtin.copy", {}).get("dest") == "/etc/cloud/cloud-init.disabled", "cloud-init is switched off with /etc/cloud/cloud-init.disabled")
+    check(ci.get("when") == "bastion_disable_cloud_init | bool", "switching cloud-init off follows bastion_disable_cloud_init")
+    check(wb.value(BASTION, "bastion_disable_cloud_init") is True or wb.value(BASTION, "bastion_disable_cloud_init") in ("True", True),
+          "bastion_disable_cloud_init defaults to true")
+
     # Preflight: the inventory derivations fail loudly.
     def pf(task_name, edit=None, **kw):
         world = wb if edit is None else World(tmp + "/pf-" + str(abs(hash(task_name + str(kw)))), ["bastion"], inventory_edit=edit, extra=kw)

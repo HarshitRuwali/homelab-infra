@@ -7,8 +7,15 @@
 
 # --- Who and where ---------------------------------------------------------------
 # The login user. Its ~/.ssh/config, collections and keys live under its home.
+# The `user` step creates it (with passwordless sudo) when it is not the image's
+# own user; set it to the owner's name in the inventory to log in under that name.
 bastion_admin_user: admin
 bastion_admin_home: "/home/{{ bastion_admin_user }}"
+bastion_admin_groups: [sudo, adm]
+
+# Switch cloud-init off once the VM exists, so a later change to its Proxmox
+# cloud-init settings cannot provision it again (new host keys, the image's user back).
+bastion_disable_cloud_init: true
 
 # --- Packages (tag: packages) ------------------------------------------------------
 # What it needs to run this repository's playbooks and enforce its own firewall.

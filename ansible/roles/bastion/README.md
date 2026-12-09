@@ -20,6 +20,7 @@ key group.
 
 | Tag | Does |
 |---|---|
+| `user` | Creates the login user `bastion_admin_user` with passwordless sudo (`/etc/sudoers.d/90-bastion-admin`, checked with `visudo`) when it is not the image's own user, and switches cloud-init off (`/etc/cloud/cloud-init.disabled`) so a change to the VM's Proxmox cloud-init settings cannot provision it again. |
 | `packages` | Installs `ansible-core`, `git`, `nftables` and a few helpers from Debian, then the collections in `ansible/requirements.yml` for the admin user (`ansible-galaxy` skips what is installed). |
 | `access` | Authorizes the owner keys (a list, empty until the FIDO2 keys exist) and the bootstrap key. Refuses to remove the bootstrap key while the owner list is empty. |
 | `routes` | A netplan drop-in with the resolvers (DHCP-provided DNS off, `bastion_dns_servers` set, the same list the firewall allows) and a route per inside subnet via OPNsense's home-LAN address, checked with `netplan generate` and undone if rejected, then `netplan apply`. |
@@ -82,7 +83,9 @@ default) is the address the bastion uses for it when that is not its
 
 | Variable | Default | Notes |
 |---|---|---|
-| `bastion_admin_user` | `admin` | the login user |
+| `bastion_admin_user` | `admin` | the login user; the `user` step creates it when it differs from the image's user |
+| `bastion_admin_groups` | `[sudo, adm]` | its groups |
+| `bastion_disable_cloud_init` | `true` | write `/etc/cloud/cloud-init.disabled` |
 | `bastion_admin_home` | `/home/<user>` | |
 | `bastion_packages` | `ansible-core`, `acl`, `ca-certificates`, `git`, `gnupg`, `nftables`, `openssh-client`, `python3-apt` | `gnupg` and `ca-certificates` serve the Tailscale apt repository step |
 | `bastion_requirements_file` | `ansible/requirements.yml` | the one list of collections |

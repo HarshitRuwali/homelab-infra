@@ -1,6 +1,6 @@
 ---
-# The admin jump host, in the role's order: Debian packages and Ansible
-# collections, login keys, the resolvers and the routes to the segments behind
+# The admin jump host, in the role's order: the login user, Debian packages and
+# Ansible collections, login keys, the resolvers and the routes to the segments behind
 # OPNsense, the admin user's ssh config, the host firewall (with a timed revert),
 # then, in a second play, the Tailscale join under tag:bastion.
 #
@@ -8,7 +8,7 @@
 #   ansible-playbook playbooks/bastion.yml --limit bastion
 #   ansible-playbook playbooks/bastion.yml --limit bastion --tags install,join   # the tailnet only
 #
-# Tags, one per concern: packages, access, routes, ssh_config, firewall, and
+# Tags, one per concern: user, packages, access, routes, ssh_config, firewall, and
 # for the second play install, join (the tailscale_node role's own tags).
 #
 # SCOPE is the `bastions` group. NOT in site.yml: it is a host-class change you

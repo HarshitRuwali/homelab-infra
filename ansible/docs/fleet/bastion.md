@@ -17,7 +17,8 @@ are the variable references.
 | | |
 |---|---|
 | Guest | Proxmox VM 106 `bastion` on the hypervisor, tag `infra`, boot order 9 (after the other infra guests) |
-| OS | Debian 13 cloud image, cloud-init user `admin` with passwordless sudo |
+| OS | Debian 13 cloud image; cloud-init only for the first boot, then switched off by the role |
+| Login user | `bastion_admin_user` (the owner's name in the inventory), created by the role with passwordless sudo; the image's `admin` is removed once it works, see [The login user](#the-login-user) |
 | Network | the **home LAN** bridge `vmbr0`, address by DHCP reservation |
 | Tailnet | joined as `tag:bastion` |
 | Login | the tailnet interface, plus named bootstrap sources until every controller uses the tailnet; keys only |
@@ -151,7 +152,7 @@ Run from `ansible/` on the current controller. Every step has a dry run (`--chec
 
 ### Step 1: The VM exists
 
-Done. Check: `ssh -i ~/.ssh/bastion-bootstrap admin@<address> true`.
+Done. Check: `ssh -i ~/.ssh/bastion-bootstrap admin@<address> true` (the image's user, until [The login user](#the-login-user) replaces it).
 Rollback: `qm stop 106 && qm destroy 106` on the hypervisor.
 
 ### Step 2: Reserve the address
@@ -196,14 +197,40 @@ first task of every `bastion.yml` run is a preflight that fails, naming the
 host, on a second bastion, an empty resolver list, a fleet address that is not
 an IPv4 literal, a host in two key groups, or an excluded host in a key group.
 
+### The login user
+
+The cloud image's user is `admin`. To log in under another name, set
+`bastion_admin_user` in the inventory; the `user` step creates it with the same
+groups and passwordless sudo (the account has no password, keys only). The first
+run that creates it has to connect as the image's user, so pass
+`-e ansible_user=admin` **with `--tags user,packages,access` only**: an extra
+variable applies to every host, and `ssh_config` would then write `User admin`
+for every fleet host. Then set the bastion's `ansible_user` to the new name, run
+`--tags ssh_config` (and the full Step 4 dry run, which should change nothing),
+and log in as the new user. Only after that, remove the image's user and its sudo
+rule:
+
+```bash
+ansible bastion -b -m command -a 'loginctl terminate-user admin'
+ansible bastion -b -m ansible.builtin.user -a 'name=admin state=absent remove=true'
+ansible bastion -b -m ansible.builtin.file -a 'path=/etc/sudoers.d/90-cloud-init-users state=absent'
+```
+
+Check: `ssh admin@<address>` is refused, `sudo -n true` works for the new user.
+The role also writes `/etc/cloud/cloud-init.disabled`, so changing the VM's
+cloud-init user in Proxmox (`qm set <vmid> --ciuser <name>`, kept for accuracy)
+does not provision it again. Rollback: the image's user cannot come back by
+itself once removed; create it again with the `user` step (`bastion_admin_user:
+admin`) from a session that still works.
+
 ### Step 4: Baseline, routes and firewall
 
 ```bash
-ansible-playbook playbooks/bastion.yml --limit bastion --tags packages,access,routes,ssh_config,firewall --check --diff
-ansible-playbook playbooks/bastion.yml --limit bastion --tags packages,access,routes,ssh_config,firewall
+ansible-playbook playbooks/bastion.yml --limit bastion --tags user,packages,access,routes,ssh_config,firewall --check --diff
+ansible-playbook playbooks/bastion.yml --limit bastion --tags user,packages,access,routes,ssh_config,firewall
 ```
 
-Packages and collections, login keys, the netplan drop-in (the resolvers, with the
+The login user (created when it is not the image's own, with cloud-init switched off), packages and collections, login keys, the netplan drop-in (the resolvers, with the
 DHCP-provided DNS switched off, and the routes), `~/.ssh/config`, and the
 firewall last, because it is the step that can cut the host off. The firewall is
 loaded with a **timed revert** (the role README, "The firewall and its timed
@@ -221,7 +248,7 @@ before `netplan apply` runs. A wrong resolver breaks DNS, not ssh by address.
 Check:
 
 ```bash
-ssh -i ~/.ssh/bastion-bootstrap admin@<address> 'sudo nft list chain inet bastion input; ip route; ls ~/.ansible/collections/ansible_collections/ansible'
+ssh -i ~/.ssh/bastion-bootstrap <login user>@<address> 'sudo nft list chain inet bastion input; ip route; ls ~/.ansible/collections/ansible_collections/ansible'
 ssh ... 'systemctl list-timers bastion-nft-revert.timer'     # empty once confirmed
 ```
 
@@ -250,7 +277,7 @@ and is not on any command line. Then set the bastion's tailnet address
 `hosts.local.yml`.
 
 Check: `tailscale status` on the bastion shows it with `tag:bastion`;
-`ssh admin@<bastion tailnet address>` from an allowed source works; from the
+`ssh <login user>@<bastion tailnet address>` from an allowed source works; from the
 bastion, `nc -zv <a tailnet fleet host> 22` works and `nc -zv <same> 8006` does
 not.
 Rollback: `tailscale down && tailscale logout` on the bastion, and delete the
@@ -308,7 +335,7 @@ Inside hosts see the bastion's own LAN address because OPNsense routes to them
 and does not NAT. A host that needs something else lists it with the hostvar
 `admin_keys_from`. A wrong pin locks out only the new key, never an existing one.
 
-Check, from the bastion (as `admin`), one host per group:
+Check, from the bastion (as the login user), one host per group:
 
 ```bash
 ssh <host> true            # uses ~/.ssh/config, so the group's key
