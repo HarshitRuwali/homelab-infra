@@ -107,6 +107,8 @@ default) is the address the bastion uses for it when that is not its
 | `bastion_ssh_sources` | `[]` | addresses allowed to ssh in besides the tailnet interface, for a controller that is not on the tailnet yet (OPNsense's home-LAN address, behind which one is NATed). Tailnet logins arrive on the tailnet interface and need no entry. A `/0` is refused. Empty it once every controller uses the tailnet |
 | `bastion_tailscale_interface` | `tailscale0` | |
 | `bastion_tailnet_tcp_ports` | `[22]` | TCP ports the tailnet interface accepts; must contain 22 (the run stops otherwise). Add 443 when `tailscale serve` publishes a local service, such as T3 Code |
+| `bastion_extra_egress` | `[]` | other single destinations a service on the bastion needs: `{address, port, why}`, one IPv4 host and one TCP port each; the reason is written next to the rule; the run stops on anything wider |
+| `bastion_ssh_extra_hosts` | `[]` | hosts outside the `admin_keys` groups (the firewall, the work VMs): `{name, address, user, key, aliases}`, one `ssh_config` block each with key `~/.ssh/<key>`. The key is made by hand and authorized on the host; the address needs a `bastion_extra_egress` entry for port 22 (the run stops otherwise) |
 | `bastion_ingest_urls` | `loki_write_url` and `prometheus_remote_write_url` | an IPv4 host and port gets its own rule |
 | `bastion_firewall_revert_minutes` | `3` | |
 | `bastion_firewall_confirm_timeout` | `60` | seconds to wait for the new connection; keep below the revert time |

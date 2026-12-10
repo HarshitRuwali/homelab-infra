@@ -36,6 +36,22 @@
       and only ports from 1 to 65535; it is {{ bastion_tailnet_tcp_ports }}.
     quiet: true
 
+- name: Refuse an extra egress entry that is not one host and one port
+  ansible.builtin.assert:
+    that:
+      - item.address is defined and item.port is defined and item.why is defined
+      - item.address is match(bastion_ipv4_regex)
+      - item.address != '0.0.0.0'
+      - (item.port | int) >= 1 and (item.port | int) <= 65535
+      - item.why | length > 0
+    fail_msg: >-
+      bastion_extra_egress entries need address (one IPv4 host, no network), port
+      (1-65535) and why; got {{ item }}.
+    quiet: true
+  loop: "{{ bastion_extra_egress }}"
+  loop_control:
+    label: "{{ item.address | default('?') }}:{{ item.port | default('?') }}"
+
 - name: Create the state directory
   ansible.builtin.file:
     path: "{{ bastion_state_dir }}"

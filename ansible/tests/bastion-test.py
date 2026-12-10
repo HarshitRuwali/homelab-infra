@@ -456,6 +456,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check(not assert_holds(wb, BASTION, guard, bastion_tailnet_tcp_ports=[443]), "a tailnet port list without 22 must stop the run")
     check(not assert_holds(wb, BASTION, guard, bastion_tailnet_tcp_ports=[22, 70000]), "a port above 65535 must stop the run")
 
+    # bastion_extra_egress: one host and one port each, with its reason; nothing by default.
+    r_ex = wb.render_file("bastion", "bastion.nft.j2", BASTION,
+                          bastion_extra_egress=[{"address": "10.0.50.190", "port": 8080, "why": "memory API (alert triage); drop"}])
+    ex_rules = [l.strip() for l in chain(r_ex, "output").splitlines() if "8080" in l and not l.lstrip().startswith("#")]
+    check(ex_rules == ['ip daddr 10.0.50.190 tcp dport 8080 accept comment "memory API (alert triage) drop"'],
+          "extra egress renders one rule with its sanitised reason: %r" % (ex_rules,))
+    check(not [l for l in chain(r_ex, "input").splitlines() if "8080" in l], "extra egress must not open anything inbound")
+    check("8080" not in "\n".join(l for l in chain(ruleset, "output").splitlines() if not l.lstrip().startswith("#")),
+          "no extra egress by default")
+    eg = task_by_name("bastion", "firewall.yml", "Refuse an extra egress entry that is not one host and one port")
+    ok_item = {"address": "10.0.50.190", "port": 8080, "why": "memory"}
+    check(assert_holds(wb, BASTION, eg, item=ok_item), "a single host and port passes")
+    for bad, label in ((dict(ok_item, address="10.0.50.0/24"), "a network"), (dict(ok_item, address="0.0.0.0"), "0.0.0.0"),
+                       (dict(ok_item, port=0), "port 0"), (dict(ok_item, port=70000), "port 70000"),
+                       ({"address": "10.0.50.190", "port": 8080}, "no reason")):
+        check(not assert_holds(wb, BASTION, eg, item=bad), "extra egress with %s must stop the run" % label)
+
     # The Loki push endpoint: an IPv4 host gets its own rule, a name does not.
     check("tcp dport 3100" not in out, "example inventory ingests through a name: no explicit endpoint rule expected")
     wi = World(tmp + "/bastion-ip", ["bastion"], extra={"monitoring_ingest_base_url": "https://10.0.50.185:3100"})
@@ -547,6 +564,22 @@ with tempfile.TemporaryDirectory() as tmp:
           "the collections must be installed with the pinned ansible-galaxy, by full path")
     names_in_order("bastion", "packages.yml", ["Install the packages", "Remove Debian's ansible-core",
                                                "Install the pinned ansible-core for every user", "Install the collections for the admin user"])
+
+    # bastion_ssh_extra_hosts: one block each, nothing by default, guarded.
+    extra = [{"name": "opnsense", "address": "10.0.0.114", "user": "root", "key": "opnsense"},
+             {"name": "work-01", "address": "100.64.0.7", "user": "owner", "key": "work-vms", "aliases": ["work-01.ts"]}]
+    egress = [{"address": "10.0.0.114", "port": 22, "why": "firewall ssh"}, {"address": "100.64.0.7", "port": 22, "why": "work VM ssh"}]
+    cfg_extra = wb.render_file("bastion", "ssh_config.j2", BASTION, bastion_ssh_extra_hosts=extra, bastion_extra_egress=egress)
+    check("Host opnsense 10.0.0.114\n    HostName 10.0.0.114\n    User root\n    IdentityFile ~/.ssh/opnsense\n    IdentitiesOnly yes" in cfg_extra,
+          "an extra host gets its own block with its key and IdentitiesOnly")
+    check("Host work-01 work-01.ts 100.64.0.7\n" in cfg_extra, "aliases and the address both match the extra host")
+    check("bastion_ssh_extra_hosts" not in wb.render_file("bastion", "ssh_config.j2", BASTION) and "outside the admin_keys" not in wb.render_file("bastion", "ssh_config.j2", BASTION),
+          "no extra-host section by default")
+    xg = task_by_name("bastion", "ssh_config.yml", "Refuse an extra ssh host that is incomplete or not allowed out")
+    check(assert_holds(wb, BASTION, xg, item=extra[0], bastion_extra_egress=egress), "a complete extra host with its egress passes")
+    check(not assert_holds(wb, BASTION, xg, item=extra[0], bastion_extra_egress=[]), "an extra host without a port-22 egress entry must stop the run")
+    check(not assert_holds(wb, BASTION, xg, item=dict(extra[0], key="../id_rsa"), bastion_extra_egress=egress), "a key with a path must stop the run")
+    check(not assert_holds(wb, BASTION, xg, item={"name": "x", "address": "10.0.0.114"}, bastion_extra_egress=egress), "an incomplete extra host must stop the run")
 
     # Preflight: the inventory derivations fail loudly.
     def pf(task_name, edit=None, **kw):

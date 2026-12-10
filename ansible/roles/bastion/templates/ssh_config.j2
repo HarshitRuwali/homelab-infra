@@ -22,3 +22,16 @@ Host {{ ([name] + ([address] if address != name else [])) | join(' ') }}
     IdentitiesOnly yes
 {% endfor %}
 {% endfor %}
+{% if bastion_ssh_extra_hosts | length > 0 %}
+
+# --- outside the admin_keys groups (bastion_ssh_extra_hosts) ---
+# Hosts the fleet keys do not cover, such as the firewall and the work VMs, each with
+# its own key file, made by hand and authorized on that host (see the role README).
+{% for h in bastion_ssh_extra_hosts %}
+Host {{ ([h.name] + (h.aliases | default([])) + ([h.address] if h.address != h.name else [])) | unique | join(' ') }}
+    HostName {{ h.address }}
+    User {{ h.user }}
+    IdentityFile ~/.ssh/{{ h.key }}
+    IdentitiesOnly yes
+{% endfor %}
+{% endif %}

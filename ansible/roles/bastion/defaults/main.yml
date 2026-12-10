@@ -114,6 +114,22 @@ bastion_ingest_urls:
   - "{{ loki_write_url }}"
   - "{{ prometheus_remote_write_url }}"
 
+# Other single destinations a service on the bastion needs: one IPv4 host and one TCP
+# port each, with the reason (written next to the rule). The run stops on anything
+# wider (a network, 0.0.0.0, a port outside 1-65535). Example, the memory API for
+# the alert-triage agent:
+#   bastion_extra_egress:
+#     - { address: 10.10.50.190, port: 8080, why: "memory API (alert triage)" }
+bastion_extra_egress: []
+
+# Hosts outside the admin_keys groups that the bastion logs into (the firewall, the
+# work VMs): one ssh_config block each, with its own key file under ~/.ssh. The role
+# writes the block only; the key is made by hand and authorized on the host, and the
+# address also needs a bastion_extra_egress entry for port 22. Example:
+#   bastion_ssh_extra_hosts:
+#     - { name: opnsense, address: 10.10.0.114, user: root, key: opnsense }
+bastion_ssh_extra_hosts: []
+
 # Timed auto-revert for a firewall change: the new ruleset is loaded, a systemd
 # timer is armed to restore the previous one after this many minutes, and the
 # role cancels it only after a NEW ssh connection works. A change that locks the
