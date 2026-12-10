@@ -53,7 +53,9 @@ and the work VMs. Neither is in an `admin_keys_*` group.
 | Tailscale policy for `tag:bastion`, the join | done |
 | `admin_keys` (one key per group) | applied on every fleet host |
 | Owner key | authorized; FIDO2 keys later |
-| Remove the bootstrap key | after the owner's first login with their key |
+| Remove the bootstrap key | done: the owner logs in with their own key |
+| Stop trusting the bootstrap source (Step 9) | **pending**: `bastion_ssh_sources: []`, applied from the bastion |
+| Old fleet key on every host | removed; fleet access is from the bastion only |
 | Vault password on the bastion | done; repository playbooks run **from** the bastion |
 
 Playbooks run from the bastion as described [below](#running-playbooks-from-the-bastion).
