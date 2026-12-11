@@ -42,7 +42,8 @@ What is collected, where it is displayed, and what alerts on it.
 | Per-client router traffic, connections, router log (remote site) | `tplink-router-poll`, textfile and journal | Router TPLink Blr |
 | Household internet usage, PPPoE reconnects and ER605 health (home) | `er605-poll` over SNMPv3, textfile and container log | Home ISP |
 | Internet usage per home device (from the ER605 port mirror) | `mirror-usage` on t7920, textfile | Internet and Usage |
-| OPNsense host, interfaces, firewall, gateways, services | node_exporter plugin and `opnsense-exporter`, scraped by the central Alloy | Prometheus jobs `opnsense-node`, `opnsense-api`; see [Routers and firewall](routers.md) |
+| OPNsense host, interfaces, firewall, gateways, services | node_exporter plugin and `opnsense-exporter`, scraped by the central Alloy | OPNsense; see [Routers and firewall](routers.md) |
+| Internet usage per homelab VM (before NAT) | `segflows.py` on the firewall, NetFlow, textfile | OPNsense |
 
 ## What is deliberately not collected
 
