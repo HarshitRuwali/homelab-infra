@@ -506,6 +506,96 @@ def t_perf(base):
         srv.server_close()
 
 
+def reference_backlinks(lib, ident):
+    """The pre-index per-view computation, kept as the oracle: every note in the scan is
+    resolved and its [[links]] matched against ident."""
+    items = lib.scan()
+    items_by_id = {i["id"]: i for i in items}
+    by_name = lib.index(items)
+    back = []
+    for it in items:
+        if it["kind"] != "note" or it["id"] == ident:
+            continue
+        p = lib.resolve(it["id"])
+        if p and any(lib.link(t, by_name, items_by_id) == ident for t in lib.outgoing(p)):
+            back.append(it["id"])
+    return back
+
+
+def shown_backlinks(page):
+    m = re.search(r'<div class="backlinks">.*?</ul></div>', page, re.S)
+    return re.findall(r'data-id="([^"]+)"', m.group(0)) if m else []
+
+
+def t_backlinks(base):
+    print("backlinks: one index per scan")
+    vault = base / "blvault"
+    (vault / "sub").mkdir(parents=True)
+    (vault / ".hid").mkdir()
+    (vault / "a.md").write_text("# a\n\n[[b]] [[sub/c|alias]] [[b#h]] `[[code]]`\n")
+    (vault / "b.md").write_text("# b\n\n[[a]] [[a]] [[missing]]\n")
+    (vault / "sub" / "c.md").write_text("# c\n\n[[a]] [[b]]\n\n```\n[[code]]\n```\n")
+    (vault / "code.md").write_text("# code\n")
+    (vault / ".hid" / "h.md").write_text("[[a]]\n")
+    (base / "bl-outside.md").write_text("[[a]]\n")
+    (vault / "leak.md").symlink_to(base / "bl-outside.md")
+    lib = A.Library([vault], ttl=3600)
+    notes = [i["id"] for i in lib.scan() if i["kind"] == "note" and lib.resolve(i["id"])]
+    same = True
+    for ident in notes:
+        page = A.render_note(lib, lib.resolve(ident), ident)
+        same = same and shown_backlinks(page) == reference_backlinks(lib, ident)
+    check(same, "backlinks equal the per-view computation for every note")
+    check(shown_backlinks(A.render_note(lib, lib.resolve("blvault/a.md"), "blvault/a.md"))
+          == ["blvault/b.md", "blvault/sub/c.md"], "a note's backlinks are listed in scan order, hidden and symlinked sources left out")
+    (vault / "code.md").write_text("# code\n\n[[a]]\n")
+    page = lambda n: A.render_note(lib, lib.resolve("blvault/" + n), "blvault/" + n)  # noqa: E731
+    lib.ttl = 0
+    check("blvault/code.md" in shown_backlinks(page("a.md")), "a new link appears once the TTL has passed")
+    (vault / "new.md").write_text("[[a]]\n")
+    check("blvault/new.md" in shown_backlinks(page("a.md")), "a new note's link appears once the TTL has passed")
+    (vault / "b.md").unlink()
+    check("blvault/b.md" not in shown_backlinks(page("a.md")), "a deleted source disappears")
+    ok = all(shown_backlinks(page(i.split("/", 1)[1])) == reference_backlinks(lib, i)
+             for i in [x["id"] for x in lib.scan() if x["kind"] == "note" and lib.resolve(x["id"])])
+    check(ok, "backlinks still equal the per-view computation after the edits")
+
+    # Cost must not scale with the vault: a view resolves a handful of paths, not every note.
+    big = base / "blbig"
+    big.mkdir()
+    n = 2000
+    for i in range(n):
+        (big / f"n{i}.md").write_text(f"# n{i}\n\n[[n{(i + 1) % n}]] [[n{(i * 7) % n}]] [[hub]]\n")
+    (big / "hub.md").write_text("# hub\n")
+    lib = A.Library([big], ttl=3600)
+    A.render_note(lib, lib.resolve("blbig/n0.md"), "blbig/n0.md")  # builds the index
+    calls = []
+    real = lib.resolve
+    lib.resolve = lambda ident: (calls.append(ident), real(ident))[1]
+    t0 = time.perf_counter()
+    for i in range(1, 21):
+        A.render_note(lib, real(f"blbig/n{i}.md"), f"blbig/n{i}.md")
+    per = (time.perf_counter() - t0) / 20
+    check(not calls, f"a view resolves no other notes ({len(calls)} resolve calls in 20 views of a {n}-note vault)")
+    check(per < 0.05, f"a view of a {n}-note vault stays fast ({per * 1000:.1f} ms, bound 50 ms)")
+    hub = A.render_note(lib, real("blbig/hub.md"), "blbig/hub.md")
+    check(len(shown_backlinks(hub)) == n, "the hub lists all 2,000 sources")
+
+    # Concurrent first views build the index consistently.
+    lib = A.Library([big], ttl=3600)
+    outs, errs = [], []
+
+    def view():
+        try:
+            outs.append(A.render_note(lib, lib.resolve("blbig/hub.md"), "blbig/hub.md"))
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+    ts = [threading.Thread(target=view) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    check(not errs and len(outs) == 8 and len(set(outs)) == 1, "8 concurrent first views agree")
+
+
 def NO_SANDBOX(render):
     """The renderer with Chromium's sandbox off: tests that run a runtime outside the one path the AppArmor profile admits."""
     assert '"--headless",' in render
@@ -1702,6 +1792,7 @@ def main():
         t_mermaid(lib)
         t_http(lib)
         t_perf(pathlib.Path(tmp).resolve())
+        t_backlinks(pathlib.Path(tmp).resolve())
         t_obsidian(pathlib.Path(tmp).resolve())
         t_pdf_runtime()
     print()

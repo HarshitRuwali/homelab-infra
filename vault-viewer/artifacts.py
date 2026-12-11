@@ -174,6 +174,8 @@ class Library:
         self.lock = threading.Lock()
         self._scan_lock = threading.Lock()
         self._snap, self._snap_at = None, 0.0
+        self._bl = None  # (scan ETag, {target id: {source ids}}), see backlink_index
+        self._bl_lock = threading.Lock()
         self._texts = collections.OrderedDict()  # id -> (mtime, size, text, lowered), for search
         self._texts_chars = 0
         self._texts_lock = threading.Lock()
@@ -226,6 +228,34 @@ class Library:
                 etag = '"' + hashlib.sha256(body.encode()).hexdigest()[:24] + '"'
                 self._snap, self._snap_at = (items, body, etag), now
             return self._snap
+
+    def backlink_index(self, snap=None):
+        """{target id: set of ids of the notes linking to it}, so a note view is a dict lookup.
+        Built again only when the scan's ETag changes: it covers every item's path, mtime and
+        size, so any edit, new or deleted file rebuilds it, while a rescan that finds nothing
+        changed (every SCAN_TTL) reuses it. Only notes listed by the scan count as sources,
+        and each is resolved (hidden, symlink and root rules) as before."""
+        snap = snap or self.snapshot()
+        with self._bl_lock:
+            hit = self._bl
+            if hit and hit[0] == snap[2]:
+                return hit[1]
+            items = snap[0]
+            items_by_id = {i["id"]: i for i in items}
+            by_name = self.index(items)
+            idx = {}
+            for it in items:
+                if it["kind"] != "note":
+                    continue
+                p = self.resolve(it["id"])
+                if not p:
+                    continue
+                for t in set(self.outgoing(p)):
+                    tid = self.link(t, by_name, items_by_id)
+                    if tid:
+                        idx.setdefault(tid, set()).add(it["id"])
+            self._bl = (snap[2], idx)
+            return idx
 
     def _walk(self):
         items = []
@@ -821,7 +851,8 @@ def render_markdown(lib, body, ident, items_by_id, by_name, pdf=False, inline=No
 def render_note(lib, path, ident, pdf=False):
     """A note as a viewer page, or with pdf=True as the page a PDF prints: light,
     images inlined, vault links as plain text, no properties or backlinks."""
-    items = lib.scan()
+    snap = lib.snapshot()
+    items = snap[0]
     items_by_id = {i["id"]: i for i in items}
     by_name = lib.index(items)
     text = path.read_text(errors="replace")
@@ -840,13 +871,8 @@ def render_note(lib, path, ident, pdf=False):
         props = f'<div class="props">{"".join(rows)}</div>' if rows else ""
 
     # Backlinks: notes whose [[links]] resolve to this file.
-    back = []
-    for it in items:
-        if it["kind"] != "note" or it["id"] == ident:
-            continue
-        p = lib.resolve(it["id"])
-        if p and any(lib.link(t, by_name, items_by_id) == ident for t in lib.outgoing(p)):
-            back.append(it)
+    srcs = lib.backlink_index(snap).get(ident, ())
+    back = [it for it in items if it["id"] in srcs and it["id"] != ident]
     bl = ""
     if back:
         links = "".join(f'<li><a class="internal" href="#{html.escape(b["id"])}" data-id="{html.escape(b["id"])}">'
