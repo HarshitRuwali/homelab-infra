@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/monitoring-v0.3.0...monitoring-v0.4.0) (2026-12-11)
+
+
+### Features
+
+* **ansible:** back up the network history nightly, off-site and into S3 ([#63](https://github.com/HarshitRuwali/homelab-infra/issues/63)) ([b9d04be](https://github.com/HarshitRuwali/homelab-infra/commit/b9d04bea945090d256d301cb375937e30269d293))
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+* **monitoring:** tell power cuts from ISP outages and keep monthly history ([#62](https://github.com/HarshitRuwali/homelab-infra/issues/62)) ([244a251](https://github.com/HarshitRuwali/homelab-infra/commit/244a2511c05f71ef34b712a5c7e6110e7476a144))
+
+
+### Bug Fixes
+
+* **monitoring:** bump grafana/grafana from 13.3.1 to 13.3.2 in /monitoring ([#60](https://github.com/HarshitRuwali/homelab-infra/issues/60)) ([b8f7a5c](https://github.com/HarshitRuwali/homelab-infra/commit/b8f7a5cb4714bb86907198eef1f745438c5efb1a))
+* **monitoring:** bump grafana/loki from 3.7.10 to 3.7.11 in /monitoring ([#59](https://github.com/HarshitRuwali/homelab-infra/issues/59)) ([daf0111](https://github.com/HarshitRuwali/homelab-infra/commit/daf0111955f3d1ff03ff4c0aaf6ae7ba7722edfe))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/monitoring-v0.2.0...monitoring-v0.3.0) (2026-11-28)
 
 

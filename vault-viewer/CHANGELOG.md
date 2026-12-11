@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/vault-viewer-v0.2.0...vault-viewer-v0.3.0) (2026-12-11)
+
+
+### Features
+
+* **vault-viewer:** let wide tables and code break out of the reading column, and add a Wide toggle ([#73](https://github.com/HarshitRuwali/homelab-infra/issues/73)) ([6115bba](https://github.com/HarshitRuwali/homelab-infra/commit/6115bbaea95da0726ed0044bb8f8eac6dcc442a2))
+
+
+### Bug Fixes
+
+* **vault-viewer:** refuse symlinks to hidden files, NUL bytes in ids and non-string canvas edge ends ([#67](https://github.com/HarshitRuwali/homelab-infra/issues/67)) ([885f758](https://github.com/HarshitRuwali/homelab-infra/commit/885f758333579c508515e4ea18c94cd079afdaaf))
+
+
+### Performance
+
+* **vault-viewer:** build the backlink index once per vault change instead of on every note view ([#75](https://github.com/HarshitRuwali/homelab-infra/issues/75)) ([d47433d](https://github.com/HarshitRuwali/homelab-infra/commit/d47433dba613f9e70459caeb4290550fe8283c05))
+
 ## [0.2.0](https://github.com/HarshitRuwali/homelab-infra/compare/vault-viewer-v0.1.0...vault-viewer-v0.2.0) (2026-11-28)
 
 

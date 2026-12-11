@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/HarshitRuwali/homelab-infra/compare/s3-backup-v0.1.2...s3-backup-v0.2.0) (2026-12-11)
+
+
+### Features
+
+* **ansible:** back up the network history nightly, off-site and into S3 ([#63](https://github.com/HarshitRuwali/homelab-infra/issues/63)) ([b9d04be](https://github.com/HarshitRuwali/homelab-infra/commit/b9d04bea945090d256d301cb375937e30269d293))
+
 ## [0.1.2](https://github.com/HarshitRuwali/homelab-infra/compare/s3-backup-v0.1.1...s3-backup-v0.1.2) (2026-11-28)
 
 

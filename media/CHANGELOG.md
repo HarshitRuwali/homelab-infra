@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/HarshitRuwali/homelab-infra/compare/media-v0.1.0...media-v0.2.0) (2026-12-11)
+
+
+### Features
+
+* **media:** wire Prowlarr, Radarr and Sonarr, and add the Walkman music pipeline ([#58](https://github.com/HarshitRuwali/homelab-infra/issues/58)) ([e4a3f9b](https://github.com/HarshitRuwali/homelab-infra/commit/e4a3f9b9c9dc553b71c89af4ef29e651c18e5b10))
+
 ## 0.1.0 (2026-11-28)
 
 
