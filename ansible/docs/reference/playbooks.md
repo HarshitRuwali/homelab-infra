@@ -175,8 +175,8 @@ name `network_history_db_host`, which must be in the inventory).
 
 Tables in schema `net` (all documented with `COMMENT`; `SELECT * FROM net.catalog` lists them with an example query each):
 `internet_daily`, `lan_daily`, `path_daily`, `wan_daily` (one row per WAN), `segment_daily`, `segflow_daily`, `client_daily` (Wi-Fi clients of a TP-Link router, and home devices from the port mirror with `router = 'er605-mirror'`; the mirror rows take their `coverage` from the first sample of `mirror_usage_bytes_total`, not from the router metric),
-`guest_daily`, `tailnet_daily`, `outage_events` (kinds `internet`, `lan`, `path`, `wan`), and the views `monthly_*`
-(`monthly_wan` has a `wan = 'total'` row), `coverage`, `catalog`, `catalog_columns`.
+`guest_daily`, `tailnet_daily`, `outage_events` (kinds `internet`, `lan`, `path`, `wan`, and two that are not outages: `probe_gap`, a silent stretch of the internet probe, and `router_reboot`, an ER605 boot), and the views `monthly_*`
+(`monthly_wan` has a `wan = 'total'` row), `power_events` (a router reboot plus a home probe host boot within 10 minutes: a house power cut), `coverage`, `catalog`, `catalog_columns`.
 
 Enable the client in the workstation's inventory entry (Docker is needed there; `nethist` runs `psql` from `postgres:16-alpine`):
 
@@ -221,12 +221,13 @@ dashboard reads what it writes.
 | Probes in rounds | three `tcp` connects, two raw `dns` queries and one `http` check, all in parallel, each bounded by `internet_probe_timeout`; a round reaches the internet when any `tcp` or `dns` target succeeds, `http` never decides |
 | Probes the gateway | the default route's gateway, port 80, unless `internet_probe_gateway` is set; a refused connection counts as up |
 | Confirms an outage after `internet_probe_confirm_rounds` failed rounds | its start is the first failed round and its end the first good round; fewer failed rounds are a blip, counted and logged but not stored |
-| Probes LAN targets | `internet_probe_lan_targets` (`NAME=HOST:PORT`), every round, up when a connect succeeds or is refused; each has its own outage ledger table `lan_outages` and the journal lines `lan_down`, `lan_up`, `lan_blip`; they never change `internet_probe_up` |
+| Probes LAN targets | `internet_probe_lan_targets` (`NAME=[KIND:]HOST:PORT`), every round; `tcp` (the default) is up when a connect succeeds or is refused, `dns` when a UDP A query for `internet_probe_dns_name` to that server returns NOERROR with an answer; each has its own outage ledger table `lan_outages` and the journal lines `lan_down`, `lan_up`, `lan_blip`; they never change `internet_probe_up` |
 | Probes named paths | `internet_probe_paths` (`NAME=KIND:HOST:PORT,...`): a path is up in a round when any of its `tcp` or `dns` targets answers; each has its own outage ledger table `path_outages` and the journal lines `path_down`, `path_up`, `path_blip`; they never change `internet_probe_up` |
 | Names the cause | `local` if the gateway did not answer, `upstream` if the router answered and the internet did not |
-| Keeps a ledger, `outages.db`, forever | SQLite in `/var/lib/internet-probe`, written only when an outage starts or ends; an outage still open when the process restarts is closed with `closed_by=restart` |
+| Keeps a ledger, `outages.db`, forever | SQLite in `/var/lib/internet-probe`, written when an outage starts or ends and by a heartbeat (the wall time of the last round, at most every 30 s); an outage still open when the process restarts is closed with `closed_by=restart` |
+| Records gaps | at start-up, a heartbeat older than `internet_probe_gap_threshold` (or a changed kernel boot id) is a gap from the heartbeat to now, with cause `host_boot` (the host booted after the heartbeat: a reboot or power cut) or `probe_restart`; table `gaps`, journal line `probe_gap`, metrics `internet_probe_gaps_total{cause}` and `internet_probe_host_boot_time_seconds`. A gap is not downtime: an outage, LAN or path row still open when the gap is found ends at the last heartbeat (or its own start, if later) with `closed_by=gap`, so the time the probe was off is never added to `internet_probe_down_seconds_total`. The unit waits for `time-sync.target`, and the gap evaluation (and the closing of open rows, and the boot-time metric) waits until the clock is synchronized (the kernel's `ntp_adjtime` state, which both chrony and systemd-timesyncd maintain, or the timesyncd flag file `/run/systemd/timesync/synchronized`; either is enough), because a Pi without an RTC starts with a stale clock; probing and outage tracking run meanwhile. After 10 minutes it proceeds anyway and logs `clock_unsynced` (also the fallback when `ntp_adjtime` cannot be called and there is no flag file). `internet_probe_gaps_total` is left out while the ledger cannot be read, instead of showing 0 |
 | Writes `internet-probe.prom` | the `internet_probe_*` metrics, every 15 s and at once on an outage start or end; Alloy ships them. `internet_probe_up` is 0 if any round failed within the last 15 s, so a short outage shows in every scrape that follows it |
-| Prints `startup`, `outage_start`, `outage_end` and `blip` lines to the journal | one per event, none per round; Alloy ships them to Loki (30 days) |
+| Prints `startup`, `outage_start`, `outage_end`, `blip` and `probe_gap` lines to the journal | one per event, none per round; Alloy ships them to Loki (30 days) |
 | Keeps probing if the ledger fails | a rate-limited `ledger_error` line, `internet_probe_ledger_ok` 0, counters kept in memory |
 | Runs on the system Python | `/usr/bin/python3`, standard library only, no virtualenv, no secret, no capabilities |
 
@@ -241,6 +242,16 @@ The role checks the site name and the LAN targets, installs the script and the u
 metrics file written after the restart (an older file does not count) and prints `internet_probe_up` from it. Where a host has
 the probe disabled and a unit is left over, the role stops and removes the unit
 `/opt/internet-probe` and the metrics file; the data directory with the ledger stays.
+
+**DNS LAN targets.** `NAME=dns:HOST:PORT` asks that server for `internet_probe_dns_name`
+(an A record) every round and is up only on NOERROR with at least one answer, so
+a resolver that accepts port 53 but cannot resolve counts as down. Its round trip
+is the reply time. LAN metrics carry a `kind` label (`tcp` or `dns`). Examples,
+all of which resolved `one.one.one.one` when checked: on the home probe
+`adguard-resolve=dns:10.10.0.124:53` and `er605-resolve=dns:10.10.0.1:53`; on
+the homelab probe `opnsense-resolve=dns:10.10.50.1:53` and
+`adguard-resolve=dns:10.10.0.124:53`. A dns target never decides
+`internet_probe_up`.
 
 **Paths and multi-WAN.** A path is a named set of targets, for example
 `wan2=tcp:149.112.112.112:443,dns:208.67.222.222:53`. The probe cannot choose
@@ -267,8 +278,8 @@ sudo /usr/bin/python3 /opt/internet-probe/internet-probe.py --data-dir /var/lib/
 
 `--report paths` does the same per named path. `--report lan` shows, per LAN target seen in the ledger, outages, downtime and
 availability over `--days`, then every LAN outage. `--report outages` lists every outage of the last `--days` (default 30) with
-start in local time, end, duration, cause and `closed_by`; an open outage shows
-as `ongoing`. `--report daily` shows outages, downtime and availability per
+start in local time, end, duration, cause and `closed_by` (`probe`, `restart`, or `gap` when a power cut or reboot ended the probe's view of it); an open outage shows
+as `ongoing`; gaps of the same window follow in a second table. `--report daily` shows outages, downtime and availability per
 local day. Prometheus keeps 7 days, Loki 30, the ledger forever.
 
 ### `mirror_usage`

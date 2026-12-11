@@ -351,7 +351,11 @@ The ER605 forwards in hardware and syncs its counters tens of seconds late, so
 rates finer than a minute are not meaningful; totals are exact. The WAN
 counters are the whole household, the homelab included. A PPPoE reconnect shows
 as the `pe-wan1_poe` interface's last-change time moving and its counters
-restarting; a router reboot as the uptime going down.
+restarting; a router reboot as the uptime going down, or being smaller than the
+time since the last successful poll (a poll gap alone is not a reboot). Each
+reboot is stored with its boot time (`er605_boot_time_seconds`, counted by
+`er605_reboots_total`); next to a home probe host boot it marks a power cut
+(see the Power and reboots row of [Home ISP](dashboards.md#home-isp)).
 
 ### Per-device usage (port mirror)
 

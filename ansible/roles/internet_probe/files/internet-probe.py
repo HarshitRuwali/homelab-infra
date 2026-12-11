@@ -30,11 +30,27 @@ open at start-up (the process died) is closed at the start-up time with
 closed_by=restart. If the ledger cannot be opened or written, a rate-limited
 ledger_error line is logged and the probe keeps running without it.
 
-LAN targets (--lan-target NAME=HOST:PORT, repeatable) are probed every round
-with the same timeout, up when a TCP connect succeeds or is refused. They never
-decide whether the internet is up. Each has its own state machine with the same
+LAN targets (--lan-target NAME=[KIND:]HOST:PORT, repeatable, KIND tcp or dns,
+default tcp) are probed every round with the same timeout. A tcp target is up
+when a connect succeeds or is refused. A dns target is up only when a UDP A
+query for --dns-name to HOST:PORT returns NOERROR with at least one answer in
+time (NXDOMAIN, SERVFAIL, an empty answer and silence are down); its RTT is
+the reply time. They never decide whether the internet is up. Each has its own state machine with the same
 --confirm-rounds, the ledger table lan_outages, and the journal lines lan_down,
 lan_up and lan_blip. At most one probe per target is in flight.
+
+Gaps: while it runs, the probe stores a heartbeat (the wall time of the last
+round) in the ledger at most every 30 s. At start-up, if the previous heartbeat
+is older than --gap-threshold (default 60 s), or the kernel boot id changed, it
+records a GAP from that heartbeat to now with cause `host_boot` (the host booted
+after the heartbeat: a reboot or a power cut) or `probe_restart` (only the
+process stopped), logs a `probe_gap` line and counts it in
+internet_probe_gaps_total{cause}. A gap is separate from outages: downtime
+counters never include it. Rows (outage, LAN, path) the dead process left open
+end at the last heartbeat with closed_by=gap when a gap is found, else at
+start-up with closed_by=restart. The gap evaluation waits until the wall clock is
+synchronized (the kernel's ntp_adjtime state, or the systemd-timesyncd flag file; after 10 minutes it proceeds and
+logs clock_unsynced); probing is not held up.
 
 Named paths (--path NAME=KIND:HOST:PORT[,KIND:HOST:PORT...], repeatable, kinds
 tcp and dns) measure one route to the internet, for example one WAN of a
@@ -50,10 +66,10 @@ Outputs:
     internet_probe_up is 0 if any round failed within the last
     --textfile-every seconds, however often files are written;
   * logfmt journal lines, the first word being the event: startup,
-    outage_start, outage_end, blip, lan_down, lan_up, lan_blip, path_down, path_up, path_blip, and ledger_error or textfile_error (at
+    outage_start, outage_end, blip, probe_gap, lan_down, lan_up, lan_blip, path_down, path_up, path_blip, and ledger_error or textfile_error (at
     most one per 10 minutes). No per-round lines;
-  * the ledger --data-dir/outages.db (SQLite), written only on transitions and
-    never pruned.
+  * the ledger --data-dir/outages.db (SQLite), written on transitions and by
+    the heartbeat, never pruned.
 
   internet-probe.py --site home --textfile /var/lib/alloy/textfile/internet-probe.prom
   internet-probe.py --data-dir DIR --report outages [--days N]
@@ -83,6 +99,14 @@ DEFAULT_TARGETS = [
 ]
 DECIDING = ("tcp", "dns")
 KINDS = ("tcp", "dns", "http")
+LAN_KINDS = ("tcp", "dns")
+HEARTBEAT_EVERY = 30.0  # seconds between heartbeat writes to the ledger
+MIN_GAP_THRESHOLD = HEARTBEAT_EVERY + 15.0  # --gap-threshold must exceed this; a smaller --gap-threshold would turn heartbeat spacing into gaps
+SYNC_FILE = "/run/systemd/timesync/synchronized"  # systemd-timesyncd creates it once the clock is set from NTP
+TIME_ERROR = 5       # ntp_adjtime return value: the clock is not synchronized
+STA_UNSYNC = 0x0040  # ntp_adjtime status bit: the clock is unsynchronized
+SYNC_WAIT = 600.0  # seconds the gap evaluation waits for the clock before it proceeds anyway
+GAP_CAUSES = ("host_boot", "probe_restart")
 
 
 # ----------------------------------------------------------------- probes ---
@@ -106,7 +130,10 @@ def dns_query(name: str, qid: int) -> bytes:
     return q + b"\x00" + struct.pack(">HH", 1, 1)
 
 
-def dns_probe(host: str, port: int, timeout: float, name: str):
+def dns_probe(host: str, port: int, timeout: float, name: str, require_answer: bool = False):
+    """UDP A query. By default any reply with the same ID and QR=1 is a success.
+    With require_answer only NOERROR with at least one answer is; any other
+    reply (NXDOMAIN, SERVFAIL, an empty answer) fails at once."""
     t0 = time.monotonic()
     deadline = t0 + timeout
     try:
@@ -124,6 +151,8 @@ def dns_probe(host: str, port: int, timeout: float, name: str):
                 if len(data) >= 12:
                     rid, flags = struct.unpack(">HH", data[:4])
                     if rid == qid and flags & 0x8000:
+                        if require_answer and not (flags & 0xF == 0 and struct.unpack(">H", data[6:8])[0] >= 1):
+                            return False, None
                         return True, time.monotonic() - t0
     except (OSError, UnicodeError, ValueError):
         return False, None
@@ -205,12 +234,25 @@ def parse_target(spec: str):
 
 
 def parse_lan_target(spec: str):
-    """NAME=HOST:PORT -> (name, host, port)."""
+    """NAME=[KIND:]HOST:PORT -> (name, host, port, kind); KIND is tcp (the
+    default) or dns."""
     name, sep, rest = spec.partition("=")
     if not sep or not re.fullmatch(r"[a-z0-9-]+", name):
-        raise ValueError(f"--lan-target {spec!r}: expected NAME=HOST:PORT with NAME of lowercase letters, digits and dashes")
+        raise ValueError(f"--lan-target {spec!r}: expected NAME=[KIND:]HOST:PORT with NAME of lowercase letters, digits and dashes and KIND tcp or dns")
+    kind = "tcp"
+    for k in LAN_KINDS:
+        if rest.startswith(k + ":") and ":" in rest[len(k) + 1:]:
+            kind, rest = k, rest[len(k) + 1:]
+            break
     host, port = split_hostport(rest)
-    return name, host, port
+    if ":" in host:
+        raise ValueError(f"--lan-target {spec!r}: HOST must not contain a colon (KIND is tcp or dns)")
+    return name, host, port, kind
+
+
+def lan_parts(t):
+    """A LAN target as (name, host, port, kind); a 3-tuple means tcp."""
+    return (t[0], t[1], t[2], t[3] if len(t) > 3 else "tcp")
 
 
 def parse_path(spec: str):
@@ -234,9 +276,10 @@ def run_round(targets, gateway: str, timeout: float, dns_name: str, http_slots: 
     by the timeout. An http probe is collected only if it finishes within the
     same budget, else it counts as failed for the round, and no new one starts
     while the previous is still running (http_slots carries that between rounds).
-    LAN targets (name, host, port) are bounded the same way, one in flight per
-    target; their results are keyed ("lan", name). A connect that succeeds or
-    is refused is up. Path targets (name, [(kind, host, port), ...]) are probed
+    LAN targets (name, host, port[, kind]) are bounded the same way, one in
+    flight per target; their results are keyed ("lan", name). A tcp target is
+    up when a connect succeeds or is refused; a dns target when the server
+    answers the A query with NOERROR and at least one answer. Path targets (name, [(kind, host, port), ...]) are probed
     the same way, keyed ("path", name, kind, "HOST:PORT")."""
     if http_slots is None:
         http_slots = {}
@@ -262,8 +305,13 @@ def run_round(targets, gateway: str, timeout: float, dns_name: str, http_slots: 
             jobs.append((key, lambda h=host, p=port: dns_probe(h, p, timeout, dns_name)))
         else:
             http_jobs.append((key, lambda h=host, p=port: http_probe(h, p, timeout)))
-    for name, host, port in lan_targets:
-        http_jobs.append((("lan", name), lambda h=host, p=port: tcp_probe(h, p, timeout, refused_is_up=True)))
+    for lt in lan_targets:
+        name, host, port, lkind = lan_parts(lt)
+        if lkind == "dns":
+            fn = lambda h=host, p=port: dns_probe(h, p, timeout, dns_name, require_answer=True)
+        else:
+            fn = lambda h=host, p=port: tcp_probe(h, p, timeout, refused_is_up=True)
+        http_jobs.append((("lan", name), fn))
     for name, tgts in path_targets:
         for kind, host, port in tgts:
             if kind == "tcp":
@@ -333,8 +381,31 @@ class Ledger:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS path_outages(id INTEGER PRIMARY KEY, site TEXT, name TEXT, "
             "start REAL, end REAL NULL, duration REAL NULL, closed_by TEXT NULL)")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS gaps(id INTEGER PRIMARY KEY, site TEXT, start REAL, end REAL, "
+            "duration REAL, cause TEXT, boot_time REAL NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value)")
         self.db.commit()
-        self.writes = 0
+        self.writes = 0  # transitions only; the heartbeat is not counted
+
+    def meta_get(self, key):
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def heartbeat_set(self, wall, boot_id):
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('heartbeat', ?)", (wall,))
+        if boot_id:
+            self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('boot_id', ?)", (boot_id,))
+        self.db.commit()
+
+    def gap_insert(self, site, start, end, duration, cause, boot_time):
+        self.db.execute("INSERT INTO gaps(site, start, end, duration, cause, boot_time) VALUES(?,?,?,?,?,?)",
+                        (site, start, end, duration, cause, boot_time))
+        self.db.commit()
+        self.writes += 1
+
+    def gap_counts(self, site):
+        return dict(self.db.execute("SELECT cause, COUNT(*) FROM gaps WHERE site=? GROUP BY cause", (site,)))
 
     def health(self):
         """A read that touches the file (the schema page) and writes nothing."""
@@ -444,6 +515,65 @@ def _print_line(line: str) -> None:
     print(line, flush=True)
 
 
+def read_boot_time(path: str = "/proc/stat"):
+    """btime from /proc/stat: the host's boot time as a Unix time, or None."""
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith("btime "):
+                    return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _ntp_adjtime():
+    """(return value, status) of ntp_adjtime(2) in read-only mode, or None when
+    libc, ctypes or the call is unavailable. Both chrony and systemd-timesyncd
+    keep this kernel state."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        class Timex(ctypes.Structure):
+            _fields_ = [("modes", ctypes.c_uint), ("offset", ctypes.c_long), ("freq", ctypes.c_long),
+                        ("maxerror", ctypes.c_long), ("esterror", ctypes.c_long), ("status", ctypes.c_int),
+                        ("constant", ctypes.c_long), ("precision", ctypes.c_long), ("tolerance", ctypes.c_long),
+                        ("time_sec", ctypes.c_long), ("time_usec", ctypes.c_long), ("tick", ctypes.c_long),
+                        ("ppsfreq", ctypes.c_long), ("jitter", ctypes.c_long), ("shift", ctypes.c_int),
+                        ("stabil", ctypes.c_long), ("jitcnt", ctypes.c_long), ("calcnt", ctypes.c_long),
+                        ("errcnt", ctypes.c_long), ("stbcnt", ctypes.c_long), ("tai", ctypes.c_int),
+                        ("pad", ctypes.c_int * 11)]
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        tx = Timex()  # modes 0: read only
+        rv = libc.ntp_adjtime(ctypes.byref(tx))
+        if rv < 0:
+            return None
+        return rv, tx.status
+    except Exception:  # no ctypes, no libc, no symbol: callers fall back to the flag file
+        return None
+
+
+def clock_synced(flag: str = SYNC_FILE) -> bool:
+    """Is the wall clock set from a time source? Either the kernel says so
+    (ntp_adjtime is not TIME_ERROR and STA_UNSYNC is clear: chrony and
+    timesyncd both maintain it) or systemd-timesyncd's flag file exists."""
+    st = _ntp_adjtime()
+    if st is not None and st[0] != TIME_ERROR and not st[1] & STA_UNSYNC:
+        return True
+    return os.path.exists(flag)
+
+
+def read_boot_id(path: str = "/proc/sys/kernel/random/boot_id") -> str:
+    """The kernel's boot id (new on every boot, whatever the clock says), or ''."""
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 ERROR_EVERY = 600.0  # seconds between repeats of the same error line
 
 
@@ -528,7 +658,7 @@ class Monitor:
     HEALTH_OK = 600.0    # and a healthy one this often
 
     def __init__(self, site, targets, ledger, confirm_rounds=2, interval=5.0, log=_print_line,
-                 mono=time.monotonic, window=15.0, lan_targets=(), paths=()):
+                 mono=time.monotonic, window=15.0, lan_targets=(), paths=(), gap_threshold=60.0, hostname=None, synced=None, boot_reader=None):
         self.site = site
         self.keys = [(k, f"{h}:{p}") for k, h, p in targets]
         self.ledger = ledger
@@ -542,14 +672,28 @@ class Monitor:
         self.net = Tracker(self.confirm)
         self.target_state = {k: {"up": 0, "rtt": None, "failures": 0} for k in self.keys}
         self.gateway = None  # (label, ok, rtt)
-        self.lan = {name: {"target": f"{h}:{p}", "tr": Tracker(self.confirm), "rtt": None, "failures": 0}
-                    for name, h, p in lan_targets}
+        self.lan = {t[0]: {"target": f"{t[1]}:{t[2]}", "kind": lan_parts(t)[3], "tr": Tracker(self.confirm),
+                           "rtt": None, "failures": 0}
+                    for t in lan_targets}
         self.paths = {name: {"tr": Tracker(self.confirm),
                              "targets": {(k, f"{h}:{p}"): {"rtt": None, "failures": 0} for k, h, p in tgts}}
                       for name, tgts in paths}
         self.ledger_ok = 1 if ledger is not None else 0
         self.error_logged: dict = {}
         self.last_health = self.mono()
+        self.gap_threshold = gap_threshold
+        self.hostname = hostname or socket.gethostname()
+        self.gaps = {c: 0 for c in GAP_CAUSES}  # None while the ledger could not be read: not exported
+        self.boot_time = None
+        self.boot_id = ""
+        self.last_heartbeat = None
+        self.synced = synced              # callable: is the wall clock set? None means always
+        self.boot_reader = boot_reader or read_boot_time
+        self.fixed_boot = False           # boot_time was given, never re-read
+        self.gap_done = False             # the start-up gap evaluation has run
+        self.pending = {"net": [], "lan": [], "path": []}  # rows left open by the dead process
+        self.sync_deadline = None
+        self.deferred = False
 
     # read-only views of the internet tracker
     outages = property(lambda self: self.net.outages)
@@ -557,17 +701,20 @@ class Monitor:
     last = property(lambda self: self.net.last)
     open_active = property(lambda self: self.net.open_active)
 
-    def _ledger(self, op, fn, default=None):
+    def _ledger(self, op, fn, default=None, track=True):
         """Run a ledger operation; a sqlite error is logged (once per op per
-        ERROR_EVERY), flips ledger_ok to 0 and never stops the probe."""
+        ERROR_EVERY), flips ledger_ok to 0 and never stops the probe. With
+        track=False (the heartbeat) ledger_ok is left alone either way."""
         if self.ledger is None:
             return default
         try:
             r = fn(self.ledger)
-            self.ledger_ok = 1
+            if track:
+                self.ledger_ok = 1
             return r
         except sqlite3.Error as e:
-            self.ledger_ok = 0
+            if track:
+                self.ledger_ok = 0
             try:
                 self.ledger.db.rollback()
             except sqlite3.Error:
@@ -590,26 +737,41 @@ class Monitor:
             self.last_health = now
             self._ledger("health", lambda l: l.health())
 
-    def startup(self, now: float) -> None:
-        """Restore totals from the ledger; close rows left open by a dead process."""
-        for row_id, start, cause in self._ledger("restore", lambda l: l.open_rows(self.site), []):
-            dur = max(0.0, now - start)
-            end = start + dur
-            self._ledger("close", lambda l: l.close(row_id, end, dur, "restart"))
-            self.log(_logfmt("outage_end", site=self.site, start=_iso(start), end=_iso(end),
-                             duration_seconds=int(dur), cause=cause, closed_by="restart"))
-        for row_id, name, target, start in self._ledger("restore", lambda l: l.lan_open_rows(self.site), []):
-            dur = max(0.0, now - start)
-            end = start + dur
-            self._ledger("lan_close", lambda l: l.lan_close(row_id, end, dur, "restart"))
-            self.log(_logfmt("lan_up", site=self.site, name=name, target=target, start=_iso(start),
-                             end=_iso(end), duration_seconds=int(dur), closed_by="restart"))
-        for row_id, name, start in self._ledger("restore", lambda l: l.path_open_rows(self.site), []):
-            dur = max(0.0, now - start)
-            end = start + dur
-            self._ledger("path_close", lambda l: l.path_close(row_id, end, dur, "restart"))
-            self.log(_logfmt("path_up", site=self.site, name=name, start=_iso(start), end=_iso(end),
-                             duration_seconds=int(dur), closed_by="restart"))
+    def _gap_check(self, now: float):
+        """Compare the stored heartbeat with the start-up time: a silence longer
+        than the threshold, or a new kernel boot id, is a gap. Its cause is
+        host_boot when the host booted after the heartbeat (btime, or a changed
+        boot id), else probe_restart. Returns the heartbeat the gap starts at,
+        or None when there is no gap. The gap counter moves only when the gap
+        was stored, so it never goes down."""
+        hb = self._ledger("restore", lambda l: l.meta_get("heartbeat"), None)
+        if hb is None:
+            return None
+        old_id = self._ledger("restore", lambda l: l.meta_get("boot_id"), None)
+        rebooted = bool(old_id and self.boot_id and old_id != self.boot_id)
+        if now - hb <= self.gap_threshold and not rebooted:
+            return None
+        booted_after = self.boot_time is not None and self.boot_time > hb
+        cause = "host_boot" if (booted_after or rebooted) else "probe_restart"
+        end = max(now, hb)
+        dur = end - hb
+        stored = self._ledger("gap", lambda l: (l.gap_insert(self.site, hb, end, dur, cause, self.boot_time), True)[1], False)
+        if stored and self.gaps is not None:
+            self.gaps[cause] += 1
+        fields = dict(site=self.site, hostname=self.hostname, start=_iso(hb), end=_iso(end), seconds=int(dur), cause=cause)
+        if self.boot_time is not None:
+            fields["boot_time"] = _iso(self.boot_time)
+        self.log(_logfmt("probe_gap", **fields))
+        return hb
+
+    def _seed_gaps(self) -> None:
+        if self.ledger is None:
+            self.gaps = {c: 0 for c in GAP_CAUSES}  # nothing to read, counted in memory
+            return
+        seeded = self._ledger("restore", lambda l: l.gap_counts(self.site), None)
+        self.gaps = None if seeded is None else {c: seeded.get(c, 0) for c in GAP_CAUSES}
+
+    def _restore_totals(self) -> None:
         self.net.outages, self.net.closed_seconds = self._ledger("restore", lambda l: l.totals(self.site), (0, 0.0))
         self.net.last = self._ledger("restore", lambda l: l.last_closed(self.site), None)
         totals = self._ledger("restore", lambda l: l.lan_totals(self.site), {})
@@ -618,12 +780,102 @@ class Monitor:
         ptotals = self._ledger("restore", lambda l: l.path_totals(self.site), {})
         for name, st in self.paths.items():
             st["tr"].outages, st["tr"].closed_seconds = ptotals.get(name, (0, 0.0))
+
+    def _resolve_startup(self, now: float) -> None:
+        """The gap evaluation and the closing of rows the dead process left
+        open. With a gap those rows end at the last heartbeat (or their own
+        start, if later), closed_by=gap: the time the probe was not running is
+        not downtime. Without one they end at `now`, closed_by=restart."""
+        self.gap_done = True
+        if not self.fixed_boot:
+            bt = self.boot_reader()
+            if bt is not None:
+                self.boot_time = bt
+        hb = self._gap_check(now)
+        by = "restart" if hb is None else "gap"
+        for kind in ("net", "lan", "path"):
+            for row in self.pending[kind]:
+                row_id, start = row[0], row[-1]
+                name = row[1] if kind != "net" else None
+                end = now if hb is None else max(start, hb)
+                end = max(start, end)
+                dur = end - start
+                if kind == "net":
+                    cause = row[2]
+                    self._ledger("close", lambda l: l.close(row_id, end, dur, by))
+                    self.log(_logfmt("outage_end", site=self.site, start=_iso(start), end=_iso(end),
+                                     duration_seconds=int(dur), cause=cause, closed_by=by))
+                    if self.deferred:
+                        self.net.closed_seconds += dur
+                        if self.net.last is None or end >= self.net.last[1]:
+                            self.net.last = (start, end, dur, cause)
+                elif kind == "lan":
+                    target = row[2]
+                    self._ledger("lan_close", lambda l: l.lan_close(row_id, end, dur, by))
+                    self.log(_logfmt("lan_up", site=self.site, name=name, target=target, start=_iso(start),
+                                     end=_iso(end), duration_seconds=int(dur), closed_by=by))
+                    if self.deferred and name in self.lan:
+                        self.lan[name]["tr"].closed_seconds += dur
+                else:
+                    self._ledger("path_close", lambda l: l.path_close(row_id, end, dur, by))
+                    self.log(_logfmt("path_up", site=self.site, name=name, start=_iso(start), end=_iso(end),
+                                     duration_seconds=int(dur), closed_by=by))
+                    if self.deferred and name in self.paths:
+                        self.paths[name]["tr"].closed_seconds += dur
+        self.pending = {"net": [], "lan": [], "path": []}
+
+    def startup(self, now: float, boot_time=None, boot_id=None) -> None:
+        """Restore totals from the ledger. If the wall clock is set (or there is
+        no way to tell) record a gap if the heartbeat is stale and close the
+        rows a dead process left open; otherwise leave both to on_round, which
+        does them once the clock is synchronized (probing goes on meanwhile).
+        boot_time and boot_id default to the host's."""
+        self.fixed_boot = boot_time is not None
+        self.boot_time = boot_time if boot_time is not None else self.boot_reader()
+        self.boot_id = boot_id if boot_id is not None else read_boot_id()
+        self._seed_gaps()
+        self.pending = {
+            "net": self._ledger("restore", lambda l: l.open_rows(self.site), []),
+            "lan": [(r[0], r[1], r[2], r[3]) for r in self._ledger("restore", lambda l: l.lan_open_rows(self.site), [])],
+            "path": [(r[0], r[1], r[2]) for r in self._ledger("restore", lambda l: l.path_open_rows(self.site), [])],
+        }
+        # open_rows gives (id, start, cause): put start last like the others
+        self.pending["net"] = [(r[0], None, r[2], r[1]) for r in self.pending["net"]]
+        if self.synced is None or self.synced():
+            self._resolve_startup(now)
+            self._restore_totals()
+        else:
+            self.deferred = True
+            self.sync_deadline = self.mono() + SYNC_WAIT
+            self._restore_totals()
         self.last_health = self.mono()
+        self.heartbeat(now)
+
+    def _await_clock(self, wall: float) -> None:
+        """Called every round until the start-up gap evaluation has run."""
+        if self.synced():
+            self._resolve_startup(wall)
+        elif self.mono() >= self.sync_deadline:
+            self.log(_logfmt("clock_unsynced", site=self.site, waited_seconds=int(SYNC_WAIT)))
+            self._resolve_startup(wall)
+
+    def heartbeat(self, wall: float) -> None:
+        """Store the wall time of the last round, at most every HEARTBEAT_EVERY
+        seconds (monotonic), so a power cut is dated to within that."""
+        mono = self.mono()
+        if not self.gap_done:
+            return  # the old heartbeat is the evidence for the gap: keep it until the clock is right
+        if self.last_heartbeat is not None and mono - self.last_heartbeat < HEARTBEAT_EVERY:
+            return
+        self.last_heartbeat = mono
+        self._ledger("heartbeat", lambda l: l.heartbeat_set(wall, self.boot_id), track=False)
 
     def on_round(self, start: float, results: dict, gateway) -> bool:
         """Feed one round (`start` is its wall-clock start). Returns True on an
         outage start or end, internet or LAN (write the metrics now)."""
         mono = self.mono()
+        if not self.gap_done:
+            self._await_clock(start)
         self.rounds += 1
         self.gateway = gateway
         for key in self.keys:
@@ -677,6 +929,7 @@ class Monitor:
                     ts["failures"] += 1
             changed |= self._aux_event("path", name, st["tr"], None, st["tr"].feed(any_ok, start, mono))
         self.check_health()
+        self.heartbeat(start)
         return changed
 
     def _aux_event(self, prefix, name, tr, target, ev) -> bool:
@@ -708,11 +961,17 @@ class Monitor:
         """What a textfile write reports. `now` is the wall time for the
         timestamp only."""
         mono = self.mono()
+        if self.gaps is None:
+            self._seed_gaps()  # retry until the ledger can be read
+        if self.gap_done and not self.fixed_boot:
+            bt = self.boot_reader()  # follow a later clock step, but not the one-second wobble of btime
+            if bt is not None and self.boot_time is not None and abs(bt - self.boot_time) > 5:
+                self.boot_time = bt
         elapsed, down, up = self.net.view(mono, self.window)
         lan = []
         for name, st in self.lan.items():
             _e, l_down, l_up = st["tr"].view(mono, self.window)
-            lan.append({"name": name, "target": st["target"], "up": l_up, "rtt": st["rtt"],
+            lan.append({"name": name, "target": st["target"], "kind": st["kind"], "up": l_up, "rtt": st["rtt"],
                         "failures": st["failures"], "active": 1 if st["tr"].open_active else 0,
                         "down_seconds": l_down, "outages": st["tr"].outages})
         paths = []
@@ -736,6 +995,8 @@ class Monitor:
             "last": self.net.last,
             "lan": lan,
             "paths": paths,
+            "boot_time": self.boot_time if self.gap_done else None,
+            "gaps": None if self.gaps is None else dict(self.gaps),
             "interval": self.interval,
             "ledger_ok": self.ledger_ok,
             "ts": now,
@@ -795,8 +1056,8 @@ HELP = {
     "internet_probe_last_outage_start_timestamp_seconds": ("gauge", "Unix start of the latest closed outage."),
     "internet_probe_last_outage_end_timestamp_seconds": ("gauge", "Unix end of the latest closed outage."),
     "internet_probe_last_outage_duration_seconds": ("gauge", "Duration of the latest closed outage, by cause."),
-    "internet_probe_lan_up": ("gauge", "0 if any round failed to reach the LAN target within the last textfile interval, else 1."),
-    "internet_probe_lan_rtt_seconds": ("gauge", "Connect time to the LAN target in the last round; absent when it failed."),
+    "internet_probe_lan_up": ("gauge", "0 if any round failed to reach the LAN target within the last textfile interval, else 1 (kind tcp: connect; kind dns: a NOERROR answer)."),
+    "internet_probe_lan_rtt_seconds": ("gauge", "Connect time (kind tcp) or reply time (kind dns) of the LAN target in the last round; absent when it failed."),
     "internet_probe_lan_failures_total": ("counter", "Failed rounds for the LAN target since the process started."),
     "internet_probe_lan_outage_active": ("gauge", "1 while a confirmed LAN outage is open."),
     "internet_probe_lan_down_seconds_total": ("counter", "Seconds of confirmed LAN outage, restored from the ledger, including the open one."),
@@ -807,6 +1068,8 @@ HELP = {
     "internet_probe_path_outage_active": ("gauge", "1 while a confirmed path outage is open."),
     "internet_probe_path_down_seconds_total": ("counter", "Seconds of confirmed path outage, restored from the ledger, including the open one."),
     "internet_probe_path_outages_total": ("counter", "Confirmed path outages in the ledger."),
+    "internet_probe_host_boot_time_seconds": ("gauge", "Unix time the probe's host booted (btime in /proc/stat)."),
+    "internet_probe_gaps_total": ("counter", "Silent gaps found at start-up by cause (host_boot or probe_restart), restored from the ledger."),
     "internet_probe_ledger_ok": ("gauge", "1 if the last ledger operation succeeded, 0 if it failed or there is no ledger."),
     "internet_probe_interval_seconds": ("gauge", "Configured seconds between rounds."),
     "internet_probe_timestamp_seconds": ("gauge", "Unix time this file was written."),
@@ -847,7 +1110,7 @@ def render(site: str, snap: dict) -> str:
         add("internet_probe_last_outage_end_timestamp_seconds", f"{end:.3f}")
         add("internet_probe_last_outage_duration_seconds", f"{dur:.3f}", cause=cause)
     for l in snap.get("lan", []):
-        lab = dict(name=l["name"], target=l["target"])
+        lab = dict(name=l["name"], target=l["target"], kind=l.get("kind", "tcp"))
         add("internet_probe_lan_up", l["up"], **lab)
         if l["rtt"] is not None:
             add("internet_probe_lan_rtt_seconds", f'{l["rtt"]:.6f}', **lab)
@@ -864,6 +1127,11 @@ def render(site: str, snap: dict) -> str:
         add("internet_probe_path_outage_active", pth["active"], name=pth["name"])
         add("internet_probe_path_down_seconds_total", num(round(pth["down_seconds"], 3)), name=pth["name"])
         add("internet_probe_path_outages_total", pth["outages"], name=pth["name"])
+    if snap.get("boot_time") is not None:
+        add("internet_probe_host_boot_time_seconds", f'{snap["boot_time"]:.0f}')
+    if snap.get("gaps") is not None:
+        for cause in GAP_CAUSES:
+            add("internet_probe_gaps_total", snap["gaps"].get(cause, 0), cause=cause)
     add("internet_probe_ledger_ok", snap["ledger_ok"])
     add("internet_probe_interval_seconds", num(float(snap["interval"])))
     add("internet_probe_timestamp_seconds", f'{snap["ts"]:.3f}')
@@ -911,6 +1179,27 @@ def _table(header, rows) -> str:
     return "\n".join("  ".join(str(c).ljust(w) for c, w in zip(r, widths)).rstrip() for r in cells) + "\n"
 
 
+def _gap_rows(db_path: str):
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='gaps'").fetchall():
+            return []
+        return db.execute("SELECT start, end, duration, cause, boot_time FROM gaps ORDER BY start").fetchall()
+    finally:
+        db.close()
+
+
+def report_gaps(db_path: str, days: int, now: float) -> str:
+    """Silent gaps (power cut, reboot, probe restart) in the window; empty text if none."""
+    since = now - days * 86400
+    rows = [(_local(s), _local(e), _hms(d), c, _local(b) if b else "-")
+            for s, e, d, c, b in _gap_rows(db_path) if e >= since]
+    if not rows:
+        return ""
+    return "\ngaps (the probe was not running; not counted as downtime)\n" + _table(
+        ("start", "end", "duration", "cause", "host_booted"), rows)
+
+
 def report_outages(db_path: str, days: int, now: float) -> str:
     since = now - days * 86400
     rows = []
@@ -921,9 +1210,10 @@ def report_outages(db_path: str, days: int, now: float) -> str:
             rows.append((_local(start), "ongoing", _hms(now - start), cause, "-"))
         else:
             rows.append((_local(start), _local(end), _hms(dur), cause, closed_by or "-"))
+    gaps = report_gaps(db_path, days, now)
     if not rows:
-        return f"no outages in the last {days} days\n"
-    return _table(("start", "end", "duration", "cause", "closed_by"), rows)
+        return f"no outages in the last {days} days\n" + gaps
+    return _table(("start", "end", "duration", "cause", "closed_by"), rows) + gaps
 
 
 def report_daily(db_path: str, days: int, now: float) -> str:
@@ -1005,14 +1295,17 @@ def main() -> int:
     p.add_argument("--target", action="append", default=[], metavar="KIND:HOST:PORT",
                    help="probe target, repeatable; KIND is tcp, dns or http; default set when none given")
     p.add_argument("--gateway", default="", help="HOST:PORT; empty means the default route's gateway, port 80")
-    p.add_argument("--lan-target", action="append", default=[], metavar="NAME=HOST:PORT",
-                   help="LAN target, repeatable; up when a TCP connect succeeds or is refused; never decides internet up/down")
+    p.add_argument("--lan-target", action="append", default=[], metavar="NAME=[KIND:]HOST:PORT",
+                   help="LAN target, repeatable; KIND tcp (default): up when a TCP connect succeeds or is refused; "
+                        "KIND dns: up when a UDP A query for --dns-name returns NOERROR with an answer; never decides internet up/down")
     p.add_argument("--path", action="append", default=[], metavar="NAME=KIND:HOST:PORT[,...]",
                    help="named internet path, repeatable; up when any of its tcp or dns targets answers; never decides internet up/down")
     p.add_argument("--interval", type=float, default=5.0, help="seconds between rounds")
     p.add_argument("--timeout", type=float, default=2.0, help="seconds each probe may take")
     p.add_argument("--confirm-rounds", type=int, default=2, help="consecutive failed rounds that confirm an outage")
     p.add_argument("--dns-name", default="one.one.one.one", help="name the dns probes ask for")
+    p.add_argument("--gap-threshold", type=float, default=60.0,
+                   help="seconds of silence since the last heartbeat that make a gap at start-up (a changed boot id always does); more than 45")
     p.add_argument("--textfile", default="", help="metrics file for the textfile collector")
     p.add_argument("--textfile-every", type=float, default=15.0, help="seconds between metrics writes")
     p.add_argument("--data-dir", default="/var/lib/internet-probe", help="holds the ledger outages.db")
@@ -1032,12 +1325,14 @@ def main() -> int:
 
     if not args.site:
         p.error("--site is required when polling")
+    if args.gap_threshold <= MIN_GAP_THRESHOLD:
+        p.error(f"--gap-threshold must be more than {MIN_GAP_THRESHOLD:g} s (the heartbeat spacing plus 15 s)")
     try:
         targets = [parse_target(t) for t in (args.target or DEFAULT_TARGETS)]
         if args.gateway:
             split_hostport(args.gateway, 80)
         lan_targets = [parse_lan_target(t) for t in args.lan_target]
-        if len({n for n, _, _ in lan_targets}) != len(lan_targets):
+        if len({t[0] for t in lan_targets}) != len(lan_targets):
             raise ValueError("--lan-target names must be unique")
         paths = [parse_path(t) for t in args.path]
         if len({n for n, _ in paths}) != len(paths):
@@ -1047,7 +1342,8 @@ def main() -> int:
 
     ledger = open_ledger(args.data_dir, args.site)
     mon = Monitor(args.site, targets, ledger, args.confirm_rounds, args.interval, window=args.textfile_every,
-                  lan_targets=lan_targets, paths=paths)
+                  lan_targets=lan_targets, paths=paths, gap_threshold=args.gap_threshold,
+                  synced=clock_synced)
     mon.startup(time.time())
     poller = Poller(mon, args.site, args.textfile, args.textfile_every)
     gw_text = args.gateway or default_gateway()

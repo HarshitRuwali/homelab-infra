@@ -21,19 +21,31 @@ internet_probe_timeout: 2
 # Consecutive failed rounds that confirm an outage. One failed round followed
 # by a good one is a blip: logged and counted, never stored.
 internet_probe_confirm_rounds: 2
+# Seconds of silence between the last stored heartbeat and a start-up that
+# make a gap (a power cut, a reboot or a stopped probe), with a cause from the
+# host's boot time. A changed kernel boot id always makes one. Must be more
+# than 45: the heartbeat is written every 30 s and 15 s is margin.
+internet_probe_gap_threshold: 60
 
 # Probe targets as "KIND:HOST:PORT" (KIND tcp, dns or http). Setting any
 # REPLACES the script's built-in set (three tcp, two dns, one http); empty
 # keeps the built-in set.
 internet_probe_targets: []
-# LAN targets as "NAME=HOST:PORT" (NAME lowercase letters, digits, dashes):
-# inter-LAN connectivity from this host. Each is probed every round with a TCP
-# connect, up when it succeeds or is refused, and has its own outage ledger.
-# They never decide whether the internet is up. Set per host in the inventory:
+# LAN targets as "NAME=[KIND:]HOST:PORT" (NAME lowercase letters, digits,
+# dashes; KIND tcp or dns, default tcp): inter-LAN connectivity from this
+# host, probed every round, each with its own outage ledger. A tcp target is up
+# when a connect succeeds or is refused. A dns target is up only when a UDP A
+# query for internet_probe_dns_name to that server returns NOERROR with at
+# least one answer, so a resolver that accepts connections but cannot resolve
+# is down. They never decide whether the internet is up. Set per host in the
+# inventory:
 #
 #   internet_probe_lan_targets:
 #     - er605=10.10.0.1:80
-#     - opnsense-wan=10.10.0.114:80
+#     - opnsense-wan=tcp:10.10.0.114:80
+#     - adguard-resolve=dns:10.10.0.124:53     # home probe
+#     - er605-resolve=dns:10.10.0.1:53         # home probe
+#     - opnsense-resolve=dns:10.10.50.1:53     # homelab probe
 internet_probe_lan_targets: []
 # Named internet paths as "NAME=KIND:HOST:PORT[,KIND:HOST:PORT...]" (NAME
 # lowercase letters, digits, dashes; KIND tcp or dns). A path is up in a round

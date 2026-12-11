@@ -3,8 +3,8 @@
 # textfile metrics for Alloy, outage lines in the journal, a ledger in {{ internet_probe_data_dir }}.
 [Unit]
 Description=Internet outage probe for site {{ internet_probe_site }}
-After=network-online.target
-Wants=network-online.target
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple
@@ -13,6 +13,7 @@ ExecStart=/usr/bin/python3 {{ internet_probe_home }}/internet-probe.py \
   --interval {{ internet_probe_interval }} \
   --timeout {{ internet_probe_timeout }} \
   --confirm-rounds {{ internet_probe_confirm_rounds }} \
+  --gap-threshold {{ internet_probe_gap_threshold }} \
 {% for t in internet_probe_targets %}
   --target {{ t }} \
 {% endfor %}

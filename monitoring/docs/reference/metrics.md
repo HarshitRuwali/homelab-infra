@@ -352,9 +352,9 @@ answers; `http` and the gateway never decide.
 | `internet_probe_gateway_rtt_seconds{gateway}` | gateway round trip; absent when down |
 | `internet_probe_last_outage_start_timestamp_seconds`, `internet_probe_last_outage_end_timestamp_seconds` | the latest closed outage; absent until there is one |
 | `internet_probe_last_outage_duration_seconds{cause}` | its length; `cause` is `local` (the gateway did not answer) or `upstream` (it did) |
-| `internet_probe_lan_up{name,target}` | 0 if any round failed to reach the LAN target within the last 15 s, else 1; a connect that succeeds or is refused is up. Never changes `internet_probe_up` |
-| `internet_probe_lan_rtt_seconds{name,target}` | connect time in the last round; absent when it failed |
-| `internet_probe_lan_failures_total{name,target}` | failed rounds since the process started |
+| `internet_probe_lan_up{name,target,kind}` | 0 if any round failed to reach the LAN target within the last 15 s, else 1; `kind="tcp"`: a connect that succeeds or is refused is up; `kind="dns"`: only a NOERROR answer to an A query is up. Never changes `internet_probe_up` |
+| `internet_probe_lan_rtt_seconds{name,target,kind}` | connect time (`tcp`) or reply time (`dns`) in the last round; absent when it failed |
+| `internet_probe_lan_failures_total{name,target,kind}` | failed rounds since the process started |
 | `internet_probe_lan_outage_active{name}` | 1 while a confirmed LAN outage is open (same `--confirm-rounds` as the internet) |
 | `internet_probe_lan_down_seconds_total{name}`, `internet_probe_lan_outages_total{name}` | restored from the ledger table `lan_outages`, so they survive restarts; the first includes the open outage |
 | `internet_probe_path_up{name}` | 0 if any round failed to reach the internet over the named path within the last 15 s, else 1; the path is up when any of its `tcp` or `dns` targets answers. Never changes `internet_probe_up` |
@@ -362,6 +362,8 @@ answers; `http` and the gateway never decide.
 | `internet_probe_path_failures_total{name,target}` | failed probes of a path target since the process started |
 | `internet_probe_path_outage_active{name}` | 1 while a confirmed path outage is open (same `--confirm-rounds` as the internet) |
 | `internet_probe_path_down_seconds_total{name}`, `internet_probe_path_outages_total{name}` | restored from the ledger table `path_outages`, so they survive restarts; the first includes the open outage |
+| `internet_probe_host_boot_time_seconds` | Unix time the probe's host booted (`btime` in `/proc/stat`); a change means the host rebooted or lost power. Absent until the clock is synchronized (a Pi without an RTC starts with a stale one) |
+| `internet_probe_gaps_total{cause}` | silent gaps found at start-up, from the ledger table `gaps`, so it survives restarts; `cause` is `host_boot` (the host booted after the last heartbeat: reboot or power cut) or `probe_restart` (only the process stopped). Both causes are written together, and left out while the ledger cannot be read. Gaps are not downtime |
 | `internet_probe_ledger_ok` | 1 if the last ledger operation succeeded, 0 if it failed or the ledger could not be opened (a failed ledger is re-checked every minute, so it recovers without waiting for an outage); the probe keeps running and counts in memory (`ledger_error` line in the journal) |
 | `internet_probe_interval_seconds` | seconds between rounds |
 | `internet_probe_timestamp_seconds` | when the file was written; stale means the host or the probe is down |
@@ -380,13 +382,15 @@ first word:
 |---|---|
 | `startup` | `site`, `interval`, `confirm_rounds`, `targets`, `gateway` |
 | `outage_start` | `site`, `start`, `cause`, `gateway_up` |
-| `outage_end` | `site`, `start`, `end`, `duration_seconds`, `cause`, `closed_by` (`probe`, or `restart` if the process died during the outage) |
+| `outage_end` | `site`, `start`, `end`, `duration_seconds`, `cause`, `closed_by` (`probe`; `restart` if the process died during the outage; `gap` if the probe was not running, as after a power cut: the end is then the last heartbeat) |
 | `blip` | `site`, `start`, `duration_seconds`, `gateway_up` |
+| `clock_unsynced` | `site`, `waited_seconds`; the clock was still not synchronized after the wait, so the gap evaluation ran on an unsynchronized clock |
+| `probe_gap` | `site`, `hostname`, `start` (the last heartbeat), `end` (the start-up), `seconds`, `cause` (`host_boot` or `probe_restart`), `boot_time` (the host's, when known) |
 | `lan_down` | `site`, `name`, `target`, `start` |
-| `lan_up` | `site`, `name`, `target`, `start`, `end`, `duration_seconds`, `closed_by` (`probe` or `restart`) |
+| `lan_up` | `site`, `name`, `target`, `start`, `end`, `duration_seconds`, `closed_by` (`probe`, `restart` or `gap`) |
 | `lan_blip` | `site`, `name`, `target`, `start`, `duration_seconds` |
 | `path_down` | `site`, `name`, `start` |
-| `path_up` | `site`, `name`, `start`, `end`, `duration_seconds`, `closed_by` (`probe` or `restart`) |
+| `path_up` | `site`, `name`, `start`, `end`, `duration_seconds`, `closed_by` (`probe`, `restart` or `gap`) |
 | `path_blip` | `site`, `name`, `start`, `duration_seconds` |
 | `ledger_error`, `textfile_error` | `site`, `op` (ledger only), `error`; at most one per operation per 10 minutes |
 
@@ -454,6 +458,8 @@ instead of a frozen value.
 | `er605_cpu_percent{core}` | load per core (0 to 3) |
 | `er605_memory_bytes{state}` | `total`, `used`, `cached` and `buffers` |
 | `er605_uptime_seconds` | time since the router booted |
+| `er605_boot_time_seconds` | Unix time the router booted, fixed when the poller first sees it and again at each detected reboot, so it only changes on a reboot |
+| `er605_reboots_total` | router reboots, counted from the ledger table `reboots`, so it survives poller restarts |
 | `er605_if_up{interface,role}` | 1 if the interface is up: each WAN port (`wan`), `eth0` (`lan`) and each PPPoE session interface such as `pe-wan1_poe` (`pppoe`) |
 | `er605_wan_info{wan,interface,pppoe,isp}` | one series per configured WAN, value 1; `pppoe` and `isp` are empty when unset. Source of the `wan` variable on the dashboards |
 | `er605_wan_up{wan}` | 1 if the WAN port is up and, for a PPPoE WAN, its session interface exists and is up. A configured WAN whose interface the router does not report is 0 |
@@ -480,7 +486,7 @@ Loki under `{host="ubuntu-dev", job="docker", container="er605-poll"}`
 | `pppoe_reconnect` | `at` (start of the new session), `wan`, `previous_session_seconds` |
 | `wan_down` | `at`, `wan`; the WAN's `er605_wan_up` went to 0 (also logged once for a WAN first seen down or whose interface is missing) |
 | `wan_up` | `at`, `wan`, `duration_seconds` |
-| `router_reboot` | `at` (estimated boot time) |
+| `router_reboot` | `at` (boot time: poll time minus `hrSystemUptime`), `detected_at` (the poll that saw it), `uptime_before_seconds` (uptime at the previous poll, absent if unknown), `previous_poll`. Logged when the uptime went down, or is smaller than the time since the last successful poll; a poll gap alone is not a reboot, nor is the 32-bit uptime counter wrapping after about 497 days |
 | `poll_error` | `error`; at most one per 10 minutes |
 
 ```logql
