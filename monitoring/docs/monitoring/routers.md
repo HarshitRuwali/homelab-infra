@@ -13,6 +13,7 @@ cannot run Alloy.
 | OPNsense (VM 100) | the `os-node_exporter` plugin, and `opnsense-exporter` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#opnsense_exporter)) | host metrics, traffic per interface, firewall pass and block, states, gateways, services, firmware, Unbound | Prometheus jobs `opnsense-node`, `opnsense-api` | live; dashboard planned |
 | OPNsense logs | syslog to the central Alloy | `filterlog`, Suricata, Unbound queries | Loki, [Suricata Alerts](dashboards.md#suricata-alerts) | live (before this page) |
 | ER605 (home router) | `er605_snmp` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#er605_snmp)): SNMPv3 through a local snmp_exporter, and a poller | household internet totals, hourly usage ledger, PPPoE reconnects, router reboots, CPU per core, memory, interface state | [Home ISP](dashboards.md#home-isp), Prometheus `er605_*` | live once the role is deployed; see [ER605](#er605-home-router) |
+| ER605 log | remote syslog (UDP 514) to the central Alloy | PPPoE disconnect reasons, WAN link down and up, DHCP, reboots | Loki `{job="er605-syslog"}`; see [ER605 syslog](#er605-syslog) | live since 2026-12-03 (the router's Remote Log sends to `10.10.0.129`) |
 | ER605 web API | a poller like the TP-Link one | every DHCP client and when it joined and left, its log | | planned |
 | Home LAN per-client usage | `mirror_usage` on t7920: the ER605 mirrors the switch uplink (port 5) onto port 4, cabled to `nic0` ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#mirror_usage)) | internet bytes per home device, wired and Wi-Fi, with the DHCP hostname | [Internet and Usage](dashboards.md#internet-and-usage), Prometheus `mirror_usage_*` | live once the mirror is configured and the role deployed; see [Per-device usage](#per-device-usage-port-mirror) |
 | Wi-Fi access points | their web UIs | per-device signal and link rate | | planned: Archer C50 login verified, no clients at the time; Netgear R6220 was off |
@@ -356,6 +357,80 @@ time since the last successful poll (a poll gap alone is not a reboot). Each
 reboot is stored with its boot time (`er605_boot_time_seconds`, counted by
 `er605_reboots_total`); next to a home probe host boot it marks a power cut
 (see the Power and reboots row of [Home ISP](dashboards.md#home-isp)).
+
+### ER605 syslog
+
+The router's own log reaches Loki as UDP syslog, received by a second Alloy
+listener on the central node (`monitor-lxc`). It carries what SNMP cannot:
+PPPoE disconnect reasons, WAN link down and up, DHCP leases and reboots. SNMP
+says that a reconnect happened; this log says why.
+
+On the router (web UI, **System Tools**, **System Log** or **Log Settings**,
+then **Remote Log** or **Log Server**; the menu name differs between firmware
+builds):
+
+| Setting | Value |
+|---|---|
+| Server IP | `10.10.0.129` (monitor-lxc, home LAN leg) |
+| Port | none to set: the router always sends to UDP 514 |
+| Enable | on |
+| Level | the lowest you want kept; `Notice` or `Informational` is enough for the topics above |
+
+Query it in Grafana Explore or Drilldown, with Loki as the data source:
+
+```logql
+{job="er605-syslog"}
+{job="er605-syslog"} |~ "(?i)pppoe|wan"
+{job="er605-syslog", level=~"error|warning"}
+```
+
+Labels on every stream, and nothing else:
+
+| Label | Value |
+|---|---|
+| `job` | `er605-syslog` |
+| `source` | `er605` |
+| `host` | `er605` |
+| `role` | `router` |
+| `level` | `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `informational` or `debug`, from the syslog priority; absent if the line carries none |
+
+Loki keeps the lines for 30 days like every other log ([Retention](../operations/retention.md)).
+
+How it is wired, and why it is built this way:
+
+- The listener is `loki.source.syslog "router"` in the collector role, set up
+  by `alloy_router_syslog_port` (`514`), `alloy_router_syslog_address`
+  (`10.10.0.129`) and `alloy_router_syslog_format` in `group_vars/central`
+  ([variables](https://harshitruwali.github.io/homelab-infra/ansible/reference/variables/)).
+- UDP 514, because that is what the router sends: its Remote Log setting
+  takes a server address and no port. Alloy runs as an unprivileged user, so
+  for a port below 1024 the role adds one systemd drop-in,
+  `alloy.service.d/30-bind-low-port.conf`, with `CAP_NET_BIND_SERVICE` as its
+  only ambient capability. 5514 stays the OPNsense TCP listener.
+- It binds the home-LAN address only, so it does not answer on the sandbox
+  leg (`10.10.50.185`). The role refuses an empty or wildcard address.
+  The router and `monitor-lxc` share the home LAN, so the datagrams do not
+  cross OPNsense. The repository manages no Proxmox firewall rule for
+  `monitor-lxc`; if the datacenter firewall is on for that guest's NIC, allow
+  `10.10.0.1/32` to 514/udp there.
+- UDP has no handshake, so any host on the home LAN can send lines and they
+  are stored under the router's labels. Only `level` comes from the message,
+  and only as one of eight values.
+
+!!! warning "Parse failures drop the line"
+    The listener parses the datagram as RFC 3164 (BSD syslog: `<PRI>Mmm dd
+    hh:mm:ss host tag: message`). A datagram that does not parse is dropped,
+    and only `loki_source_syslog_parsing_errors_total` on the central Alloy
+    and a warning in its journal (`journalctl -u alloy | grep -i syslog`) show
+    it. The TP-Link Archer C5 at the remote site sends bare `<PRI> text`
+    with no timestamp or host, which this parser rejects. The ER605 sends
+    `<13>Dec 04 05:11:48 ER605: 2026-12-04 05:11:48 dhcp_server<5>: ...`,
+    which Alloy's RFC 3164 parser also rejects, so `group_vars/central` sets
+    `alloy_router_syslog_format: raw`: the line is stored as sent (the `<PRI>`
+    header is removed, `level` is still set). The role starts Alloy with
+    `--stability.level=experimental` for `raw`, an Alloy flag for experimental
+    features. If `{job="er605-syslog"}` stays empty while that counter rises,
+    the format is the first thing to check.
 
 ### Per-device usage (port mirror)
 

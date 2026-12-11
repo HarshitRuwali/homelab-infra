@@ -1,4 +1,22 @@
 ---
+# Refuse a router syslog listener that would bind a wildcard address. The
+# template cannot fail a render in plain Jinja, so the check lives here and
+# runs before anything is changed on the host.
+- name: Check the router syslog listener settings
+  ansible.builtin.assert:
+    that:
+      - (alloy_router_syslog_port | string) is match('^[1-9][0-9]{0,4}$')
+      - (alloy_router_syslog_port | int) <= 65535
+      - (alloy_router_syslog_address | string) is match('^([0-9]{1,3}\\.){3}[0-9]{1,3}$')
+      - (alloy_router_syslog_address | string) != '0.0.0.0'
+      - alloy_router_syslog_format in ['rfc3164', 'rfc5424', 'raw']
+    fail_msg: >-
+      alloy_router_syslog_port needs alloy_router_syslog_address set to ONE
+      specific IPv4 address (never 0.0.0.0, :: or empty: the listener must not
+      answer on the sandbox leg) and alloy_router_syslog_format must be rfc3164,
+      rfc5424 or raw.
+  when: (alloy_router_syslog_port | default('', true) | string | length) > 0
+
 - name: Configure the Grafana APT repository
   ansible.builtin.include_tasks: repo.yml
 
@@ -187,6 +205,34 @@
     path: /etc/systemd/system/alloy.service.d/20-memory.conf
     state: absent
   when: alloy_gomemlimit_effective_mib | int == 0
+  notify: Restart alloy
+
+# --- Router syslog on a port below 1024 -----------------------------------
+# Some routers (the ER605) send their log to UDP 514 and have no port setting.
+# Alloy runs as the unprivileged alloy user, so the unit gets one ambient
+# capability, CAP_NET_BIND_SERVICE: binding low ports, nothing else. Present
+# only while the router listener uses such a port.
+- name: Let Alloy bind the router syslog port below 1024
+  ansible.builtin.copy:
+    content: |
+      # Managed by ansible/roles/alloy_collector.
+      #
+      # The router syslog listener uses UDP {{ alloy_router_syslog_port }}, below 1024.
+      # Set by alloy_router_syslog_port; removed when it is 1024 or above, or empty.
+      [Service]
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+    dest: /etc/systemd/system/alloy.service.d/30-bind-low-port.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: alloy_router_syslog_low_port | bool
+  notify: Restart alloy
+
+- name: Remove the low-port drop-in when no listener needs it
+  ansible.builtin.file:
+    path: /etc/systemd/system/alloy.service.d/30-bind-low-port.conf
+    state: absent
+  when: not (alloy_router_syslog_low_port | bool)
   notify: Restart alloy
 
 # Alloy's WAL and storage path are created by the packaged unit as the alloy
