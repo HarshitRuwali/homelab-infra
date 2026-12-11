@@ -92,7 +92,47 @@ def build_vault(base):
     (vault / "leak.md").symlink_to(outside / "secret.md")
     (outside / "secret.zip").write_bytes(ZIP)
     (vault / "leak.zip").symlink_to(outside / "secret.zip")
+    (vault / "alias.md").symlink_to(vault / ".hidden" / "secret.md")  # inside the root, but hidden
+    (vault / "sub" / ".dot.md").write_text("# dot secret\n")
+    (vault / "alias2.md").symlink_to(vault / "sub" / ".dot.md")  # a hidden file in a visible folder
+    (vault / "loop.md").symlink_to("loop.md")  # a symlink loop
+    (vault / "inside.md").symlink_to(vault / "Other.md")  # an ordinary in-vault symlink
     return vault
+
+
+def t_canvas_edges():
+    print("parse_canvas edges")
+    import json as _j
+    for end in ([1], {"x": 1}, None, 3, ["a"]):
+        text = _j.dumps({"nodes": [{"id": "a", "type": "text", "text": "findme"}, {"id": "b"}],
+                         "edges": [{"id": "e", "fromNode": end, "toNode": "a"}, {"id": "f", "fromNode": "a", "toNode": end},
+                                   {"id": "g", "fromNode": "a", "toNode": "b"}]})
+        try:
+            nodes, edges = A.parse_canvas(text)
+            ok = [e["id"] for e in edges] == ["g"]
+        except Exception as e:  # noqa: BLE001
+            ok = e
+        check(ok is True, f"an edge whose end is {end!r} is dropped, the valid one kept ({ok!r})")
+        try:
+            got = A.canvas_search_text(text)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(isinstance(got, str) and "findme" in got, f"search still reads a canvas with a {type(end).__name__} edge end")
+    import tempfile as _t
+    with _t.TemporaryDirectory() as d:
+        v = pathlib.Path(d).resolve() / "vault"
+        v.mkdir()
+        lib = A.Library([v])
+        for side in ([], {}, None, 3, "nowhere"):
+            p = v / "c.canvas"
+            p.write_text(_j.dumps({"nodes": [{"id": "a", "type": "text", "text": "x"}, {"id": "b", "type": "text", "text": "y"}],
+                                   "edges": [{"id": "e", "fromNode": "a", "toNode": "b", "fromSide": side, "toSide": side}]}))
+            try:
+                page = A.render_canvas(lib, p, "vault/c.canvas")
+                ok = '<g class="edge"' in page
+            except Exception as e:  # noqa: BLE001
+                ok = e
+            check(ok is True, f"an edge with fromSide/toSide {side!r} renders with automatic sides ({ok!r})")
 
 
 def t_resolve(lib):
@@ -112,6 +152,34 @@ def t_resolve(lib):
     check(lib.resolve("other/Note.md") is None, "unknown root name -> None")
     check(lib.resolve("vault") is None and lib.resolve("vault/") is None, "root itself -> None")
     check(lib.resolve("vault/missing.md") is None, "missing file -> None")
+    check(lib.resolve("vault/alias.md") is None, "symlink to a hidden file inside the root -> None")
+    check(lib.resolve("vault/alias2.md") is None, "symlink to a hidden file in a visible folder -> None")
+    for bad, why in (("vault/loop.md", "a symlink loop"), ("vault/" + "a" * 300 + ".md", "a path part over 255 bytes")):
+        try:
+            got = lib.resolve(bad)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(got is None, f"{why} -> None, not an exception ({got!r})")
+    check(lib.resolve("vault/inside.md") == lib.roots[0] / "Other.md", "symlink to a visible file inside the root resolves")
+    for bad in ("vault/Note.md\0", "vault/\0", "vault/sub\0/pic2.png", "vault/\ud800.md"):
+        try:
+            got = lib.resolve(bad)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(got is None, f"a NUL byte or invalid UTF-8 in the id -> None, not an exception ({bad!r}: {got!r})")
+    listed = {i["id"] for i in lib.scan()}
+    check(not {"vault/leak.png", "vault/leak.md", "vault/leak.zip", "vault/alias.md"} & listed,
+          "scan lists no symlink that resolve() refuses")
+    check("vault/inside.md" in listed, "scan lists a symlink that resolves")
+    fifo = lib.roots[0] / "pipe.md"
+    os.mkfifo(fifo)
+    try:
+        lib._snap = None  # rescan now, not after the TTL
+        check("vault/pipe.md" not in {i["id"] for i in lib.scan()}, "scan does not list a FIFO named like a note")
+    finally:
+        fifo.unlink()
+        lib._snap = None
+    check(all(lib.resolve(i["id"]) is not None for i in lib.scan()), "every item the scan lists resolves")
 
 
 def render(lib, name, pdf):
@@ -147,8 +215,8 @@ def t_render(lib):
     check(not raised, f"pdf: symlinked outside image does not raise ({raised or 'ok'})")
     secret = base64.b64encode(b"\x89PNG-outside-secret").decode()
     check(secret not in leak, "pdf: symlinked outside image is not inlined")
-    check('alt="leak.png"' in leak and re.search(r'src="" alt="leak.png"', leak) is not None,
-          "pdf: symlinked outside image has an empty src")
+    check('<a class="internal unresolved" title="not in the vault">leak.png</a>' in leak,
+          "pdf: a symlinked outside image is not listed, so its embed renders as not in the vault")
 
     inline = render(lib, "Inline.md", pdf=True)
     check('<img src="" alt="x">' in inline, 'pdf: <img src="Other.md"> (a note) is not inlined, src is empty')
@@ -276,6 +344,15 @@ def t_http(lib):
         check(c.get("/pdf/vault/leak.md")[0] == 404, "/pdf/ symlink outside the vault -> 404")
         check(c.get("/raw/vault/leak.png")[0] == 404, "/raw/ symlink outside the vault -> 404")
         check(c.get("/raw/vault/leak.zip")[0] == 404, "/raw/ zip symlink outside the vault -> 404")
+        for path, why in (("/raw/vault/alias.md", "a symlink to a hidden file"), ("/raw/vault/alias2.md", "a symlink to a hidden file in a visible folder"),
+                          ("/raw/vault/Note.md%00", "a NUL byte"), ("/raw/vault/loop.md", "a symlink loop"),
+                          ("/raw/vault/" + "a" * 300 + ".md", "a path part over 255 bytes"),
+                          ("/view/vault/" + "a" * 300 + ".md", "a long name on /view/"), ("/pdf/vault/" + "a" * 300 + ".md", "a long name on /pdf/")):
+            try:
+                st = c.get(path)[0]
+            except Exception as e:  # noqa: BLE001  (a dropped connection)
+                st = repr(e)
+            check(st == 404, f"{why} -> 404, the connection stays answered ({path[:40]}: {st})")
         check(c.get("/pdf/" + urllib.parse.quote("vault/Ünï export.zip"))[0] == 404, "/pdf/<zip> -> 404")
 
         st, _, body = c.get(note)
@@ -1620,6 +1697,7 @@ def main():
         vault = build_vault(pathlib.Path(tmp).resolve())
         lib = A.Library([vault])
         t_resolve(lib)
+        t_canvas_edges()
         t_render(lib)
         t_mermaid(lib)
         t_http(lib)
