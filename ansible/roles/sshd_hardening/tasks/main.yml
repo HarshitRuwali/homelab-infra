@@ -93,6 +93,9 @@
     # The candidate first, the real configuration second: sshd keeps the first
     # value it reads, so this shows what the candidate does on top of the host's
     # own settings, without it being installed.
+    # A scratch file, written here and removed at the end of the same run (`always`
+    # below), so it changes nothing on the host between runs: neither task reports a
+    # change, or every run would look like a change.
     - name: Write a test configuration that includes the candidate
       ansible.builtin.copy:
         content: |
@@ -102,6 +105,7 @@
         owner: root
         group: root
         mode: "0600"
+      changed_when: false
 
     - name: Check the candidate configuration
       ansible.builtin.command: "sshd -t -f {{ sshd_hardening_test_config }}"
@@ -245,3 +249,4 @@
       ansible.builtin.file:
         path: "{{ sshd_hardening_test_config }}"
         state: absent
+      changed_when: false

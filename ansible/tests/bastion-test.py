@@ -303,6 +303,11 @@ with tempfile.TemporaryDirectory() as tmp:
     names_in_order("sshd_hardening", "confirm.yml", ["Drop the old connection so the next one is a new login", "Wait for a new connection"])
     names_in_order("sshd_hardening", "main.yml", ["Refuse to run inside a revert window", "Keep a copy of the current drop-in for the revert", "Arm the revert timer"])
     # A reload an interrupted run skipped happens next time: the decision reads the marker, not only the template result.
+    # Idempotency: the test configuration is a scratch file written and removed in the same
+    # run, so neither task may report a change (a second run would otherwise always show two).
+    for scratch in ("Write a test configuration that includes the candidate", "Remove the test configuration"):
+        st = task_by_name("sshd_hardening", "main.yml", scratch) or {}
+        check(st.get("changed_when") is False, "sshd_hardening %r must not report a change (scratch file)" % scratch)
     decide = task_by_name("sshd_hardening", "main.yml", "Decide whether sshd must be reloaded")
     expr = decide["ansible.builtin.set_fact"]["sshd_hardening_needs_reload"]
     for installed, marker, want in ((False, "abc", False), (True, "abc", True), (False, "old", True), (False, "", True)):
