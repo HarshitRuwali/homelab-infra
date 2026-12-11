@@ -26,6 +26,15 @@ name: Checks
 #                   against stubs (a fake ssh, docker and apt-get); it reaches
 #                   no host.
 #
+#   media           Runs media/tests/run.sh: the rendered compose file (ports,
+#                   network namespaces, healthchecks, limits), the docs against
+#                   the code, install.sh against fake commands, and walkman.py
+#                   in a python container. It needs docker with the Compose
+#                   plugin and python3, both on the runner, and starts no
+#                   container of the stack. install-test.sh fails on CI (and
+#                   skips locally, with a message) when /dev/net/tun is missing;
+#                   the job creates the node first if the runner lacks it.
+#
 # Checks only: it reads the repository, uses no repository secret, and never
 # starts a stack, runs a playbook or reaches a host. Event fields (the PR title
 # and the commit SHAs) reach the scripts through `env:`, never by interpolation
@@ -107,3 +116,30 @@ jobs:
 
       - name: Test homelab.sh
         run: bash tests/homelab-sh-test.sh
+
+  media:
+    name: Media module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Show the tools the tests use
+        run: |
+          docker compose version
+          python3 --version
+
+      # install-test.sh needs the device node to exist (install.sh checks it in
+      # preflight) and fails on CI when it does not. Create it if the runner
+      # image lacks it; nothing opens it.
+      - name: Make sure /dev/net/tun exists
+        run: |
+          if [ ! -e /dev/net/tun ]; then
+            sudo mkdir -p /dev/net
+            sudo mknod /dev/net/tun c 10 200
+            sudo chmod 666 /dev/net/tun
+          fi
+          ls -l /dev/net/tun
+
+      - name: Test the media module
+        run: media/tests/run.sh
