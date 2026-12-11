@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/security-v0.3.0...security-v0.4.0) (2026-12-11)
+
+
+### Features
+
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/security-v0.2.0...security-v0.3.0) (2026-11-28)
 
 
