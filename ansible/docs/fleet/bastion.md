@@ -57,10 +57,11 @@ and the work VMs. Neither is in an `admin_keys_*` group.
 | Stop trusting the bootstrap source (Step 9) | done: `bastion_ssh_sources: []`; SSH reaches the bastion only on its tailnet interface |
 | Old fleet key on every host | removed; fleet access is from the bastion only |
 | Vault password on the bastion | done; repository playbooks run **from** the bastion |
+| Nightly OS patching (`autoupdate` group) | in the example inventory; apply it from the bastion, see [Keeping it patched](#keeping-it-patched) |
 
 Playbooks run from the bastion as described [below](#running-playbooks-from-the-bastion).
-The controller that applied the steps above (ubuntu-dev) keeps its access until the
-old fleet key is removed from every host.
+The controller that applied the steps above (ubuntu-dev) no longer has a fleet key
+or a route to the bastion's SSH port.
 
 ## Prerequisites outside this repository
 
@@ -402,6 +403,25 @@ ansible-playbook playbooks/bastion.yml --limit bastion --tags firewall
 Check: `sudo nft list chain inet bastion input` shows one tcp/22 rule, on the
 tailnet interface. Rollback: put the address back and rerun from a session that
 works (or wait for the revert).
+
+## Keeping it patched
+
+The bastion is patched like any other host: it is in the `autoupdate` group, so
+the `unattended_upgrades` role applies every available update nightly and never
+reboots (the policy is in [Package patching](patching.md)). Put the host in the
+group in `hosts.local.yml` as the example inventory does, then apply it from the
+bastion itself:
+
+```bash
+ansible-playbook playbooks/unattended-upgrades.yml --limit bastion -e @extra-vars/from-bastion.yml
+```
+
+Check: `systemctl list-timers apt-daily-upgrade.timer` shows the next run, and
+`/etc/apt/apt.conf.d/52unattended-upgrades-fleet` exists. A kernel update waits for a
+reboot by hand, like the rest of the fleet.
+
+Only apt packages are covered. Tools installed for the login user (the agent CLIs
+and their services) update through their own mechanisms, outside this repository.
 
 ## Limits and what is not verified
 

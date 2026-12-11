@@ -300,7 +300,8 @@ all:
         # deliberate `scripts/lxc-update.sh central` path, so an unattended
         # run can never restart the stack that is watching the fleet.
         monitor-lxc: {}
-        # Security patches on the jump host, never a reboot.
+        # The jump host: every update nightly, never a reboot
+        # (docs/fleet/bastion.md, Keeping it patched).
         bastion: {}
 
     # Hosts here get package lists refreshed, so pending counts stay honest,
