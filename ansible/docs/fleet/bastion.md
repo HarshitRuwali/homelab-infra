@@ -54,7 +54,7 @@ and the work VMs. Neither is in an `admin_keys_*` group.
 | `admin_keys` (one key per group) | applied on every fleet host |
 | Owner key | authorized; FIDO2 keys later |
 | Remove the bootstrap key | done: the owner logs in with their own key |
-| Stop trusting the bootstrap source (Step 9) | **pending**: `bastion_ssh_sources: []`, applied from the bastion |
+| Stop trusting the bootstrap source (Step 9) | done: `bastion_ssh_sources: []`; SSH reaches the bastion only on its tailnet interface |
 | Old fleet key on every host | removed; fleet access is from the bastion only |
 | Vault password on the bastion | done; repository playbooks run **from** the bastion |
 
