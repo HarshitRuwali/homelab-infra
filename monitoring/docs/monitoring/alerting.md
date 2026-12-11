@@ -79,11 +79,17 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `fleet-smart-temperature-high` | warning | 30m | over 60 C |
     | `fleet-smart-collector-stale` | warning | 30m | no refresh in an hour on a host that has disks |
 
-=== "Backup (5)"
+=== "Backup (6)"
 
     Off-site backup health, from the s3-backup module's textfile metrics
-    (`s3_backup.prom`). Only the host that runs the backup produces these
-    series, so every rule uses `noDataState: OK`.
+    (`s3_backup.prom`), plus the nightly dump of the permanent network history
+    (`net-history-backup.prom`, `network_history` role, off by default). Only the
+    host that runs a backup produces its series, so every rule uses
+    `noDataState: OK`. The network history rule is kept from firing where that
+    backup is off (its metrics file is removed when it is switched off) and still
+    catches one that never succeeds: the deploy seeds the last-success metric with
+    the deploy time on a host that has none, so the age counts from the day it was
+    enabled.
 
     | uid | Severity | For | Rule |
     |---|---|---|---|
@@ -92,6 +98,7 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `fleet-backup-phase-failed` | warning | 5m | Backup Phase Failed |
     | `fleet-backup-duration-anomalous` | info | 5m | Backup Duration Anomalous |
     | `fleet-backup-metrics-stale` | warning | 30m | Backup Metrics Stale |
+    | `fleet-net-history-backup-stale` | warning | 1h | Network History Backup Stale: no verified dump copied off-site for over 50 hours, so one failed night does not page and two do |
 
 === "Network (5)"
 

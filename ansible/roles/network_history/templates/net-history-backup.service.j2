@@ -1,0 +1,38 @@
+# Managed by ansible/roles/network_history. Do not edit by hand.
+# Dumps the permanent network history and copies it to cloud-services for the
+# off-site S3 backup (see net-history-backup.timer and the script's header).
+[Unit]
+Description=net-history: nightly dump of the network history database, copied off-site
+Documentation=file://{{ network_history_backup_script }}
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ network_history_backup_script }}
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
+
+# Holds the pgpass file; systemd creates it 0700 and removes it when the unit stops,
+# so the password file cannot outlive the run even if the script is killed.
+RuntimeDirectory=net-history-backup
+RuntimeDirectoryMode=0700
+
+# Root is needed for the docker socket and to read the SSH key (/etc/net-history-backup, root
+# only). The home is read-only (the reader password lives there); nothing but the dump
+# directory and the textfile directory is writable.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LockPersonality=true
+# The "-" keeps a missing textfile directory from failing the unit with 226/NAMESPACE; the
+# script then reports it in its own log and the metrics are simply not written.
+ReadWritePaths={{ network_history_backup_dir }} -{{ network_history_backup_textfile | dirname }}

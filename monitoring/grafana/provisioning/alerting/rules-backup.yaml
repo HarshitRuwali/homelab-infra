@@ -6,7 +6,9 @@ apiVersion: 1
 #
 # EVERY RULE HERE USES noDataState: OK, for the same reason as rules-storage:
 # only the host that runs the backup produces these series, so "no data" is
-# the correct, permanent state for every other host.
+# the correct, permanent state for every other host. That includes the last
+# rule, Network History Backup Stale: it must stay quiet on a host where that
+# backup is off. See the rule for how a backup that never succeeds is still caught.
 #
 # THE TIMESTAMPS ARE READ THROUGH max_over_time(...[7d]), NOT AS BARE GAUGES.
 # A failed run rewrites the file WITHOUT s3_backup_last_success_timestamp_seconds
@@ -254,3 +256,58 @@ groups:
               expression: B
               conditions:
                 - evaluator: {type: gt, params: [93600]}
+
+      # ---------------------------------------------------------------
+      # The nightly dump of the permanent network history (the network_history
+      # role's net-history-backup.timer on the workstation, off by default),
+      # copied to cloud-services and from there into the S3 backup. The script
+      # writes net_history_backup_last_success_timestamp_seconds only when the
+      # dump was verified AND the off-site copy checksummed, and a failed run
+      # keeps the previous value.
+      #
+      # THRESHOLD 50 h. The timer runs once a night between 00:30 and 00:45 UTC.
+      # After one failed night the last success is about 48 h old just before the
+      # next night's run, 48.25 h at the latest with the jitter, so one failed
+      # night stays under 50 h (and `for: 1h` on top) and does not page; a second
+      # failed night does.
+      #
+      # noDataState: OK, because hosts that do not run this backup have no such
+      # series and the metrics file is removed when the backup is switched off. A
+      # backup that is enabled but never succeeds is still caught: the deploy seeds
+      # the series with the deploy time on a host that has none, so the age grows
+      # from the moment it was enabled and crosses 50 h if no run succeeds by then.
+      # max_over_time[7d] keeps the series visible when it stops being written.
+      # Beyond the 7 day Prometheus retention with no write at all the rule goes
+      # quiet; the stale-metrics rule of s3-backup has the same limit.
+      - uid: fleet-net-history-backup-stale
+        title: Network History Backup Stale
+        condition: C
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: No successful off-site backup of the network history database in over 50 hours.
+          runbook: "ssh <host> 'journalctl -u net-history-backup.service -n 100; systemctl list-timers net-history-backup.timer'. Fix the cause, then: sudo systemctl start --no-block net-history-backup.service"
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              range: false
+              expr: time() - max by (host) (max_over_time(net_history_backup_last_success_timestamp_seconds[7d]))
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [180000]}

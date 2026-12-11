@@ -20,6 +20,10 @@ host: /opt/s3-backup/bin/s3-backup   (bash, root)
                          '-- rclone sync    immich library/profile/upload     --> s3://BUCKET/immich/
 ```
 
+Files other tooling leaves on the host can join the restic run through
+`EXTRA_BACKUP_PATHS` (empty by default; see [Operations](operations.md#extra-paths)).
+They are mounted read-only at their own path and backed up with the rest.
+
 ### Why dumps are stored uncompressed
 
 restic splits files into content-defined chunks, deduplicates them, and

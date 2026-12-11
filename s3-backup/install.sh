@@ -116,6 +116,9 @@ fi
 say "4/6  runtime directories"
 install -d -m 0700 /var/lib/s3-backup/staging
 install -d -m 0700 /var/cache/restic
+# Parent of the directories other tooling fills for EXTRA_BACKUP_PATHS. Each
+# subdirectory carries its own owner and mode; this one only has to be traversable.
+install -d -m 0755 /var/lib/s3-backup/extra
 
 say "5/6  runner image"
 # Rebuild only when the image is missing or its definition changed, so

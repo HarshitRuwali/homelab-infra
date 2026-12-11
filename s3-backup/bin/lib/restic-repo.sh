@@ -24,10 +24,38 @@ restic_ensure_repo() {
   warn "off this machine NOW - without it these backups are unrecoverable."
 }
 
+EXTRA_PATHS_OK=()
+
+# EXTRA_BACKUP_PATHS: absolute paths (space or colon separated) that other
+# tooling drops on this host for the nightly restic run to pick up, for example
+# a database dump copied in from another machine. Optional and never fatal: a
+# path that is relative or missing is warned about and skipped, so a stale entry
+# can never stop the main backup. Sets EXTRA_PATHS_OK; called from preflight.
+resolve_extra_paths() {
+  local entry trimmed
+  EXTRA_PATHS_OK=()
+  for entry in ${EXTRA_BACKUP_PATHS//:/ }; do
+    # Every trailing slash off, not just one: "//" must end up empty like "/".
+    trimmed="${entry%"${entry##*[!/]}"}"
+    if [[ "$entry" != /* ]]; then
+      warn "EXTRA_BACKUP_PATHS: '$entry' is not an absolute path, skipping"
+    elif [[ -z "$trimmed" ]]; then
+      # "/" (or "//") is empty once the trailing slash is gone, and the whole root
+      # filesystem is never what an extra path means.
+      warn "EXTRA_BACKUP_PATHS: '$entry' is the filesystem root, skipping"
+    elif [[ ! -e "$entry" ]]; then
+      warn "EXTRA_BACKUP_PATHS: $entry does not exist, skipping"
+    else
+      EXTRA_PATHS_OK+=("$trimmed")
+    fi
+  done
+}
+
 restic_backup() {
   local paths=() excludes=()
 
   [[ -d "$STAGING_DIR" ]] && paths+=("$STAGING_DIR")
+  (( ${#EXTRA_PATHS_OK[@]} )) && paths+=("${EXTRA_PATHS_OK[@]}")
 
   if [[ "$NEXTCLOUD_ENABLED" == "1" ]]; then
     [[ -d "$NEXTCLOUD_DATA_DIR" ]] || die "NEXTCLOUD_DATA_DIR not found: $NEXTCLOUD_DATA_DIR"
@@ -49,9 +77,15 @@ restic_backup() {
   # --host is mandatory here: inside the runner container the hostname is a
   # random container ID, so without this every night would create a snapshot
   # under a new host and `forget` retention would never match anything.
+  #
+  # --group-by host: restic picks the parent snapshot (the one it diffs against)
+  # from the latest snapshot in the group. The default, host,paths, would find no
+  # parent as soon as the set of paths changes (an extra path added, Nextcloud
+  # enabled) and re-read every file once. Grouping by host matches `forget`.
   info "restic: backing up ${#paths[@]} path(s)"
   restic_run backup \
     --host "$RESTIC_HOST" \
+    --group-by host \
     --tag s3-backup-automation \
     --tag "$RUN_DATE" \
     --exclude-caches \
