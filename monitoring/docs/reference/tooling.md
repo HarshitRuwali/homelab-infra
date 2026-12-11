@@ -214,3 +214,69 @@ edited expression in Grafana Explore first.
 `.github/workflows/checks.yml` runs only the release checks and
 `deploy-docs.yml` only builds the docs, so neither runs this test: run it by
 hand before pushing a change to these files.
+
+## Checking every alert rule, dashboard and Compose file
+
+Two scripts under `monitoring/tests/` run from the repository root. Neither
+contacts a host.
+
+```bash
+python3 -I monitoring/tests/alert-rules-test.py
+bash monitoring/tests/config-consistency-test.sh
+```
+
+`alert-rules-test.py` checks each rule, dashboard and Compose service as a
+finite set, so a pass covers every one of them. It covers:
+
+- rule structure: unique uids and titles, valid `refId` references, provisioned
+  datasources, group intervals the evaluator accepts
+- Go templates in annotations (only `$labels`, `$values`, `$value` and
+  Grafana's template functions expand; an unclosed or stray `}}` fails) and in
+  labels (`.Labels.x`, never `$`), and no backticks in annotations. The
+  availability rules the `grafana_alerting` role renders from the inventory are
+  rendered for two made-up hosts and checked like the committed files
+- the fixes that shaped the rules: every selector of every hardware query
+  scoped to the hypervisor, the sensors-missing expression compared with its
+  canonical form (operators included, freshness at most 300s), the one fan
+  exclusion regex shared by rules and dashboards (a selector without it must be
+  listed in `FAN_UNFILTERED_OK`), the LXC exclusions of the load rule,
+  Compose-only container alerts, the drop rule's operator and the workstation
+  exclusion, and the sid 2003068 split (the operator is checked, not the digits)
+- routing: every policy receiver, mute interval and `{{ define }}` block a
+  contact point names exists, the mute window never crosses midnight, the
+  security route is first and matches `route=security`, only the info route is
+  muted, and every `.yaml` or `.yml` rule file is listed in
+  `grafana_alerting_static_files`
+- that every metric a rule reads, other than the node, cAdvisor and nvidia
+  families, is written by something in the repository, and that every
+  `container_*` metric a rule or dashboard reads is delivered by Alloy (not
+  matched by `alloy_cadvisor_drop_metrics_regex`, not in a cAdvisor group that
+  `alloy_cadvisor_disabled_metrics` switches off)
+- the age cap of Alloy's Docker log stage: below `reject_old_samples_max_age` of
+  both Loki configs (Compose and the one `scripts/lxc-install.sh` writes) for
+  the role default and for every override in the committed inventory, written as
+  a Go duration. This is the only copy of the check; `ansible/tests` does not
+  repeat it
+- dashboards: valid JSON, unique uids, refresh no faster than 30s, one host
+  per host dashboard, and a host name that exists elsewhere in the repository
+  (nested dashboard folders included)
+- Compose: loopback port binds that do not collide, images pinned to a version
+  tag (not `latest` or `main`), loopback `*_BIND` defaults in `.env.example`,
+  every variable documented there, one Prometheus retention default in
+  `docker-compose.yml`, `.env.example` and `scripts/lxc-install.sh`, and a
+  memory limit and a healthcheck on every service, none privileged or in the
+  host PID namespace
+
+Violations the test found in the shipped files and did not fix are listed in
+`KNOWN_VIOLATIONS` in the script (file, what, why). The test prints them under
+the check, and fails with "no longer a violation: remove it" once the file is
+fixed, and fails on any other value of the same setting. Today they are the
+`{{json .State.Health}}` runbook, the Compose Prometheus retention default
+(`30d` against `7d`), the Compose services that have no memory limit or
+healthcheck, and the collector that runs privileged in the host PID namespace.
+
+It needs PyYAML and Jinja2 and runs itself in a `python:3.12-slim` container
+when either is missing. `MONITORING_ROOT` and `REPO_ROOT` point it at another copy of the
+tree. It does not run a PromQL or LogQL query. `config-consistency-test.sh`
+runs `promtool` from the Prometheus image named in `docker-compose.yml` when
+that image is present locally.
