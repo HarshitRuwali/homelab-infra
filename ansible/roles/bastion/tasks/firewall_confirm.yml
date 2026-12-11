@@ -1,0 +1,13 @@
+---
+# Included by firewall.yml right after the new ruleset is loaded. Dropping the
+# connection forces the next one to be a NEW TCP session, so the input rules are
+# tested for real; the old, established one would pass whatever they say. If
+# this fails the revert timer is still armed and the previous table returns.
+
+- name: Drop the old connection so the next one is a new session
+  ansible.builtin.meta: reset_connection
+
+- name: Wait for a new connection
+  ansible.builtin.wait_for_connection:
+    delay: 2
+    timeout: "{{ bastion_firewall_confirm_timeout }}"

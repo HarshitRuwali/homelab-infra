@@ -1,0 +1,37 @@
+# Managed by Ansible: role bastion, templates/ssh_config.j2. Do not edit here.
+#
+# One block per fleet host, from the inventory's admin_keys_* groups: the host's
+# name and its ansible_host both match, so Ansible (which connects to the
+# address) and a person (who types the name) get the same key and user. HostName
+# is the address the bastion itself should use (the host's bastion_ssh_address
+# when it has one, such as a guest on two networks, else its ansible_host), so a
+# run from the bastion is rewritten onto the path that works from here. Each
+# group has its own key (~/.ssh/fleet-<group>, made by the admin_keys role).
+# IdentitiesOnly keeps ssh from offering any other key to a host.
+{% for group in fleet_access_groups %}
+
+# --- {{ group }} ---
+{% for name in groups['admin_keys_' ~ group] | default([]) | sort %}
+{% set host = hostvars[name] %}
+{% set address = host.ansible_host | default(name) %}
+{% set via = host.bastion_ssh_address | default(address) %}
+Host {{ ([name] + ([address] if address != name else [])) | join(' ') }}
+    HostName {{ via }}
+    User {{ host.ansible_user | default(ansible_user) }}
+    IdentityFile ~/.ssh/fleet-{{ group }}
+    IdentitiesOnly yes
+{% endfor %}
+{% endfor %}
+{% if bastion_ssh_extra_hosts | length > 0 %}
+
+# --- outside the admin_keys groups (bastion_ssh_extra_hosts) ---
+# Hosts the fleet keys do not cover, such as the firewall and the work VMs, each with
+# its own key file, made by hand and authorized on that host (see the role README).
+{% for h in bastion_ssh_extra_hosts %}
+Host {{ ([h.name] + (h.aliases | default([])) + ([h.address] if h.address != h.name else [])) | unique | join(' ') }}
+    HostName {{ h.address }}
+    User {{ h.user }}
+    IdentityFile ~/.ssh/{{ h.key }}
+    IdentitiesOnly yes
+{% endfor %}
+{% endif %}

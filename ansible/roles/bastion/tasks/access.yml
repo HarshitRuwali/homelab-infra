@@ -1,0 +1,31 @@
+---
+# Login keys for the admin user. Two sources: the owner's FIDO2 keys (a list,
+# empty until the hardware exists) and the temporary bootstrap key from
+# ubuntu-dev. Neither task ever removes a key it does not manage.
+
+- name: Refuse to remove the bootstrap key while no owner key exists
+  ansible.builtin.assert:
+    that:
+      - bastion_bootstrap_key_state == 'present' or bastion_owner_keys | length > 0
+    fail_msg: >-
+      bastion_bootstrap_key_state is absent but bastion_owner_keys is empty, so
+      this would remove the only way in. Add an owner key (and check it logs in)
+      first.
+    quiet: true
+
+- name: Authorize the owner keys
+  ansible.posix.authorized_key:
+    user: "{{ bastion_admin_user }}"
+    key: "{{ item }}"
+    key_options: "{{ bastion_owner_key_options }}"
+    state: present
+  loop: "{{ bastion_owner_keys }}"
+  loop_control:
+    label: "{{ item.split(' ')[0] }} ...{{ item.split(' ')[1][-8:] }}"
+
+- name: Authorize, or remove, the bootstrap key
+  ansible.posix.authorized_key:
+    user: "{{ bastion_admin_user }}"
+    key: "{{ bastion_bootstrap_key }}"
+    state: "{{ bastion_bootstrap_key_state }}"
+  when: bastion_bootstrap_key | length > 0

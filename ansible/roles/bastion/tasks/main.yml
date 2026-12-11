@@ -1,0 +1,36 @@
+---
+# Applied to the `bastions` group only (playbooks/bastion.yml), never by an
+# in-role `when:` on the host. One file per concern, each tagged.
+#
+# The order is the safe one: packages first (nftables, ansible-core), then
+# access and routes, and the firewall LAST, because it is the step that can cut
+# the host off and it is the only one with a timed revert.
+
+- name: Check the inventory
+  ansible.builtin.import_tasks: preflight.yml
+  tags: [always]
+
+# Before packages, which installs the collections into this user's home.
+- name: Create the login user
+  ansible.builtin.import_tasks: user.yml
+  tags: [user]
+
+- name: Install packages and collections
+  ansible.builtin.import_tasks: packages.yml
+  tags: [packages]
+
+- name: Authorize the login keys
+  ansible.builtin.import_tasks: access.yml
+  tags: [access]
+
+- name: Route to the segments behind OPNsense
+  ansible.builtin.import_tasks: routes.yml
+  tags: [routes]
+
+- name: Write the admin user's ssh config
+  ansible.builtin.import_tasks: ssh_config.yml
+  tags: [ssh_config]
+
+- name: Load the host firewall
+  ansible.builtin.import_tasks: firewall.yml
+  tags: [firewall]

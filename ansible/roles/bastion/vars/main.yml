@@ -1,0 +1,16 @@
+---
+# Internal values, derived. Not settings: override defaults/main.yml instead.
+
+bastion_firewall_candidate: "{{ bastion_state_dir }}/candidate.nft"
+bastion_firewall_revert_file: "{{ bastion_state_dir }}/revert.nft"
+bastion_firewall_revert_unit: bastion-nft-revert
+
+# IPv4 literal, which is all nftables may be given here: a name would be
+# resolved at load time, before DNS is allowed through.
+bastion_ipv4_regex: "{{ fleet_access_ipv4_regex }}"
+
+# tcp/22 destinations: the address the bastion uses for every fleet host
+# (derived from the inventory, not listed here; preflight refuses one that is
+# not an IPv4 literal), plus the inside subnets.
+bastion_fleet_addresses: "{{ fleet_access_addresses }}"
+bastion_ssh_destinations: "{{ (bastion_fleet_addresses + bastion_inside_subnets) | unique | sort | list }}"

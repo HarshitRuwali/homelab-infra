@@ -1,0 +1,252 @@
+---
+# Applied by GROUP MEMBERSHIP (`ssh_hardened`). The order is what makes it
+# impossible to leave a broken sshd reloaded:
+#
+#   1. refuse a host whose sshd_config would ignore the drop-in (preflight)
+#   2. render the drop-in to a CANDIDATE, build a test config that includes it
+#      first and the real config second, and run `sshd -t -f` and `sshd -T -f`
+#      on that: a candidate sshd rejects never reaches /etc/ssh
+#   3. install it, then `sshd -t` and `sshd -T` on the real configuration (an
+#      earlier setting that wins would show here); a failure puts the previous
+#      file back or removes the new one
+#   4. arm a systemd timer that undoes the change, reload sshd, open a NEW
+#      login, and only then cancel the timer
+#
+# A reload that an interrupted run skipped happens on the next run: a marker
+# file holds the checksum of the drop-in sshd last loaded, and a different (or
+# missing) marker means reload. `sshd -T` cannot say that, it reads the files,
+# not the running daemon.
+#
+# --check only shows the diff against the installed drop-in.
+
+- name: Check the drop-in will be read
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Show what would change
+  ansible.builtin.template:
+    src: 10-homelab-hardening.conf.j2
+    dest: "{{ sshd_hardening_dropin }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: ansible_check_mode
+
+- name: Apply the drop-in
+  when: not ansible_check_mode
+  block:
+    - name: Create the state directory
+      ansible.builtin.file:
+        path: "{{ sshd_hardening_state_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    # An earlier run's change that has not been confirmed is about to be
+    # reverted; saving the file as it is now would keep the unconfirmed one.
+    - name: Look for an unconfirmed earlier change
+      ansible.builtin.command: "systemctl is-active {{ sshd_hardening_revert_unit }}.timer"
+      register: sshd_hardening_revert_active
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse to run inside a revert window
+      ansible.builtin.assert:
+        that:
+          - sshd_hardening_revert_active.rc != 0
+        fail_msg: >-
+          {{ sshd_hardening_revert_unit }}.timer is active on {{ inventory_hostname }}:
+          an earlier change was never confirmed and is about to be reverted. Wait
+          at most {{ sshd_hardening_revert_minutes }} minutes, or confirm it with
+          `systemctl stop {{ sshd_hardening_revert_unit }}.timer`, then run again.
+        quiet: true
+
+    - name: Look for the current drop-in
+      ansible.builtin.stat:
+        path: "{{ sshd_hardening_dropin }}"
+      register: sshd_hardening_before
+
+    - name: Read the current drop-in
+      ansible.builtin.slurp:
+        src: "{{ sshd_hardening_dropin }}"
+      register: sshd_hardening_before_content
+      when: sshd_hardening_before.stat.exists
+
+    - name: Keep a copy of the current drop-in for the revert
+      ansible.builtin.copy:
+        content: "{{ sshd_hardening_before_content.content | b64decode }}"
+        dest: "{{ sshd_hardening_previous }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: sshd_hardening_before.stat.exists
+
+    - name: Render the candidate
+      ansible.builtin.template:
+        src: 10-homelab-hardening.conf.j2
+        dest: "{{ sshd_hardening_candidate }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: sshd_hardening_cand
+
+    # The candidate first, the real configuration second: sshd keeps the first
+    # value it reads, so this shows what the candidate does on top of the host's
+    # own settings, without it being installed.
+    # A scratch file, written here and removed at the end of the same run (`always`
+    # below), so it changes nothing on the host between runs: neither task reports a
+    # change, or every run would look like a change.
+    - name: Write a test configuration that includes the candidate
+      ansible.builtin.copy:
+        content: |
+          Include {{ sshd_hardening_candidate }}
+          Include /etc/ssh/sshd_config
+        dest: "{{ sshd_hardening_test_config }}"
+        owner: root
+        group: root
+        mode: "0600"
+      changed_when: false
+
+    - name: Check the candidate configuration
+      ansible.builtin.command: "sshd -t -f {{ sshd_hardening_test_config }}"
+      changed_when: false
+
+    - name: Read the candidate's effective settings
+      ansible.builtin.command: "sshd -T -f {{ sshd_hardening_test_config }}"
+      register: sshd_hardening_candidate_effective
+      changed_when: false
+
+    - name: Check the candidate's effective settings are the ones asked for
+      ansible.builtin.assert:
+        that:
+          - sshd_hardening_wanted_effective | difference(sshd_hardening_candidate_effective.stdout_lines) | length == 0
+        fail_msg: >-
+          With the candidate in front, sshd -T on {{ inventory_hostname }} does
+          not show {{ sshd_hardening_wanted_effective | difference(sshd_hardening_candidate_effective.stdout_lines) }}.
+          Nothing was installed.
+        quiet: true
+
+    - name: Install the drop-in
+      block:
+        - name: Install the candidate
+          ansible.builtin.copy:
+            src: "{{ sshd_hardening_candidate }}"
+            remote_src: true
+            dest: "{{ sshd_hardening_dropin }}"
+            owner: root
+            group: root
+            mode: "0644"
+          register: sshd_hardening_installed
+
+        - name: Check the whole sshd configuration
+          ansible.builtin.command: sshd -t
+          changed_when: false
+
+        - name: Read the effective sshd settings
+          ansible.builtin.command: sshd -T
+          register: sshd_hardening_effective
+          changed_when: false
+
+        - name: Check the effective settings are the ones asked for
+          ansible.builtin.assert:
+            that:
+              - sshd_hardening_wanted_effective | difference(sshd_hardening_effective.stdout_lines) | length == 0
+            fail_msg: >-
+              sshd -T on {{ inventory_hostname }} does not show
+              {{ sshd_hardening_wanted_effective | difference(sshd_hardening_effective.stdout_lines) }}
+              after {{ sshd_hardening_dropin }} was installed. Something earlier in
+              the configuration wins (sshd keeps the first value it reads). The
+              previous state is being put back.
+            quiet: true
+      rescue:
+        - name: Put the previous drop-in back
+          ansible.builtin.copy:
+            src: "{{ sshd_hardening_previous }}"
+            remote_src: true
+            dest: "{{ sshd_hardening_dropin }}"
+            owner: root
+            group: root
+            mode: "0644"
+          when: sshd_hardening_before.stat.exists | default(false)
+
+        - name: Remove the new drop-in, there was none before
+          ansible.builtin.file:
+            path: "{{ sshd_hardening_dropin }}"
+            state: absent
+          when: not (sshd_hardening_before.stat.exists | default(false))
+
+        - name: Stop this host here
+          ansible.builtin.fail:
+            msg: >-
+              The hardened sshd configuration was rejected on {{ inventory_hostname }}
+              and the previous state was restored. sshd was not reloaded. See the
+              task above for the reason.
+
+    - name: Look for the marker of the drop-in sshd last loaded
+      ansible.builtin.slurp:
+        src: "{{ sshd_hardening_marker }}"
+      register: sshd_hardening_loaded
+      failed_when: false
+
+    - name: Decide whether sshd must be reloaded
+      ansible.builtin.set_fact:
+        sshd_hardening_needs_reload: >-
+          {{ sshd_hardening_installed is changed
+             or (sshd_hardening_loaded.content | default('') | b64decode | trim) != sshd_hardening_cand.checksum }}
+
+    - name: Reload sshd with an automatic revert
+      when: sshd_hardening_needs_reload | bool
+      block:
+        - name: Write the revert script
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              {% if sshd_hardening_before.stat.exists %}
+              cp -p {{ sshd_hardening_previous }} {{ sshd_hardening_dropin }}
+              {% else %}
+              rm -f {{ sshd_hardening_dropin }}
+              {% endif %}
+              rm -f {{ sshd_hardening_marker }}
+              systemctl reload {{ sshd_hardening_service }}
+            dest: "{{ sshd_hardening_revert_script }}"
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Arm the revert timer
+          ansible.builtin.command:
+            argv:
+              - systemd-run
+              - "--unit={{ sshd_hardening_revert_unit }}"
+              - "--on-active={{ sshd_hardening_revert_minutes }}m"
+              - --collect
+              - "--description=Undo the sshd hardening drop-in unless the change was confirmed"
+              - "{{ sshd_hardening_revert_script }}"
+          changed_when: true
+
+        - name: Reload sshd
+          ansible.builtin.systemd:
+            name: "{{ sshd_hardening_service }}"
+            state: reloaded
+
+        # In its own file because `meta: reset_connection` ignores `when`.
+        - name: Confirm a new login works
+          ansible.builtin.include_tasks: confirm.yml
+
+        - name: Cancel the revert timer
+          ansible.builtin.command: "systemctl stop {{ sshd_hardening_revert_unit }}.timer"
+          changed_when: true
+
+        - name: Record the drop-in sshd has loaded
+          ansible.builtin.copy:
+            content: "{{ sshd_hardening_cand.checksum }}\n"
+            dest: "{{ sshd_hardening_marker }}"
+            owner: root
+            group: root
+            mode: "0600"
+  always:
+    - name: Remove the test configuration
+      ansible.builtin.file:
+        path: "{{ sshd_hardening_test_config }}"
+        state: absent
+      changed_when: false

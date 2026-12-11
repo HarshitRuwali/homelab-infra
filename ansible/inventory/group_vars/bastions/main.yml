@@ -1,0 +1,27 @@
+---
+# The admin jump host. See docs/fleet/bastion.md.
+#
+# Only what is true of EVERY bastion and not site data. Addresses, keys and the
+# tailnet address go in hosts.local.yml: group_vars beats inventory vars, so a
+# default here would silently override the real value there.
+
+# Joined with the tailnet role under this tag; the tag must exist in the tailnet
+# policy (tagOwners) and be allowed for the auth key.
+tailscale_node_tags:
+  - "tag:bastion"
+
+# The auth key is read at run time from the environment, never from a file in
+# this repository and never from the command line (argv shows in `ps` and shell
+# history). Fall back to the vault variable the other tailscale hosts use.
+#
+#   read -rs BASTION_TS_AUTHKEY && export BASTION_TS_AUTHKEY
+#   ansible-playbook playbooks/bastion.yml --tags install,join --limit bastion
+#
+# The role writes it to a 0600 file in /run, passes the file to `tailscale up`
+# and removes it; the copy task has no_log.
+tailscale_node_authkey: >-
+  {{ lookup('ansible.builtin.env', 'BASTION_TS_AUTHKEY')
+     | default(vault_tailscale_authkey | default('REPLACE_ME', true), true) }}
+
+# Never accept a login on the Tailscale-SSH path: the role passes --ssh=false.
+# Nothing else is set here on purpose.

@@ -1,0 +1,29 @@
+---
+# Keys only, no password logins, no agent forwarding, verbose auth logging, as
+# one sshd drop-in (/etc/ssh/sshd_config.d/10-homelab-hardening.conf).
+#
+#   ansible-playbook playbooks/ssh-hardening.yml --check --diff
+#   ansible-playbook playbooks/ssh-hardening.yml --limit bastion
+#
+# SCOPE is `ssh_hardened`, an overlay group like `wazuh_agents`: membership is
+# the ONLY thing that enables the role. It is NOT fleet-wide yet. Add a host to
+# the group in the gitignored inventory/hosts.local.yml (see hosts.example.yml)
+# when you are ready to harden it; this file names no host.
+#
+# NOT in site.yml: this changes how you can log in, so you run it on purpose,
+# with a second session open on the host, one host first.
+#
+# Each host is validated (`sshd -t`, then `sshd -T` to read the effective
+# values) before sshd is reloaded, and a rejected drop-in is put back or
+# removed. `serial: 1` stops the run at the first host that fails, so a bad
+# pattern cannot reach the rest of the group.
+#
+# Undo on a host: remove the drop-in and reload sshd.
+#   rm /etc/ssh/sshd_config.d/10-homelab-hardening.conf && systemctl reload ssh
+
+- name: Harden sshd
+  hosts: ssh_hardened
+  become: true
+  serial: 1
+  roles:
+    - sshd_hardening

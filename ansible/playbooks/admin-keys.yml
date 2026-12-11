@@ -1,0 +1,38 @@
+---
+# Phase 2 of the admin-access plan: one ed25519 key per host group, made on the
+# bastion and authorized on that group's hosts ALONGSIDE the keys already there
+# (never replacing or removing another key), with from="<the bastion's address
+# as the target sees it>",restrict.
+#
+#   ansible-playbook playbooks/admin-keys.yml --check --diff
+#   ansible-playbook playbooks/admin-keys.yml --limit 'bastion,admin_keys_inside'
+#   ansible-playbook playbooks/admin-keys.yml -e admin_keys_state=absent   # roll back
+#
+# Two plays. The first runs on the bastion (group `bastions`) and generates
+# ~/.ssh/fleet-<group> with NO PASSPHRASE, because the bastion uses them
+# unattended; the second runs on `admin_keys_targets` and authorizes each public
+# key. Keep the bastion in --limit whenever you limit the targets, or the second
+# play does not know the public keys.
+#
+# The groups are the inventory's admin_keys_<name> groups; see
+# inventory/group_vars/all/fleet-access.yml and docs/fleet/bastion.md. NOT in
+# site.yml: it adds a way into every host, so you run it on purpose.
+
+- name: Make one key per group on the bastion
+  hosts: bastions
+  gather_facts: true
+  tasks:
+    - name: Generate the keys and read their public halves
+      ansible.builtin.include_role:
+        name: admin_keys
+        tasks_from: generate
+
+- name: Authorize each group's key on its hosts
+  hosts: admin_keys_targets
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Authorize the bastion's key
+      ansible.builtin.include_role:
+        name: admin_keys
+        tasks_from: authorize

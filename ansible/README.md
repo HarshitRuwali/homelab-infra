@@ -58,6 +58,7 @@ assumes no prior knowledge and uses examples from this repository.
 ```text
 ansible.cfg                    inventory, roles_path and vault password, all
                                resolved relative to THIS directory
+requirements.yml               the Ansible collections the playbooks use
 docs/                          the MkDocs site published to GitHub Pages
 docs/requirements.txt          pinned MkDocs toolchain
 inventory/
@@ -96,6 +97,9 @@ tests/                         consistency checks, run by hand; see the header o
 | `rotate-collector-password.yml` | rotate the shared collector basic-auth password |
 | `desk-appliance.yml` | the `desk_appliances` baseline: X11 autologin desktop, audio, serial, Bluetooth adapter quirks, Docker, security updates; not part of `site.yml` |
 | `tailscale-node.yml` | the `tailscale_nodes` baseline: Tailscale installed, the host joined under a tag, local services published with `tailscale serve`; not part of `site.yml` |
+| `bastion.yml` | the admin jump host (the `bastions` group): packages and collections, login keys, routes to the segments behind OPNsense, a host firewall with a timed revert, then the tailnet join under `tag:bastion`; not part of `site.yml`; see [the bastion guide](docs/fleet/bastion.md) |
+| `ssh-hardening.yml` | the `ssh_hardened` group: keys only, no password logins, no agent forwarding, verbose auth logs, as one validated sshd drop-in; not fleet-wide, not part of `site.yml` |
+| `admin-keys.yml` | one key per host group, generated on the bastion and authorized on that group's hosts next to the existing keys, pinned with `from=` and `restrict`; not part of `site.yml` |
 | `image-registry.yml` | the `image_registries` baseline: Docker, the private container image registry on loopback, weekly garbage collection; not part of `site.yml` |
 
 Full reference: [Playbooks](docs/reference/playbooks.md).
@@ -124,6 +128,9 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `desk_appliance` | an always-on X11 desk appliance; see `roles/desk_appliance/README.md` |
 | `tailscale_node` | Tailscale on a host, joined under a tag, with `tailscale serve` publishing; see `roles/tailscale_node/README.md` |
 | `image_registry` | the private container image registry; see `roles/image_registry/README.md` |
+| `bastion` | the admin jump host: packages, routes, nftables firewall with a timed revert, ssh config; see `roles/bastion/README.md` |
+| `admin_keys` | per-group ed25519 keys on the bastion and their `from=`-pinned authorization on the fleet; see `roles/admin_keys/README.md` |
+| `sshd_hardening` | one validated sshd drop-in (keys only, no passwords); see `roles/sshd_hardening/README.md` |
 
 ## Inventory
 
@@ -131,7 +138,8 @@ Two axes, kept deliberately separate. **Platform then distro family**
 (`lxc` → `lxc_debian`, `vm` → `vm_debian`, `pi` → `pi_debian`,
 `metal` → `metal_debian`); every monitored host sits in exactly one leaf.
 **Overlay groups** cut across that tree: `monitored`, `central`, `lan_guests`,
-`autoupdate`, `no_autoupdate`, `tailscale_nodes`, `image_registries`.
+`autoupdate`, `no_autoupdate`, `tailscale_nodes`, `image_registries`, `bastions`, `ssh_hardened`,
+`admin_keys_targets` (with its `admin_keys_<name>` children).
 
 `hosts.example.yml` documents the whole scheme inline, including which level a
 given variable belongs to and why. Start there.
@@ -172,6 +180,7 @@ given variable belongs to and why. Start there.
 | Never used Ansible | [Getting started](docs/getting-started/index.md) |
 | Set up the controller | [Controller setup](docs/fleet/setup.md) |
 | Add a host | [Onboarding](docs/fleet/onboarding.md) |
+| The admin jump host | [Bastion](docs/fleet/bastion.md) |
 | What runs at what time | [What runs when](docs/fleet/schedules.md) |
 | Something broke | [Troubleshooting](docs/fleet/troubleshooting.md) |
 | Every variable | [Variables](docs/reference/variables.md) |

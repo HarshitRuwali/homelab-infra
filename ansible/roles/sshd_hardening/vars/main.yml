@@ -1,0 +1,49 @@
+---
+# Internal values, derived. Not settings: override defaults/main.yml instead.
+
+# The keywords the drop-in sets. A directive for one of them that sshd reads
+# earlier wins over the drop-in.
+sshd_hardening_keywords:
+  - PermitRootLogin
+  - PasswordAuthentication
+  - KbdInteractiveAuthentication
+  - AllowAgentForwarding
+  - LogLevel
+sshd_hardening_keyword_regex: "^\\s*({{ sshd_hardening_keywords | join('|') }})\\s"
+sshd_hardening_include_regex: "^\\s*Include\\s+\\S*sshd_config\\.d/\\*\\.conf"
+
+# What `sshd -T` must print once the drop-in is in effect (sshd prints
+# prohibit-password as without-password).
+sshd_hardening_wanted_effective:
+  - "permitrootlogin {{ sshd_hardening_permit_root_login | replace('prohibit-password', 'without-password') }}"
+  - passwordauthentication no
+  - kbdinteractiveauthentication no
+  - allowagentforwarding no
+  - loglevel VERBOSE
+
+sshd_hardening_candidate: "{{ sshd_hardening_state_dir }}/10-homelab-hardening.conf"
+sshd_hardening_test_config: "{{ sshd_hardening_state_dir }}/sshd_config.test"
+sshd_hardening_previous: "{{ sshd_hardening_state_dir }}/previous.conf"
+sshd_hardening_revert_script: "{{ sshd_hardening_state_dir }}/revert.sh"
+sshd_hardening_marker: "{{ sshd_hardening_state_dir }}/applied.sha1"
+sshd_hardening_revert_unit: sshd-hardening-revert
+
+# The directive lines of sshd_config, in order (comments and blanks dropped).
+sshd_hardening_main_lines: "{{ (sshd_hardening_main.content | b64decode).splitlines() | reject('match', '^\\s*(#|$)') | list }}"
+
+# Position of the Include among those lines, or -1 when there is none.
+sshd_hardening_include_line: >-
+  {%- set ns = namespace(at=-1) -%}
+  {%- for line in sshd_hardening_main_lines -%}
+  {%- if ns.at < 0 and line is match(sshd_hardening_include_regex) -%}{%- set ns.at = loop.index0 -%}{%- endif -%}
+  {%- endfor -%}
+  {{ ns.at }}
+
+# Lines of sshd_config that set one of the keywords before the Include.
+sshd_hardening_conflict_lines: >-
+  {{ (sshd_hardening_main_lines[:sshd_hardening_include_line | int] | select('match', sshd_hardening_keyword_regex) | map('trim') | list)
+     if sshd_hardening_include_line | int >= 0 else [] }}
+
+# Drop-ins that sort before ours and set one of the keywords.
+sshd_hardening_earlier_conflicts: >-
+  {{ sshd_hardening_setting.files | map(attribute='path') | select('lt', sshd_hardening_dropin) | list }}
