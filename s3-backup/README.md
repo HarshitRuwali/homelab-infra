@@ -59,16 +59,17 @@ systemd/                     nightly backup timer, monthly restore-drill timer
 aws/                         IAM policies, lifecycle rules, TLS-only bucket policy
 docs/                        the MkDocs site published to GitHub Pages
 docs/requirements.txt        pinned MkDocs toolchain
-tests/                       smoke test (mocked docker) + secret-parser test (real image)
+tests/                       smoke test (mocked docker), secret-parser test (real image), property checks
 ```
 
 ## Tests
 
 ```bash
-./tests/run.sh                     # orchestrator, mocked docker, throwaway container
+./tests/run.sh                     # orchestrator (mocked docker, throwaway container), then the property checks
 ./tests/secret-parse-test.sh       # secret parsing, against the real runner image
 ./tests/docs-consistency-test.sh   # the docs still match the code
 ./tests/deploy-test.sh             # install.sh --check, and the automatic warning on every command
+python3 -I tests/properties-test.py   # properties over whole input sets; needs docker for the restic check
 ```
 
 The suite mocks `docker` and runs the real orchestrator end to end. It asserts
@@ -83,6 +84,19 @@ The third suite is what stops the docs drifting away from the code: it checks
 that every command and flag shown to a user exists, that referenced files and
 links resolve, that every config key with a default is documented, and that the
 installer's output and `docs/setup.md` agree on the order of the steps.
+
+`tests/properties-test.py` (also the second half of `tests/run.sh`) runs the
+exact `forget` arguments of `restic_retention` through a real restic against a
+real repository and asserts the exact set of snapshots that survive and that
+another host's and another tag's snapshots are untouched. It also checks the
+Immich comparison modes, that a dump cut off before its completion marker is
+refused (shapes whose cuts the current marker match still accepts are listed in
+the test as `KNOWN_VIOLATIONS`), staging pruning against a model, scratch
+container cleanup, and cross-file invariants: the S3 lifecycle against the
+prefixes the code writes and never expiring the restic repository, systemd
+units against the scripts they start, strict shell mode, and the placeholders in
+`aws/*.json`. `NO_DOCKER=1` skips the restic check; the run then ends with a
+skipped count.
 
 ## Documentation
 
