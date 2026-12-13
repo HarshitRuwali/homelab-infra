@@ -663,6 +663,60 @@ each is for, is in `roles/bastion/README.md`; it is not repeated here. The
 Tailscale tag and the auth key lookup (`BASTION_TS_AUTHKEY`) are in
 `inventory/group_vars/bastions/main.yml`.
 
+## Argus guard
+
+`roles/argus_guard/defaults/main.yml`
+
+Argus's action limits: the `argus` user and `/usr/local/sbin/argus-act`. What
+they do is in [Argus's action limits](../fleet/argus-guard.md). Set the three
+Matrix values in `hosts.local.yml`, group `bastions`; the rest have working
+defaults. The host classes, the guest list and the protected ids are derived
+from the inventory (`roles/argus_guard/vars/main.yml`).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `argus_guard_user` | `argus` | the agent's system user; no supplementary group |
+| `argus_guard_home` | `/home/<user>` | mode 0750 |
+| `argus_guard_shell` | `/bin/bash` | |
+| `argus_guard_callers` | `[<user>]` | SUDO_USER values argus-act accepts (root always) |
+| `argus_guard_program` | `/usr/local/sbin/argus-act` | the one command the sudoers entry allows |
+| `argus_guard_config_dir` | `/etc/argus-act` | root 0700; holds `config.json` (root 0600) |
+| `argus_guard_state_dir` | `/var/lib/argus-act` | root 0700: rate-limit history, approval requests |
+| `argus_guard_token_file` | `<config dir>/matrix.env` | `MATRIX_ACCESS_TOKEN=` for @argus, placed by hand; the role only keeps it root 0600 |
+| `argus_guard_fleet_user` | `bastion_admin_user`, else `admin` | owns the fleet keys and the ssh config; argus-act runs ssh, central, deploy-live and ansible-playbook as this user |
+| `argus_guard_fleet_home` | `/home/<fleet user>` | |
+| `argus_guard_ssh_config` | `<fleet home>/.ssh/config` | the bastion role's ssh config; its `Host` names are the hosts argus-act can reach |
+| `argus_guard_deploy_repo` | `<fleet home>/Developer/infra/homelab-infra` | the deploy checkout |
+| `argus_guard_deploy_branch` | `deploy/live` | `playbook` refuses any other branch |
+| `argus_guard_deploy_upstream` | `origin/master` | `playbook` refuses when the branch is not equal to it |
+| `argus_guard_deploy_live` | `<fleet home>/Developer/infra/bin/deploy-live` | for `deploy-check` |
+| `argus_guard_central` | `<fleet home>/Developer/infra/bin/central` | for `central` |
+| `argus_guard_ansible_playbook` | `<bastion_ansible_bin>/ansible-playbook` | |
+| `argus_guard_extra_vars` | `extra-vars/from-bastion.yml` | passed with `-e @` to every playbook run |
+| `argus_guard_owner` | empty, required | the owner's Matrix user id; the only sender that can approve |
+| `argus_guard_urgent_room` | empty, required | the Homelab Urgent room id (`!...`) |
+| `argus_guard_homeserver` | empty, required | `https://` URL of the homeserver |
+| `argus_guard_approval_ttl_minutes` | `60` | how long a request can be approved |
+| `argus_guard_forbidden_extra` | `[]` | more hosts refused outright, besides `opnsense`, `work_vms` and the bastion role's extra ssh hosts |
+| `argus_guard_read_only_extra` | `[]` | more read-only hosts, besides the hypervisor and the bastion |
+| `argus_guard_hypervisor` | the `admin_keys_hypervisor` host | runs `qm`/`pct reboot` and the silences |
+| `argus_guard_monitor_ct` | the `central` host's `pve_vmid` | the container silences are created in |
+| `argus_guard_opnsense_vmid` | `0` (placeholder) | OPNsense's VM id; `0` keeps it out of `guest-restart` entirely, a real id makes it a protected guest |
+| `argus_guard_protected_guests` | `[]` | more guest ids whose restart needs approval (the bastion's own is always protected) |
+| `argus_guard_unit_denylist` | ssh, sshd, tailscaled, networking and firewall units, `pve*`, `wazuh-manager`, ... | units whose restart, reload, reset-failed or start needs approval (shell patterns) |
+| `argus_guard_playbooks` | `collectors.yml`, `internet-probe.yml`, `update-metrics.yml`, `wazuh-agents.yml` | rerun by `playbook` without approval |
+| `argus_guard_check_playbooks` | the above plus `unattended-upgrades.yml`, `docker-updates.yml` | allowed for `playbook-check` (`--check`, no `--diff`) |
+| `argus_guard_same_action_per_hour` | `2` | then the same action on the same host needs approval |
+| `argus_guard_mutations_per_hour` | `10` | then any mutating action needs approval |
+| `argus_guard_requests_per_hour` | `6` | approval requests (each pings the owner) |
+| `argus_guard_journal_vacuum_size` | `500M` | the size `journal-vacuum` keeps |
+| `argus_guard_silence_max_hours` | `4` | longer needs approval; argus-act caps every silence at 4 |
+| `argus_guard_silence_host_label` | `host` | the alert label silences match the host on |
+| `argus_guard_gateway_unit` | `false` | `true` installs `hermes-gateway-argus.service`, not started (cutover) |
+| `argus_guard_gateway_hermes_home` | `<home>/.hermes` | the unit's `HERMES_HOME` and working directory |
+| `argus_guard_gateway_exec` | `<hermes home>/hermes-agent/.hermes/bin/hermes` | |
+| `argus_guard_gateway_path` | the Hermes `node_modules/.bin`, `~/.local/bin` and the system dirs | set it to the old user unit's `PATH`, rewritten for `argus` |
+
 ## Admin keys
 
 `roles/admin_keys/defaults/main.yml`

@@ -28,6 +28,7 @@ A reference list. For what a playbook or a role *is*, see
 | `tailscale-node.yml` | `tailscale_nodes` | nothing: `tailscaled` is never restarted by this role unless `tailscale_node_manage_upgrades` is true | a host on the tailnet under a tag, with services published by `tailscale serve`; not part of `site.yml` |
 | `image-registry.yml` | `image_registries` | the registry container, only when its configuration changed; during a garbage collection | the private container image registry; not part of `site.yml` |
 | `bastion.yml` | `bastions` | nothing on a rerun; a firewall change is loaded with a timed auto-revert, and `netplan apply` on a route change | the admin jump host, step by step in [the bastion guide](../fleet/bastion.md); not part of `site.yml` |
+| `argus-guard.yml` | `bastions` | nothing | the `argus` user, `/usr/local/sbin/argus-act` and its policy, the sudoers entry for it; the gateway unit only when asked for, never started; see [Argus's action limits](../fleet/argus-guard.md); not part of `site.yml` |
 | `ssh-hardening.yml` | `ssh_hardened`, one host at a time | `sshd` (reload, only after `sshd -t` and `sshd -T` pass) | keys only, no passwords, no agent forwarding; not fleet-wide, not part of `site.yml` |
 | `admin-keys.yml` | `bastions`, then `admin_keys_targets` | nothing | per-group keys made on the bastion and authorized on the fleet next to the existing keys; `-e admin_keys_state=absent` removes them; not part of `site.yml` |
 | `force-updates.yml` | `monitored`, except `desk_appliances` | **services, via apt** | installing pending updates NOW; never reboots |
@@ -626,6 +627,19 @@ The order of the steps, the owner-only prerequisites (DHCP reservation, OPNsense
 rule, Tailscale policy), the checks and the rollback are in
 [the bastion guide](../fleet/bastion.md); variables are in
 `roles/bastion/README.md`.
+
+### `argus_guard`
+
+Applied to the `bastions` group only: the system user `argus` (no sudo group, no
+fleet key), `/usr/local/sbin/argus-act` with its root-only policy
+`/etc/argus-act/config.json`, and `/etc/sudoers.d/argus-act`, which lets `argus`
+run that one program as root and nothing else. argus-act runs read and small
+mitigation actions on the fleet as the fleet user, refuses OPNsense and the work
+VMs, and runs anything else only after the owner's `approve <id>` in Homelab
+Urgent. Tagged per concern: `user`, `program`, `sudoers`, `gateway`. What it
+allows, the approval flow and the cutover of the Hermes gateway to `argus` are in
+[Argus's action limits](../fleet/argus-guard.md); variables in
+[Variables](variables.md#argus-guard).
 
 ### `admin_keys`
 
