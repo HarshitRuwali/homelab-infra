@@ -1,0 +1,50 @@
+---
+# Internal values, derived from the inventory. Not settings: override
+# defaults/main.yml instead.
+
+argus_guard_config_file: "{{ argus_guard_config_dir }}/config.json"
+argus_guard_sudoers_file: /etc/sudoers.d/argus-act
+argus_guard_gateway_unit_file: /etc/systemd/system/hermes-gateway-argus.service
+argus_guard_mxid_regex: "^@[a-z0-9._=/+-]+:[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+
+# Never acted on, not even with approval.
+argus_guard_forbidden: >-
+  {{ ((groups['opnsense'] | default([])) + (groups['work_vms'] | default([]))
+      + (bastion_ssh_extra_hosts | default([]) | map(attribute='name') | list)
+      + argus_guard_forbidden_extra) | unique | sort | list }}
+
+# Read freely; a change needs approval. The hypervisor and the bastion itself.
+argus_guard_read_only: >-
+  {{ ((groups['admin_keys_hypervisor'] | default([])) + (groups['bastions'] | default([]))
+      + argus_guard_read_only_extra) | unique | difference(argus_guard_forbidden) | sort | list }}
+
+# Mitigate without approval: every other host the bastion's keys reach.
+argus_guard_mutate: >-
+  {{ groups['admin_keys_targets'] | default([]) | difference(argus_guard_read_only)
+     | difference(argus_guard_forbidden) | sort | list }}
+
+# Every Proxmox guest of the inventory with a pve_vmid: {"<id>": {type, name}}.
+# `lxc` group members are containers (pct), `vm` group members are VMs (qm).
+# A forbidden host is left out, so guest-restart refuses its id outright.
+argus_guard_guests_json: >-
+  {%- set ns = namespace(g={}) -%}
+  {%- for kind, group in [['lxc', 'lxc'], ['qemu', 'vm']] -%}
+  {%- for h in groups[group] | default([]) | sort -%}
+  {%- if hostvars[h].pve_vmid is defined and h not in argus_guard_forbidden -%}
+  {%- set ns.g = ns.g | combine({(hostvars[h].pve_vmid | string): {'type': kind, 'name': h}}) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {%- if (argus_guard_opnsense_vmid | int) > 0 -%}
+  {%- set ns.g = ns.g | combine({(argus_guard_opnsense_vmid | string): {'type': 'qemu', 'name': 'opnsense'}}) -%}
+  {%- endif -%}
+  {{ ns.g | to_json }}
+argus_guard_guests: "{{ argus_guard_guests_json | from_json }}"
+
+# Restarting these needs approval: the bastion (argus-act runs on it), OPNsense,
+# and the extra list.
+argus_guard_protected: >-
+  {{ ((groups['bastions'] | default([]) | map('extract', hostvars) | selectattr('pve_vmid', 'defined')
+       | map(attribute='pve_vmid') | list)
+      + ([argus_guard_opnsense_vmid] if (argus_guard_opnsense_vmid | int) > 0 else [])
+      + argus_guard_protected_guests) | map('int') | unique | sort | list }}

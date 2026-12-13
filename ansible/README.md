@@ -99,6 +99,7 @@ tests/                         consistency checks, run by hand; see the header o
 | `tailscale-node.yml` | the `tailscale_nodes` baseline: Tailscale installed, the host joined under a tag, local services published with `tailscale serve`; not part of `site.yml` |
 | `bastion.yml` | the admin jump host (the `bastions` group): packages and collections, login keys, routes to the segments behind OPNsense, a host firewall with a timed revert, then the tailnet join under `tag:bastion`; not part of `site.yml`; see [the bastion guide](docs/fleet/bastion.md) |
 | `ssh-hardening.yml` | the `ssh_hardened` group: keys only, no password logins, no agent forwarding, verbose auth logs, as one validated sshd drop-in; not fleet-wide, not part of `site.yml` |
+| `argus-guard.yml` | Argus's action limits on the bastion: the `argus` user without sudo, `/usr/local/sbin/argus-act` as its only privileged command, the approval flow; not part of `site.yml`; see [the Argus guide](docs/fleet/argus-guard.md) |
 | `admin-keys.yml` | one key per host group, generated on the bastion and authorized on that group's hosts next to the existing keys, pinned with `from=` and `restrict`; not part of `site.yml` |
 | `image-registry.yml` | the `image_registries` baseline: Docker, the private container image registry on loopback, weekly garbage collection; not part of `site.yml` |
 
@@ -130,6 +131,7 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `image_registry` | the private container image registry; see `roles/image_registry/README.md` |
 | `bastion` | the admin jump host: packages, routes, nftables firewall with a timed revert, ssh config; see `roles/bastion/README.md` |
 | `admin_keys` | per-group ed25519 keys on the bastion and their `from=`-pinned authorization on the fleet; see `roles/admin_keys/README.md` |
+| `argus_guard` | the infra agent's own user and `argus-act`, the one root-owned command it may run; see `roles/argus_guard/README.md` |
 | `sshd_hardening` | one validated sshd drop-in (keys only, no passwords); see `roles/sshd_hardening/README.md` |
 
 ## Inventory

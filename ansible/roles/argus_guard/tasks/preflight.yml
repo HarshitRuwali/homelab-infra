@@ -1,0 +1,58 @@
+---
+# Runs first, on every tag. Reads the inventory and the variables; changes
+# nothing. Each check names what to fix.
+
+- name: Check there is exactly one bastion
+  ansible.builtin.assert:
+    that:
+      - groups['bastions'] | default([]) | length == 1
+    fail_msg: >-
+      The `bastions` group must hold exactly one host; argus-act runs on the one
+      that holds the fleet keys.
+    quiet: true
+
+- name: Check the Matrix settings for approvals
+  ansible.builtin.assert:
+    that:
+      - argus_guard_owner is match(argus_guard_mxid_regex)
+      - argus_guard_urgent_room is match('^!')
+      - argus_guard_homeserver is match('^https://')
+    fail_msg: >-
+      Set argus_guard_owner (the owner's Matrix user id, the only sender that can
+      approve), argus_guard_urgent_room (the Homelab Urgent room id) and
+      argus_guard_homeserver (https URL) in hosts.local.yml, group `bastions`.
+      The role has no site defaults.
+    quiet: true
+
+- name: Check the host classes
+  ansible.builtin.assert:
+    that:
+      - argus_guard_hypervisor | length > 0
+      - argus_guard_hypervisor in argus_guard_read_only
+      - argus_guard_monitor_ct | int > 0
+      - argus_guard_mutate | intersect(argus_guard_read_only) | length == 0
+      - argus_guard_mutate | intersect(argus_guard_forbidden) | length == 0
+      - argus_guard_fleet_user != argus_guard_user
+      - argus_guard_user not in argus_guard_mutate + argus_guard_read_only
+    fail_msg: >-
+      The hypervisor (argus_guard_hypervisor, from `admin_keys_hypervisor`) must
+      be known and read-only, the monitoring container id (argus_guard_monitor_ct,
+      the `central` host's pve_vmid) set, the classes disjoint, and the agent's
+      user must not be the fleet user. Mutate {{ argus_guard_mutate }}, read-only
+      {{ argus_guard_read_only }}, forbidden {{ argus_guard_forbidden }}.
+    quiet: true
+
+- name: Check the limits are policy-sized
+  ansible.builtin.assert:
+    that:
+      - argus_guard_same_action_per_hour | int >= 1
+      - argus_guard_mutations_per_hour | int >= 1
+      - argus_guard_requests_per_hour | int >= 1
+      - argus_guard_approval_ttl_minutes | int >= 1 and argus_guard_approval_ttl_minutes | int <= 1440
+      - argus_guard_silence_max_hours | float > 0 and argus_guard_silence_max_hours | float <= 4
+      - argus_guard_playbooks | select('match', '^[a-z0-9][a-z0-9-]*\.yml$') | list | length == argus_guard_playbooks | length
+    fail_msg: >-
+      Limits must be at least 1, the approval TTL 1 to 1440 minutes, silences
+      at most 4 hours (the policy), and argus_guard_playbooks plain file names
+      under playbooks/.
+    quiet: true
