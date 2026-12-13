@@ -69,7 +69,7 @@ inventory/
   host_vars/<host>.yml         per-host pins
 playbooks/                     entry points, see the table below
 roles/                         one role per thing installed on a host
-tests/                         consistency checks, run by hand; see the header of each
+tests/                         consistency and property checks, run by hand; see the header of each (fix-properties-hypothesis-test.py runs itself in a container)
 ```
 
 ## Playbooks
