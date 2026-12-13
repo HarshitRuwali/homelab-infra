@@ -70,6 +70,9 @@ host is in as many as apply.
 | `no_autoupdate` | t7920 | monitored, package lists refreshed, but **never** patched automatically |
 | `tailscale_nodes` | matrix (planned), the image registry guest (planned) | **whether** it joins the tailnet under a tag and publishes services with `tailscale serve`; never `tailscale-router` |
 | `image_registries` | the image registry guest (planned) | **what it runs**: the private container image registry |
+| `bastions` | the admin jump host | **what it is**: the one host fleet administration starts from; see [the bastion guide](bastion.md) |
+| `ssh_hardened` | the hypervisor, the bastion | **whether** it gets the sshd hardening drop-in; not fleet-wide, a host is added on purpose |
+| `admin_keys_targets` | every host the bastion reaches | **who the bastion's keys are for**; its children `admin_keys_<name>` are the key groups, a host in exactly one |
 
 Do not fold an overlay into the platform tree. `lxc_debian` holds both
 `tailscale-router` (reached directly over the tailnet) and `monitor-lxc`
@@ -164,6 +167,8 @@ ansible/inventory/
     metal/main.yml       SMART, guest NIC names, PVE cardinality, mount exclusions
     central/main.yml     loopback ingest, stack blacklist
     lan_guests/main.yml  ProxyJump defaults
+    all/fleet-access.yml the admin_keys_* groups, derived (bastion guide)
+    bastions/main.yml    the bastion's Tailscale tag and auth key lookup
   host_vars/
     monitor-lxc.yml         pins MONITOR_HOSTNAME
     tailscale-router.yml    PVE-safe overrides, small-rootfs caps

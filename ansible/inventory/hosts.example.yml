@@ -71,6 +71,17 @@
 #   image_registries -> ALSO runs the private container image registry
 #                     (roles/image_registry). It listens on loopback only;
 #                     put the same host in `tailscale_nodes` to publish it.
+#   bastions       -> the admin jump host (roles/bastion, playbooks/bastion.yml):
+#                     one host. See docs/fleet/bastion.md.
+#   ssh_hardened   -> ALSO gets the sshd hardening drop-in
+#                     (roles/sshd_hardening, playbooks/ssh-hardening.yml). Not
+#                     fleet-wide: a host is added on purpose.
+#   admin_keys_targets -> every host the bastion reaches. Its CHILD groups,
+#                     admin_keys_<name>, are the key groups: the bastion has
+#                     one key per group and authorizes it only on that
+#                     group's hosts (roles/admin_keys). A host is in exactly
+#                     one child group; the firewall's tcp/22 allowlist is the
+#                     ansible_host of every host here.
 #
 # Membership in `autoupdate` is the ONLY thing that enables patching. The
 # unattended_upgrades role has no internal host conditional on purpose: a
@@ -129,6 +140,13 @@ all:
                   ansible_host: 10.0.1.99
                   ansible_user: root
                   monitor_role: central
+                  # On two networks: the controller reaches it on 10.0.1.99, but
+                  # the route from the bastion through OPNsense would be
+                  # asymmetric (the reply leaves by the home-LAN interface). The
+                  # bastion uses its home-LAN address instead: the ssh config
+                  # rewrites the connection, the firewall allows it, and the key
+                  # is pinned to the bastion's LAN address.
+                  bastion_ssh_address: 10.0.0.129
                   # monitor_hostname is pinned in host_vars/monitor-lxc.yml to
                   # the value already in /etc/default/alloy on that box.
                   # Renaming it forks its history in Prometheus and Loki.
@@ -150,10 +168,10 @@ all:
             vm_debian:
               hosts:
                 server-01:
-                  ansible_host: 10.0.0.11
+                  ansible_host: 100.64.0.11
                   monitor_role: server
                 workstation-01:
-                  ansible_host: 10.0.0.12
+                  ansible_host: 100.64.0.12
                   ansible_user: someoneelse
                   monitor_role: workstation
 
@@ -167,6 +185,14 @@ all:
                   ansible_host: 10.0.1.201
                   ansible_user: admin
 
+                # The admin jump host, on the home LAN bridge (DHCP
+                # reservation). See docs/fleet/bastion.md.
+                bastion:
+                  pve_vmid: 106
+                  ansible_host: 10.0.0.105
+                  ansible_user: admin
+                  monitor_role: bastion
+
         # --- Bare-metal ARM SBCs -------------------------------------------
         # group_vars/pi holds the SD-card IO tuning; group_vars/pi_debian
         # holds the kernel/bootloader package blacklist and explains why that
@@ -176,7 +202,9 @@ all:
             pi_debian:
               hosts:
                 pi-01:
-                  ansible_host: 10.0.0.21
+                  # Reached over the tailnet (100.64.0.0/10), so a key pinned to
+                  # the bastion sees its tailnet address, whatever the group.
+                  ansible_host: 100.64.0.21
                   monitor_role: pi
 
         # --- Bare-metal x86 hosts -------------------------------------------
@@ -272,6 +300,9 @@ all:
         # deliberate `scripts/lxc-update.sh central` path, so an unattended
         # run can never restart the stack that is watching the fleet.
         monitor-lxc: {}
+        # The jump host: every update nightly, never a reboot
+        # (docs/fleet/bastion.md, Keeping it patched).
+        bastion: {}
 
     # Hosts here get package lists refreshed, so pending counts stay honest,
     # but nothing is installed. Good for a hypervisor or anything you want to
@@ -306,3 +337,87 @@ all:
     image_registries:
       hosts: {}
         # registry-01:
+
+    # ---------------------------------------------------------------------
+    # Admin jump host (bastion): see docs/fleet/bastion.md
+    # ---------------------------------------------------------------------
+    # Exactly one host. Site values go HERE, in the inventory file, not in
+    # group_vars/bastions: group_vars beats inventory vars and would override
+    # them silently. Every variable is in roles/bastion/README.md.
+    bastions:
+      hosts:
+        bastion: {}
+      vars:
+        # The segments behind OPNsense and the address that routes to them.
+        bastion_inside_subnets: [10.0.50.0/24, 10.0.70.0/24]
+        bastion_inside_gateway: 10.0.0.114
+        # Who may open tcp/22 to the bastion besides the tailnet interface:
+        # OPNsense's home-LAN address, behind which a controller that is not on
+        # the tailnet is NATed. Tailnet logins arrive on the tailnet interface
+        # and need no entry. Set it to [] (and rerun --tags firewall from a
+        # controller that reaches the bastion over the tailnet) once every
+        # controller does.
+        bastion_ssh_sources: [10.0.0.114]
+        # The resolvers, for the resolver and the firewall alike. The second is
+        # a fallback while there is a single AdGuard.
+        bastion_dns_servers: [10.0.0.124, 1.1.1.1]
+        # Owner login keys (FIDO2 ed25519-sk public keys); empty until they
+        # exist. The bootstrap key goes with state absent once they work.
+        bastion_owner_keys: []
+        # bastion_bootstrap_key: "ssh-ed25519 AAAA... bastion-bootstrap"
+        # Once the bootstrap key is gone, run the playbooks with the owner key
+        # and the bastion's tailnet address (a touch per connection):
+        #   ansible_host: 100.64.0.5
+        #   ansible_ssh_private_key_file: ~/.ssh/id_ed25519_sk
+        # bastion_bootstrap_key_state: present
+        # The bastion's tailnet address, after it has joined (`tailscale ip -4`
+        # on it). Tailnet-reached groups are pinned to it with from=.
+        admin_keys_bastion_tailnet_address: 100.64.0.5
+
+    # Hosts that get the sshd hardening drop-in (keys only, no passwords, no
+    # agent forwarding, verbose logging). NOT fleet-wide: add a host when you
+    # are ready to harden it. PermitRootLogin follows ansible_user: root.
+    ssh_hardened:
+      hosts:
+        hypervisor-01: {}
+        bastion: {}
+
+    # Every host the bastion reaches. One child group per key; a host in
+    # exactly one. The bastion's address a key is pinned to (from=) follows how
+    # the bastion reaches the host: an address in 100.64.0.0/10 gets its tailnet
+    # address, any other its LAN address (roles/admin_keys README). A host the
+    # bastion reaches by another address than the controller does carries
+    # bastion_ssh_address (see monitor-lxc above).
+    admin_keys_targets:
+      children:
+        # The hypervisor: the highest-value key, kept apart.
+        admin_keys_hypervisor:
+          hosts:
+            hypervisor-01: {}
+        # Home-LAN hosts, reached from the bastion's LAN address.
+        admin_keys_home_lan:
+          hosts:
+            sec-dns: {}
+            sec-wazuh: {}
+            pi-01: {}
+        # Hosts behind OPNsense, reached through its home-LAN address, so
+        # the bastion keeps its LAN address (traffic is routed, not NATed).
+        admin_keys_inside:
+          hosts:
+            monitor-lxc: {}
+            app-01: {}
+        # Hosts reached over the tailnet.
+        admin_keys_personal:
+          hosts:
+            server-01: {}
+            workstation-01: {}
+
+    # Never in a key group. OPNsense keeps its keys in its config.xml and the
+    # work VMs are not the bastion's to manage; the bastion's preflight and the
+    # admin_keys role refuse a host that is in one of these and in an
+    # admin_keys_<name> group. Empty here; list the real hosts in
+    # hosts.local.yml.
+    opnsense:
+      hosts: {}
+    work_vms:
+      hosts: {}
