@@ -739,6 +739,8 @@ Every variable is prefixed `sshd_hardening_`. The full table is in
 |---|---|
 | `monitoring_domain` | builds both ingest URLs |
 | `monitoring_ingest_base_url` | builds both ingest URLs instead, e.g. `https://10.0.0.10`; for a LAN path to the central nginx |
+| `monitoring_central_url` | derived: `monitoring_ingest_base_url`, else `https://` plus `monitoring_domain`. The collectors push to it, and the arrival checks in `onboard.yml` and `rotate-collector-password.yml` query it (trusting `monitoring_central_ca_file`) |
+| `monitoring_central_ca_file` | derived: `monitoring_ingest_ca_file` when `monitoring_ingest_base_url` is https, else empty (system trust store); unlike `collector_ingest_ca_file` it is also set for `central` |
 | `monitoring_ingest_ca_file` | controller path to the CA that signed the private ingest certificate; collectors trust only it on ingest |
 | `lan_jump_host` | ProxyJump target for `lan_guests` |
 | `lan_use_jump_host` | set `false` when running from the LAN |

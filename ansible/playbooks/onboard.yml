@@ -207,8 +207,9 @@
 
     - name: Wait for this host's metrics to land in central Prometheus
       ansible.builtin.uri:
-        url: "https://{{ monitoring_domain }}/prometheus/api/v1/query"
+        url: "{{ monitoring_central_url }}/prometheus/api/v1/query"
         method: POST
+        ca_path: "{{ (monitoring_central_ca_file | trim) or omit }}"
         body_format: form-urlencoded
         body:
           query: 'count(node_uname_info{host="{{ monitor_hostname }}"})'
@@ -244,8 +245,9 @@
 
     - name: Wait for this host's logs to land in central Loki
       ansible.builtin.uri:
-        url: "https://{{ monitoring_domain }}/loki/api/v1/label/host/values"
+        url: "{{ monitoring_central_url }}/loki/api/v1/label/host/values"
         method: GET
+        ca_path: "{{ (monitoring_central_ca_file | trim) or omit }}"
         url_username: "{{ collector_basic_auth_user }}"
         url_password: "{{ collector_basic_auth_password }}"
         force_basic_auth: true
@@ -277,7 +279,7 @@
         msg: >-
           {{ inventory_hostname }} onboarded as host="{{ monitor_hostname }}"
           role="{{ monitor_role }}". Metrics and logs confirmed in central
-          Grafana at https://{{ monitoring_domain }}. Next:
+          Prometheus and Loki at {{ monitoring_central_url }}. Next:
           `ansible-playbook playbooks/site.yml --limit {{ inventory_hostname }}`
           applies the patching and container-update policy for whichever
           groups this host is in.
