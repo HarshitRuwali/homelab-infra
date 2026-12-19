@@ -423,6 +423,15 @@ reboot by hand, like the rest of the fleet.
 Only apt packages are covered. Tools installed for the login user (the agent CLIs
 and their services) update through their own mechanisms, outside this repository.
 
+## The infra agent's limits
+
+The infra agent (Argus) runs on the bastion. A separate role, `argus_guard`
+(`playbooks/argus-guard.yml`), gives it its own user without sudo or fleet keys
+and one root-owned command, `argus-act`, that runs only the actions the policy
+allows and asks the owner in Homelab Urgent for the rest. What it allows, how it
+is applied and the cutover of the agent's gateway to that user are in
+[Argus's action limits](argus-guard.md).
+
 ## Limits and what is not verified
 
 - The roles are rendered and checked offline (`tests/bastion-test.py`, the ruleset

@@ -1,0 +1,25 @@
+---
+# Applied to the `bastions` group only (playbooks/argus-guard.yml). One file per
+# concern, each tagged. The order is the safe one: the program and its config
+# exist before the sudoers drop-in lets anyone run it, and the user exists
+# before the drop-in names it.
+
+- name: Check the inventory
+  ansible.builtin.import_tasks: preflight.yml
+  tags: [always]
+
+- name: Create the agent's user
+  ansible.builtin.import_tasks: user.yml
+  tags: [user]
+
+- name: Install argus-act and its configuration
+  ansible.builtin.import_tasks: program.yml
+  tags: [program]
+
+- name: Allow the agent argus-act, and nothing else
+  ansible.builtin.import_tasks: sudoers.yml
+  tags: [sudoers]
+
+- name: Install the gateway unit for the cutover
+  ansible.builtin.import_tasks: gateway.yml
+  tags: [gateway]
