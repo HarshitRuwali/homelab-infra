@@ -32,6 +32,7 @@ For how variable precedence works at all, see
 | `alloy_syslog_drop_filterlog_iface` | `vtnet0` | the interface the drop list applies to, as written in field 5 of a `filterlog` line: the firewall's WAN; must not be empty |
 | `alloy_syslog_ratelimit_filterlog_rules` | `[]` | filterlog rule labels whose lines are kept at a few a second (rate 5, burst 20) and dropped beyond that; empty keeps everything; `group_vars/central` lists OPNsense's `<virusprot>` ban rule |
 | `alloy_pve_firewall_log` | `false` | ships `/var/log/pve-firewall.log` to Loki as `job="pve-firewall"`; `host_vars/t7920.yml` turns it on |
+| `alloy_rapl_group_read` | `false` | lets the alloy group read the Intel RAPL energy counters (`/sys/class/powercap/intel-rapl:*/energy_uj`, root-only since CVE-2020-8694) through the udev rule `/etc/udev/rules.d/70-alloy-rapl.rules`, so the rapl collector exports `node_rapl_*_joules_total`; off removes the rule and restores `root:root 0400`. `host_vars/t7920.yml` turns it on for the t7920 Power dashboard |
 | `alloy_fs_mount_points_exclude` | see file | |
 | `alloy_fs_types_exclude` | see file | |
 | `alloy_systemd_unit_exclude` | see file | |

@@ -273,6 +273,36 @@ CPU 1's package is hot.
 | `fleet_dell_fan_boost_package_celsius` | the package temperature the boost follows |
 | `fleet_dell_fan_boost_timestamp_seconds` | when the controller last ran; stale means it is down, and the fans are then on automatic |
 
+### CPU and DRAM power (RAPL)
+
+node_exporter's rapl collector reads the Intel RAPL energy counters under
+`/sys/class/powercap/intel-rapl:*`. On t7920 there is one zone per socket
+(`package-0`, `package-1`) and a DRAM sub-zone under each.
+
+| Metric | Meaning |
+|---|---|
+| `node_rapl_package_joules_total` | energy used by one CPU package (cores, uncore, caches, memory controller); `rate()` of it is watts |
+| `node_rapl_dram_joules_total` | energy RAPL attributes to that socket's DRAM |
+
+Both carry `index` and `path`; the socket number is the first number after
+`intel-rapl:` in `path`, which the t7920 Power dashboard extracts with
+`label_replace`.
+
+!!! warning "The counters are root-only"
+    Since CVE-2020-8694 the kernel makes `energy_uj` readable by root alone,
+    and Alloy runs as `alloy`, so the series exist only where
+    [`alloy_rapl_group_read`](https://harshitruwali.github.io/homelab-infra/ansible/reference/variables/#collector)
+    is on (t7920). The setting gives the alloy group read access to the energy
+    counters through a udev rule. Hosts whose Alloy runs as root
+    (skullsaints) export them anyway. LXC guests drop the collector.
+
+!!! info "What RAPL does not measure"
+    RAPL covers the CPUs and, roughly, their memory. The DRAM counters on
+    t7920 read 1 to 2 W per socket for 256 GB, which is implausibly low, so
+    read them as a lower bound. Disks, fans, the motherboard, the NICs and the
+    power supply's loss are not measured anywhere; the GPU's board power comes
+    from `nvidia_smi_power_draw_watts` on the guest it is passed through to.
+
 ## TP-Link router
 
 Written to `tplink-router-<name>.prom` every 60 s by `tplink-router-poll`, from

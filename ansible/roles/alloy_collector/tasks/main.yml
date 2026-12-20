@@ -122,6 +122,53 @@
       }}
   notify: Restart alloy
 
+# --- RAPL energy counters ---------------------------------------------------
+# energy_uj is root:root 0400 (CVE-2020-8694). A udev rule hands the alloy group
+# read access each time a powercap zone appears or changes; the trigger applies
+# it to the zones already present. The rapl collector reads the files on every
+# scrape, so Alloy needs no restart.
+- name: Let the alloy group read the RAPL energy counters
+  ansible.builtin.copy:
+    dest: /etc/udev/rules.d/70-alloy-rapl.rules
+    content: |
+      # Managed by Ansible (roles/alloy_collector, alloy_rapl_group_read).
+      # Intel RAPL energy counters are root-only since CVE-2020-8694; the alloy
+      # group may read them so the rapl collector can export node_rapl_*.
+      SUBSYSTEM=="powercap", KERNEL=="intel-rapl:*", ACTION=="add|change", RUN+="/usr/bin/chgrp alloy /sys%p/energy_uj", RUN+="/usr/bin/chmod 0440 /sys%p/energy_uj"
+    owner: root
+    group: root
+    mode: "0644"
+  when: alloy_rapl_group_read | bool
+  register: alloy_rapl_rule
+
+- name: Remove the RAPL rule when alloy_rapl_group_read is off
+  ansible.builtin.file:
+    path: /etc/udev/rules.d/70-alloy-rapl.rules
+    state: absent
+  when: not (alloy_rapl_group_read | bool)
+  register: alloy_rapl_rule_removed
+
+- name: Apply the RAPL rule to the zones already present
+  ansible.builtin.shell: |
+    set -e
+    udevadm control --reload
+    udevadm trigger --subsystem-match=powercap --action=change
+    udevadm settle
+  when: alloy_rapl_rule is changed
+  changed_when: true
+
+- name: Put the RAPL counters back to root-only
+  ansible.builtin.shell: |
+    set -e
+    udevadm control --reload
+    for f in /sys/class/powercap/intel-rapl:*/energy_uj; do
+      [ -e "$f" ] || continue
+      chgrp root "$f"
+      chmod 0400 "$f"
+    done
+  when: alloy_rapl_rule_removed is changed
+  changed_when: true
+
 # --- cAdvisor privileges -------------------------------------------------
 # Group membership alone is NOT enough to collect per-container metrics.
 #

@@ -17,7 +17,7 @@
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
   "id": null,
-  "links": [],
+  "links": [{"title": "t7920 Power", "type": "link", "url": "/d/host-t7920-power", "icon": "dashboard"}],
   "panels": [
 {
       "datasource": {"type": "prometheus", "uid": "prometheus"},

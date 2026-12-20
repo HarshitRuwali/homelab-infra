@@ -163,8 +163,9 @@ alloy_memory_high_percent: 150
 # already exports. thermal_zone also fails with "no data available" on every
 # scrape in a guest. Dashboards and alert rules read node_hwmon_* only for
 # role="hypervisor" and role="pi" hosts and node_disk_* only on the hypervisor
-# dashboard; nothing reads zfs, softnet, schedstat, cpufreq, edac, xfs, nvme,
-# powersupplyclass or rapl series at all.
+# dashboard; nothing reads zfs, softnet, schedstat, cpufreq, edac, xfs, nvme or
+# powersupplyclass series at all, and rapl only on the hypervisor's t7920 Power
+# dashboard (see alloy_rapl_group_read).
 #
 # Membership of the `lxc` inventory group is what selects a guest. Override
 # per host or group (for example `[]` to export everything again).
@@ -182,6 +183,16 @@ alloy_lxc_disabled_collectors:
   - powersupplyclass
   - rapl
 alloy_unix_disable_collectors: "{{ alloy_lxc_disabled_collectors if 'lxc' in group_names else [] }}"
+
+# Let the alloy group read the Intel RAPL energy counters (CPU package and DRAM
+# energy per socket), so the rapl collector reports node_rapl_*_joules_total.
+# The kernel makes /sys/class/powercap/intel-rapl:*/energy_uj root-only (0400)
+# since the PLATYPUS side channel (CVE-2020-8694), and Alloy runs as the alloy
+# user, so without this the collector reads nothing and exports no rapl series.
+# On: a udev rule sets those files to root:alloy 0440 at every add/change event,
+# and the role triggers it once. Off: the rule is removed and the files go back
+# to root:root 0400. host_vars/t7920.yml turns it on for the t7920 Power dashboard.
+alloy_rapl_group_read: false
 
 # Metric names to drop from the host-unix job after collection (RE2, matched
 # against the whole name). The cpu collector, which dashboards need for
