@@ -1,6 +1,6 @@
 name: Checks
 
-# Keeps the release automation honest, and tests the module helper. Three jobs:
+# Keeps the release automation honest, and tests the module helper. The jobs:
 #
 #   pr-title        Pull requests only. The title must be a Conventional Commit,
 #                   because a squash merge uses it as the commit subject on
@@ -25,6 +25,11 @@ name: Checks
 #   helper          Runs tests/homelab-sh-test.sh, which drives homelab.sh
 #                   against stubs (a fake ssh, docker and apt-get); it reaches
 #                   no host.
+#
+#   docs-landing    Runs tests/docs-landing-test.py: the embedded model of the
+#                   public landing page (nodes, flows, roadmap), that every docs
+#                   link and module card matches a site deploy-docs.yml builds,
+#                   and that the page stays self-contained with no addresses.
 #
 #   media           Runs media/tests/run.sh: the rendered compose file (ports,
 #                   network namespaces, healthchecks, limits), the docs against
@@ -116,6 +121,16 @@ jobs:
 
       - name: Test homelab.sh
         run: bash tests/homelab-sh-test.sh
+
+  docs-landing:
+    name: Docs landing page
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Test the landing page
+        run: python3 -I tests/docs-landing-test.py
 
   media:
     name: Media module
