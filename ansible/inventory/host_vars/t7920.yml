@@ -22,6 +22,10 @@ journald_system_max_use: 500M
 # Needs the alloy user in the adm group (it is: pve-firewall.log is root:adm 640).
 alloy_pve_firewall_log: true
 
+# CPU package and DRAM energy per socket (Intel RAPL) for the t7920 Power
+# dashboard: the alloy group may read the root-only energy counters.
+alloy_rapl_group_read: true
+
 # The thermal_zone collector fails on every scrape here ("collector failed ...
 # no data available", an error line every 15 s, 5,760 a day in the journal and
 # Loki). Nothing reads node_thermal_zone_*: CPU and board temperatures come

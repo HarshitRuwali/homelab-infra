@@ -557,6 +557,25 @@ first, and the Dell SMM board, PCH and NVMe temperatures. See
 [Hardware sensors](../reference/metrics.md#hardware-sensors) for where each
 series comes from.
 
+`t7920-power.json` (`uid: host-t7920-power`, title **t7920 Power**) is a second
+t7920 view for power and energy:
+
+| Panel | Shows | Source |
+|---|---|---|
+| CPU Packages Now, GPU Now, Measured Now | current watts: both CPU sockets, the RTX A5000, and their sum plus DRAM | `rate(node_rapl_package_joules_total[2m])`, `nvidia_smi_power_draw_watts{host="ubuntu-ai"}` (the GPU is passed through to that guest) |
+| Energy, Last 24 h and Energy, Selected Range | measured kWh | `increase()` of the RAPL counters over the window, plus the GPU's average watts times the window |
+| CPU Busy, CPU Power vs CPU Busy | how package power follows load | `node_cpu_seconds_total{mode="idle"}` |
+| Power by Component | stacked watts per socket package, per socket DRAM, and the GPU | RAPL socket from `path` through `label_replace` |
+| Energy per Day | kWh per UTC day, CPU and DRAM against GPU | 1-day `increase()` |
+
+!!! warning "Measured is not the wall draw"
+    Nothing measures the whole machine: the Precision 7920 has no IPMI power
+    sensor and there is no metering plug. Disks, fans, the motherboard and the
+    power supply's loss are missing, so the wall figure is higher than
+    *Measured Now*. The RAPL counters need
+    [`alloy_rapl_group_read`](https://harshitruwali.github.io/homelab-infra/ansible/reference/variables/#collector);
+    see [CPU and DRAM power](../reference/metrics.md#cpu-and-dram-power-rapl).
+
 Add a new host's dashboard by copying an existing `servers/*.json`, replacing
 every `host="<name>"` and the `uid`/`title`, and re-running the JSON
 validation command below.
