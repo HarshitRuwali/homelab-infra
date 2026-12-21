@@ -24,8 +24,9 @@ Properties, and the change each one guards:
   * every *_MEM_LIMIT variable compose reads is in .env.example and in the
     settings table, with the same default, and none is left over for a service
     that no longer has a cap (PR #49 removed PLEX_MEM_LIMIT).
-  * no two things bind the same host port, and the qBittorrent WebUI port never
-    collides with a port gluetun's own servers use inside the shared namespace
+  * no two things bind the same host port, and no app that shares a gluetun
+    namespace (the qBittorrent WebUI, the arr WebUIs, FlareSolverr) listens on a
+    port that gluetun's own servers use there
     (PR #20: 8000 is gluetun's control server; PR #44: cloudflared metrics on the host network).
   * a host-network service listens on loopback only, whether the address comes
     from its environment, its command or its entrypoint (PR #44: cloudflared's
@@ -35,12 +36,14 @@ Properties, and the change each one guards:
     Docker never creates it root-owned; every secret file compose reads is
     named in install.sh and in docs/secrets.md, lives exactly at
     MEDIA_DIR/secrets/<name>, and any bind of that folder is one file, read-only.
-  * install.sh starts every compose service (the union of its SERVICES
-    assignments equals the compose services).
-  * every container is named like its service (install.sh and the docs address
-    them by container name) and restarts unless stopped.
-  * every image follows :latest exactly when the nightly updater is not told to
-    skip the media project (PR #30). The skip list is read, with PyYAML, from the
+  * install.sh starts every compose service outside a profile (the union of its
+    SERVICES assignments), and music-sync runs every service of the music profile.
+  * every long-running container is named like its service (install.sh and the
+    docs address them by container name) and restarts unless stopped; the
+    one-shot profile services have neither.
+  * every pulled image follows a rolling tag (:latest, or gluetun's :v3 release
+    line) exactly when the nightly updater is not told to skip the media project
+    (PR #30). Images built here (`build:`) are not pulled. The skip list is read, with PyYAML, from the
     role default and every inventory file; a file that names the variable but
     yields no list fails the test instead of counting as "not skipped".
 """
@@ -66,13 +69,17 @@ ENV_EXAMPLE = pathlib.Path(os.environ.get("MEDIA_ENV_EXAMPLE", MOD / ".env.examp
 
 # Services that are documented as having no memory cap, and where.
 DOCUMENTED_UNCAPPED = {"plex"}
-# Ports gluetun's own servers can use inside the namespace qbittorrent shares
+# Ports gluetun's own servers can use inside a namespace it owns
 # (control server, HTTP proxy, Shadowsocks, health server, DNS), whether or
 # not they are enabled today.
 GLUETUN_PORTS = {8000: "control server", 8888: "HTTP proxy", 8388: "Shadowsocks", 9999: "health server", 53: "DNS"}
 # Plex's own listener on the host network; compose.yaml cannot show it.
 PLEX_PORT = 32400
-SECRET_FILES = {"plex-tunnel.env", "wireguard_private_key"}
+# FlareSolverr's listener inside gluetun-music's namespace; it publishes nothing.
+FLARESOLVERR_PORT = 8191
+SECRET_FILES = {"plex-tunnel.env", "wireguard_private_key", "wireguard_music_private_key", "gluetun_control_auth.toml"}
+# PLEX_HOST_ADDRESS is per host and has no default, so renders supply one.
+PLEX_TEST_ADDRESS = "100.64.0.10"
 # Environment settings through which gluetun picks the address of a server of its own.
 GLUETUN_LISTEN_SETTINGS = ("HTTP_CONTROL_SERVER_ADDRESS", "HTTPPROXY_LISTENING_ADDRESS",
                            "SHADOWSOCKS_LISTENING_ADDRESS", "HEALTH_SERVER_ADDRESS")
@@ -91,10 +98,11 @@ def render(env_overrides=None, drop=()):
     """`docker compose config --format json` against a scratch MEDIA_DIR with empty secrets."""
     with tempfile.TemporaryDirectory(prefix="media-prop-") as scratch:
         (pathlib.Path(scratch) / "secrets").mkdir()
-        for f in ("plex-tunnel.env", "wireguard_private_key"):
+        for f in SECRET_FILES:
             (pathlib.Path(scratch) / "secrets" / f).write_text("")
         env = read_env(ENV_EXAMPLE)
         env["MEDIA_DIR"] = scratch
+        env["PLEX_HOST_ADDRESS"] = PLEX_TEST_ADDRESS
         for k in drop:
             env.pop(k, None)
         env.update(env_overrides or {})
@@ -102,7 +110,7 @@ def render(env_overrides=None, drop=()):
         envfile.write_text("".join(f"{k}={v}\n" for k, v in env.items()))
         p = subprocess.run(
             ["docker", "compose", "--project-directory", scratch, "-f", str(COMPOSE), "--env-file", str(envfile),
-             "config", "--format", "json"], capture_output=True, text=True, timeout=120)
+             "--profile", "*", "config", "--format", "json"], capture_output=True, text=True, timeout=120)
         if p.returncode:
             raise AssertionError(f"docker compose config failed: {p.stderr}")
         return json.loads(p.stdout), scratch
@@ -114,6 +122,8 @@ try:
 except (AssertionError, OSError, subprocess.SubprocessError, ValueError) as exc:
     CFG, SCRATCH, RENDER_ERROR = {"services": {}}, "", exc
 SERVICES = CFG["services"]
+# Services behind a profile are one-shot jobs that `up -d` leaves alone.
+ONE_SHOT = {n for n, s in SERVICES.items() if s.get("profiles")}
 ENV = read_env(ENV_EXAMPLE)
 COMPOSE_TEXT = COMPOSE.read_text()
 INSTALL = (MOD / "install.sh").read_text()
@@ -255,21 +265,25 @@ class Ports(unittest.TestCase):
         dup = sorted({p for p in ports if ports.count(p) > 1})
         self.assertEqual(dup, [], f"host port bound twice: {[b for b in binds if b[1] in dup]}")
 
-    def gluetun_ports(self):
+    def gluetun_ports(self, owner):
         """Ports gluetun's servers can use: the defaults, plus whatever its environment configures."""
         ports = dict(GLUETUN_PORTS)
-        env = SERVICES["gluetun"].get("environment") or {}
+        env = SERVICES[owner].get("environment") or {}
         for key in GLUETUN_LISTEN_SETTINGS:
             m = re.search(r":(\d+)$", str(env.get(key, "")))
             if m:
                 ports[int(m.group(1))] = key
         return ports
 
-    def test_webui_port_does_not_collide_with_a_gluetun_port(self):
+    def test_apps_in_a_gluetun_namespace_do_not_collide_with_a_gluetun_port(self):
         webui = int(ENV["QBT_WEBUI_PORT"])
-        ports = self.gluetun_ports()
-        self.assertNotIn(webui, ports, f"QBT_WEBUI_PORT {webui} is gluetun's {ports.get(webui)}")
         self.assertEqual(int(SERVICES["qbittorrent"]["environment"]["WEBUI_PORT"]), webui)
+        music = [int(p["target"]) for p in SERVICES["gluetun-music"].get("ports", [])] + [FLARESOLVERR_PORT]
+        self.assertEqual(len(music), len(set(music)), f"two apps in gluetun-music's namespace share a port: {music}")
+        for owner, listeners in (("gluetun", [webui]), ("gluetun-music", music)):
+            ports = self.gluetun_ports(owner)
+            for port in listeners:
+                self.assertNotIn(port, ports, f"port {port} in {owner}'s namespace is gluetun's {ports.get(port)}")
 
     def test_host_network_services_listen_on_loopback_only(self):
         """Environment values, command and entrypoint are all scanned; a --metrics flag must be loopback."""
@@ -304,7 +318,8 @@ class Ports(unittest.TestCase):
 class Mounts(unittest.TestCase):
     def test_every_mounted_host_directory_is_created_by_install_sh(self):
         created = set()
-        for m in re.finditer(r"for d in ([^;]+); do", INSTALL):
+        # only the loop that creates under MEDIA_DIR, not the one for the share
+        for m in re.finditer(r'for d in ([^;]+); do\n[^\n]*"\$MEDIA_DIR/\$d"', INSTALL):
             created |= set(m.group(1).split())
         self.assertTrue(created, "could not find the directory loop in install.sh")
         under = []
@@ -320,7 +335,8 @@ class Mounts(unittest.TestCase):
     def test_secrets_come_from_the_secrets_folder_and_are_never_mounted_writable(self):
         # every compose secret is exactly MEDIA_DIR/secrets/<its name>, the root-only folder install.sh keeps
         for key, sec in CFG.get("secrets", {}).items():
-            self.assertEqual(sec["file"], f"{SCRATCH}/secrets/{key}", f"secret {key} must be read from MEDIA_DIR/secrets/{key}")
+            name = {"gluetun_control_auth": "gluetun_control_auth.toml"}.get(key, key)
+            self.assertEqual(sec["file"], f"{SCRATCH}/secrets/{name}", f"secret {key} must be read from MEDIA_DIR/secrets/{name}")
         # env_file entries (compose config inlines them, so read the source)
         env_files = []
         for block in re.findall(r"^\s+env_file:\s*\n((?:\s+-\s*\S+.*\n)+)", COMPOSE_TEXT, re.M):
@@ -356,8 +372,12 @@ class Mounts(unittest.TestCase):
 class Services(unittest.TestCase):
     def test_container_names_restart_and_privileges(self):
         for name, svc in SERVICES.items():
-            self.assertEqual(svc.get("container_name"), name, "install.sh and the docs address containers by service name")
-            self.assertEqual(svc.get("restart"), "unless-stopped", name)
+            if name in ONE_SHOT:  # `compose run --rm` names and removes these itself
+                self.assertIsNone(svc.get("container_name"), name)
+                self.assertIn(svc.get("restart"), (None, "no"), name)
+            else:
+                self.assertEqual(svc.get("container_name"), name, "install.sh and the docs address containers by service name")
+                self.assertEqual(svc.get("restart"), "unless-stopped", name)
             self.assertFalse(svc.get("privileged"), name)
             for key in ("pid", "ipc", "userns_mode", "uts", "cgroup"):
                 self.assertNotEqual(svc.get(key), "host", f"{name} shares the host's {key} namespace")
@@ -366,24 +386,29 @@ class Services(unittest.TestCase):
             for v in svc.get("volumes", []):
                 self.assertNotIn("docker.sock", v.get("source", ""), name)
         caps = {n: s.get("cap_add") for n, s in SERVICES.items() if s.get("cap_add")}
-        self.assertEqual(caps, {"gluetun": ["NET_ADMIN"]})
+        self.assertEqual(caps, {"gluetun": ["NET_ADMIN"], "gluetun-music": ["NET_ADMIN"]})
         devices = {n: [(d["source"], d["target"]) for d in s["devices"]] for n, s in SERVICES.items() if s.get("devices")}
-        self.assertEqual(devices, {"gluetun": [("/dev/net/tun", "/dev/net/tun")]})
+        tun = [("/dev/net/tun", "/dev/net/tun")]
+        self.assertEqual(devices, {"gluetun": tun, "gluetun-music": tun})
 
     def test_service_names_used_by_install_sh_exist_and_cover_every_service(self):
         started = set()
         for m in re.finditer(r"SERVICES(?:\+=|=)\(([^)]*)\)", INSTALL):
             started |= set(m.group(1).split())
-        self.assertEqual(started, set(SERVICES), "install.sh must start exactly the services compose.yaml defines")
+        self.assertEqual(started, set(SERVICES) - ONE_SHOT,
+                         "install.sh must start exactly the services compose.yaml defines outside a profile")
+        sync = (MOD / "music" / "music-sync").read_text()
+        run = set(re.findall(r"compose run --rm -T ([a-z][a-z0-9-]*)", sync))
+        self.assertEqual(run, ONE_SHOT, "music-sync must run exactly the profile services")
 
     def test_images_follow_latest_exactly_when_the_nightly_updater_covers_media(self):
         """PR #30: media follows :latest and is not in docker_update_skip_projects. Either both or neither."""
         skip = updater_skip_projects()
-        images = {n: s["image"] for n, s in SERVICES.items()}
-        latest = all(i.endswith(":latest") for i in images.values())
+        images = {n: s["image"] for n, s in SERVICES.items() if not s.get("build")}
+        rolling = all(i.endswith(":latest") or i == "qmcgaw/gluetun:v3" for i in images.values())
         covered = "media" not in skip
-        self.assertEqual(latest, covered,
-                         f"images {images} but docker_update_skip_projects={skip}: pinned images must be skipped, :latest ones must not")
+        self.assertEqual(rolling, covered,
+                         f"images {images} but docker_update_skip_projects={skip}: pinned images must be skipped, rolling ones must not")
 
 
 if __name__ == "__main__":

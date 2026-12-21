@@ -10,9 +10,10 @@ cannot run Alloy.
 |---|---|---|---|---|
 | TP-Link Archer C5 (remote site) | `tplink-router-poll` on skullsaints ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#tplink_router_poll)) | per-client usage, connections, Wi-Fi quality, the router's own log, a permanent usage ledger | [Router TPLink Blr](dashboards.md#router-tplink-blr) | live |
 | Internet probe (every site) | `internet-probe` on rpi5 (home), skullsaints (blr) and ubuntu-dev (homelab) | whether the internet is reachable, outage start, end, cause and duration, probe latency | [Internet and Usage](dashboards.md#internet-and-usage) | live once deployed |
-| OPNsense (VM 100) | the `os-node_exporter` plugin, and `opnsense-exporter` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#opnsense_exporter)) | host metrics, traffic per interface, firewall pass and block, states, gateways, services, firmware, Unbound | Prometheus jobs `opnsense-node`, `opnsense-api` | live; dashboard planned |
+| OPNsense (VM 100) | the `os-node_exporter` plugin, and `opnsense-exporter` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#opnsense_exporter)) | host metrics, traffic per interface, firewall pass and block, states, gateways, services, firmware, Unbound | Prometheus jobs `opnsense-node`, `opnsense-api` | live; dashboard [OPNsense](dashboards.md#opnsense) |
 | OPNsense logs | syslog to the central Alloy | `filterlog`, Suricata, Unbound queries | Loki, [Suricata Alerts](dashboards.md#suricata-alerts) | live (before this page) |
 | ER605 (home router) | `er605_snmp` on ubuntu-dev ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#er605_snmp)): SNMPv3 through a local snmp_exporter, and a poller | household internet totals, hourly usage ledger, PPPoE reconnects, router reboots, CPU per core, memory, interface state | [Home ISP](dashboards.md#home-isp), Prometheus `er605_*` | live once the role is deployed; see [ER605](#er605-home-router) |
+| ER605 log | remote syslog (UDP 514) to the central Alloy | PPPoE disconnect reasons, WAN link down and up, DHCP, reboots | Loki `{job="er605-syslog"}`; see [ER605 syslog](#er605-syslog) | live since 2026-12-03 (the router's Remote Log sends to `10.10.0.129`) |
 | ER605 web API | a poller like the TP-Link one | every DHCP client and when it joined and left, its log | | planned |
 | Home LAN per-client usage | `mirror_usage` on t7920: the ER605 mirrors the switch uplink (port 5) onto port 4, cabled to `nic0` ([role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#mirror_usage)) | internet bytes per home device, wired and Wi-Fi, with the DHCP hostname | [Internet and Usage](dashboards.md#internet-and-usage), Prometheus `mirror_usage_*` | live once the mirror is configured and the role deployed; see [Per-device usage](#per-device-usage-port-mirror) |
 | Wi-Fi access points | their web UIs | per-device signal and link rate | | planned: Archer C50 login verified, no clients at the time; Netgear R6220 was off |
@@ -247,6 +248,23 @@ things:
   pruned and its size is bounded by design: 24 rows per pair per day plus at
   most 50 host-pair rows per pair per day.
 
+**Internet per VM.** Every homelab VM reaches the internet through the
+firewall's NAT, so past the firewall (on the ER605 and the home port mirror)
+the whole homelab is one client, `10.10.0.114`. The capture is on the internal
+interfaces, where a flow still carries the VM's private address, so a flow
+between an internal segment (`LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE`) and
+`INTERNET` is also added to that host: `upload` when the host is the source,
+`download` when it is the destination. That gives
+`opnsense_segflow_host_internet_bytes_total` (and `_packets_total`) per
+`segment`, `host` and `direction`, with a `name` label read from the firewall's
+own `config.xml` (dnsmasq hosts, Kea reservations, Unbound host overrides, ISC
+static maps), then from its dnsmasq lease file (`/var/db/dnsmasq.leases`) for
+hosts with a dynamic lease; empty when none. Hourly rows per host go to the ledger table
+`host_internet_hourly`, never pruned. At most 512 hosts get their own series;
+later ones are counted under `host="other"` of their segment and
+`opnsense_segflow_host_internet_capped` turns 1. Flows to the home LAN, the
+tailnet or another segment are not internet and are not counted here.
+
 A routed flow between two captured interfaces is exported twice, once by the
 NetFlow node of each interface (ingress on the source side, egress on the
 destination side), with the same 5-tuple and the same in and out interfaces. A
@@ -309,10 +327,11 @@ which interfaces NetFlow captures: run the capture step above first.
 /usr/local/sbin/segflows.py --report hosts --days 7 --segment DMZ   # top host pairs
 /usr/local/sbin/segflows.py --report hour --days 1              # hourly rows
 /usr/local/sbin/segflows.py --report day --days 30              # daily totals per pair
+/usr/local/sbin/segflows.py --report internet-hosts --days 1    # internet bytes per VM, largest first
 ```
 
 Times are Asia/Kolkata. `--segment X` keeps pairs where `X` is the source or
-the destination. Reports read the ledger only and change nothing.
+the destination (for `internet-hosts`, hosts in `X`). Reports read the ledger only and change nothing.
 
 !!! warning "What it cannot see"
     Only traffic that crosses a NetFlow-captured firewall interface is a flow.
@@ -323,7 +342,8 @@ the destination. Reports read the ledger only and change nothing.
     Per-device home traffic comes from the [ER605 port mirror](#per-device-usage-port-mirror).
 
 The [Inter-LAN dashboard](dashboards.md#inter-lan) shows the result next to the
-inter-site connectivity probes. `ansible/tests/segflows-test.py` runs the
+inter-site connectivity probes; internet per VM is on the
+[OPNsense dashboard](dashboards.md#opnsense). `ansible/tests/segflows-test.py` runs the
 script on fixture flows.
 
 ## ER605 (home router)
@@ -351,7 +371,85 @@ The ER605 forwards in hardware and syncs its counters tens of seconds late, so
 rates finer than a minute are not meaningful; totals are exact. The WAN
 counters are the whole household, the homelab included. A PPPoE reconnect shows
 as the `pe-wan1_poe` interface's last-change time moving and its counters
-restarting; a router reboot as the uptime going down.
+restarting; a router reboot as the uptime going down, or being smaller than the
+time since the last successful poll (a poll gap alone is not a reboot). Each
+reboot is stored with its boot time (`er605_boot_time_seconds`, counted by
+`er605_reboots_total`); next to a home probe host boot it marks a power cut
+(see the Power and reboots row of [Home ISP](dashboards.md#home-isp)).
+
+### ER605 syslog
+
+The router's own log reaches Loki as UDP syslog, received by a second Alloy
+listener on the central node (`monitor-lxc`). It carries what SNMP cannot:
+PPPoE disconnect reasons, WAN link down and up, DHCP leases and reboots. SNMP
+says that a reconnect happened; this log says why.
+
+On the router (web UI, **System Tools**, **System Log** or **Log Settings**,
+then **Remote Log** or **Log Server**; the menu name differs between firmware
+builds):
+
+| Setting | Value |
+|---|---|
+| Server IP | `10.10.0.129` (monitor-lxc, home LAN leg) |
+| Port | none to set: the router always sends to UDP 514 |
+| Enable | on |
+| Level | the lowest you want kept; `Notice` or `Informational` is enough for the topics above |
+
+Query it in Grafana Explore or Drilldown, with Loki as the data source:
+
+```logql
+{job="er605-syslog"}
+{job="er605-syslog"} |~ "(?i)pppoe|wan"
+{job="er605-syslog", level=~"error|warning"}
+```
+
+Labels on every stream, and nothing else:
+
+| Label | Value |
+|---|---|
+| `job` | `er605-syslog` |
+| `source` | `er605` |
+| `host` | `er605` |
+| `role` | `router` |
+| `level` | `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `informational` or `debug`, from the syslog priority; absent if the line carries none |
+
+Loki keeps the lines for 30 days like every other log ([Retention](../operations/retention.md)).
+
+How it is wired, and why it is built this way:
+
+- The listener is `loki.source.syslog "router"` in the collector role, set up
+  by `alloy_router_syslog_port` (`514`), `alloy_router_syslog_address`
+  (`10.10.0.129`) and `alloy_router_syslog_format` in `group_vars/central`
+  ([variables](https://harshitruwali.github.io/homelab-infra/ansible/reference/variables/)).
+- UDP 514, because that is what the router sends: its Remote Log setting
+  takes a server address and no port. Alloy runs as an unprivileged user, so
+  for a port below 1024 the role adds one systemd drop-in,
+  `alloy.service.d/30-bind-low-port.conf`, with `CAP_NET_BIND_SERVICE` as its
+  only ambient capability. 5514 stays the OPNsense TCP listener.
+- It binds the home-LAN address only, so it does not answer on the sandbox
+  leg (`10.10.50.185`). The role refuses an empty or wildcard address.
+  The router and `monitor-lxc` share the home LAN, so the datagrams do not
+  cross OPNsense. The repository manages no Proxmox firewall rule for
+  `monitor-lxc`; if the datacenter firewall is on for that guest's NIC, allow
+  `10.10.0.1/32` to 514/udp there.
+- UDP has no handshake, so any host on the home LAN can send lines and they
+  are stored under the router's labels. Only `level` comes from the message,
+  and only as one of eight values.
+
+!!! warning "Parse failures drop the line"
+    The listener parses the datagram as RFC 3164 (BSD syslog: `<PRI>Mmm dd
+    hh:mm:ss host tag: message`). A datagram that does not parse is dropped,
+    and only `loki_source_syslog_parsing_errors_total` on the central Alloy
+    and a warning in its journal (`journalctl -u alloy | grep -i syslog`) show
+    it. The TP-Link Archer C5 at the remote site sends bare `<PRI> text`
+    with no timestamp or host, which this parser rejects. The ER605 sends
+    `<13>Dec 04 05:11:48 ER605: 2026-12-04 05:11:48 dhcp_server<5>: ...`,
+    which Alloy's RFC 3164 parser also rejects, so `group_vars/central` sets
+    `alloy_router_syslog_format: raw`: the line is stored as sent (the `<PRI>`
+    header is removed, `level` is still set). The role starts Alloy with
+    `--stability.level=experimental` for `raw`, an Alloy flag for experimental
+    features. If `{job="er605-syslog"}` stays empty while that counter rises,
+    the format is the first thing to check.
 
 ### Per-device usage (port mirror)
 

@@ -131,6 +131,7 @@ say 'RESTIC_PRUNE_DAY=7'
 say ""
 say 'STAGING_DIR="/var/lib/s3-backup/staging"'
 say 'STAGING_KEEP=2'
+say 'EXTRA_BACKUP_PATHS=""'
 say 'RUNNER_IMAGE="s3-backup-runner:1.0.0"'
 say 'LOCK_FILE="/var/lock/s3-backup.lock"'
 say 'RCLONE_TRANSFERS=8'

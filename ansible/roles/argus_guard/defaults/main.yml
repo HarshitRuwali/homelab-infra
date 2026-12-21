@@ -1,0 +1,150 @@
+---
+# Argus's action limits. Applied to the `bastions` group only, from
+# playbooks/argus-guard.yml. The infra agent (Argus) runs as its own user without
+# sudo and acts on the fleet only through /usr/local/sbin/argus-act, which holds
+# the access and refuses what the policy keeps for the owner. The guide is
+# docs/fleet/argus-guard.md. Override these in the inventory (hosts.local.yml,
+# group `bastions`), never in group_vars/bastions.
+
+# --- The agent's user -----------------------------------------------------------------
+# A system user with its own home, no sudo group and no adm group (the role
+# removes any supplementary group). Its only privilege is the sudoers drop-in
+# that allows argus-act and nothing else.
+argus_guard_user: argus
+argus_guard_home: "/home/{{ argus_guard_user }}"
+argus_guard_shell: /bin/bash
+
+# Who may run argus-act through sudo (root always may). The sudoers drop-in is
+# written for argus_guard_user; argus-act itself refuses any other SUDO_USER that
+# is not listed here.
+argus_guard_callers: ["{{ argus_guard_user }}"]
+
+# --- Paths --------------------------------------------------------------------------------
+argus_guard_program: /usr/local/sbin/argus-act
+argus_guard_config_dir: /etc/argus-act
+argus_guard_state_dir: /var/lib/argus-act
+# The @argus Matrix token, one line MATRIX_ACCESS_TOKEN=<token>. Placed by hand
+# (root, 0600); the role never writes it, it only fixes owner and mode when it is
+# there. Without it `request` and `approved` fail and every other action works.
+argus_guard_token_file: "{{ argus_guard_config_dir }}/matrix.env"
+
+# --- The access argus-act holds ---------------------------------------------------------------
+# The fleet user owns the fleet keys and ~/.ssh/config (written by the bastion
+# role); argus-act runs ssh, central, deploy-live and ansible-playbook as this
+# user, never as argus.
+argus_guard_fleet_user: "{{ bastion_admin_user | default('admin') }}"
+argus_guard_fleet_home: "/home/{{ argus_guard_fleet_user }}"
+argus_guard_ssh_config: "{{ argus_guard_fleet_home }}/.ssh/config"
+argus_guard_deploy_repo: "{{ argus_guard_fleet_home }}/Developer/infra/homelab-infra"
+argus_guard_deploy_branch: deploy/live
+# `playbook` runs only when the deploy branch equals this ref and is clean.
+argus_guard_deploy_upstream: origin/master
+argus_guard_deploy_live: "{{ argus_guard_fleet_home }}/Developer/infra/bin/deploy-live"
+argus_guard_central: "{{ argus_guard_fleet_home }}/Developer/infra/bin/central"
+argus_guard_ansible_playbook: "{{ bastion_ansible_bin | default('/usr/local/bin') }}/ansible-playbook"
+argus_guard_extra_vars: extra-vars/from-bastion.yml
+
+# --- Approval: Matrix ---------------------------------------------------------------------
+# Site values, required (the preflight stops without them): set them in
+# hosts.local.yml, group `bastions` (hosts.example.yml shows the shape). Only a
+# message whose sender is exactly argus_guard_owner can approve.
+argus_guard_owner: ""
+argus_guard_urgent_room: ""
+argus_guard_homeserver: ""
+# How long a request can be approved, in minutes.
+argus_guard_approval_ttl_minutes: 60
+
+# --- Host classes -------------------------------------------------------------------------
+# Derived from the inventory (vars/main.yml), plus these lists:
+#   forbidden: the `opnsense` and `work_vms` groups, the bastion role's
+#              bastion_ssh_extra_hosts, and argus_guard_forbidden_extra. Refused
+#              even with approval.
+#   read_only: the `admin_keys_hypervisor` group, the bastion itself, and
+#              argus_guard_read_only_extra. Reads only; a change needs approval.
+#   mutate:    every other host of `admin_keys_targets`.
+# A host must also have a Host block in the fleet user's ssh config (the bastion
+# itself is reached locally).
+argus_guard_forbidden_extra: []
+argus_guard_read_only_extra: []
+
+# The Proxmox host that runs `qm reboot`, `pct reboot` and the silences.
+argus_guard_hypervisor: "{{ groups['admin_keys_hypervisor'] | default([]) | first | default('') }}"
+# The monitoring container, where silences are created (the `central` group's pve_vmid).
+argus_guard_monitor_ct: >-
+  {{ groups['central'] | default([]) | map('extract', hostvars) | map(attribute='pve_vmid', default=0) | first | default(0) }}
+# OPNsense's VM id on the hypervisor. 0 (the placeholder) leaves it out of the
+# guest list entirely, so no `guest-restart` can reach it even with approval; a
+# real id makes it a protected guest (approval only).
+argus_guard_opnsense_vmid: 0
+# Guest ids that need approval to restart besides the bastion's own and OPNsense.
+argus_guard_protected_guests: []
+
+# --- What mitigate actions may touch ---------------------------------------------------------
+# Units whose restart, reload, reset-failed or start needs approval (shell-style
+# patterns, matched with and without the unit suffix): remote access, networking,
+# firewalls, the hypervisor's own services and the Wazuh manager.
+argus_guard_unit_denylist:
+  - ssh
+  - sshd
+  - ssh@*
+  - tailscaled
+  - systemd-networkd
+  - systemd-resolved
+  - networking
+  - NetworkManager
+  - nftables
+  - netfilter-persistent
+  - ufw
+  - wazuh-manager
+  - pve*
+  - corosync
+  - lxc
+  - lxcfs
+  - zfs*
+  - dbus
+  - systemd-journald
+  - systemd-logind
+
+# Playbooks `playbook` may rerun with --limit <host> without approval: idempotent,
+# single-host-safe, no secrets prompted, nothing restarted beyond the host's own
+# collector or exporter.
+argus_guard_playbooks:
+  - collectors.yml
+  - internet-probe.yml
+  - update-metrics.yml
+  - wazuh-agents.yml
+# Playbooks `playbook-check` may run in --check mode (read-only; no --diff, so no
+# rendered secret is printed).
+argus_guard_check_playbooks:
+  - collectors.yml
+  - internet-probe.yml
+  - update-metrics.yml
+  - wazuh-agents.yml
+  - unattended-upgrades.yml
+  - docker-updates.yml
+
+# --- Rate limits --------------------------------------------------------------------------
+# After this many runs of the same action on the same host in an hour, the next
+# one needs approval.
+argus_guard_same_action_per_hour: 2
+# After this many mutating actions in an hour (any host), the next one needs approval.
+argus_guard_mutations_per_hour: 10
+# At most this many approval requests (each pings the owner) in an hour.
+argus_guard_requests_per_hour: 6
+
+# --- Fixed parameters of the mitigate actions ------------------------------------------------
+argus_guard_journal_vacuum_size: 500M
+# A silence longer than this needs approval; argus-act caps it at 4 regardless.
+argus_guard_silence_max_hours: 4
+# The alert label that names the host in this fleet's rules.
+argus_guard_silence_host_label: host
+
+# --- The Hermes gateway as argus (cutover, docs/fleet/argus-guard.md) ---------------------------
+# false: the role does not install the system unit. true: it installs
+# /etc/systemd/system/hermes-gateway-argus.service (not enabled, not started; the
+# cutover runbook does that by hand).
+argus_guard_gateway_unit: false
+argus_guard_gateway_hermes_home: "{{ argus_guard_home }}/.hermes"
+argus_guard_gateway_exec: "{{ argus_guard_gateway_hermes_home }}/hermes-agent/.hermes/bin/hermes"
+argus_guard_gateway_path: >-
+  {{ argus_guard_gateway_hermes_home }}/hermes-agent/node_modules/.bin:{{ argus_guard_home }}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

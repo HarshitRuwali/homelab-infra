@@ -103,6 +103,51 @@ def run_checks(browser, base):
 
     run_back_checks(browser, base)
     run_obsidian_checks(browser, base)
+    run_wide_checks(browser, base)
+
+
+WIDE_GEOM = """(() => {
+  const m = document.querySelector('main'), cs = getComputedStyle(m);
+  const col = m.getBoundingClientRect(), pl = parseFloat(cs.paddingLeft), pr = parseFloat(cs.paddingRight);
+  const box = (el) => { const r = el.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; };
+  const t = document.querySelectorAll('main > table');
+  return {colL: Math.round(col.left + pl), colR: Math.round(col.right - pr), main: Math.round(col.width),
+          big: box(t[0]), small: box(t[1]), code: box(document.querySelector('main > .codewrap, main > pre')),
+          wide: document.documentElement.classList.contains('wide'), vw: innerWidth};
+})()"""
+
+
+def run_wide_checks(browser, base):
+    """Wide blocks break out of the reading column; the Wide toggle frees the column and is remembered."""
+    print("wide layout")
+    page = browser.new_page(width=1800, height=900)
+    page.navigate(base + "/#vault%2FWide.md")  # fresh profile: no vault-wide setting yet
+    title_is(page, "Wide")
+    page.wait(lambda: page.frame_eval("document.querySelectorAll('main > table').length === 2"), 10)
+    page.b.pump(1.0)  # bleed() runs on load and again after 800 ms
+    g = page.frame_eval(WIDE_GEOM)
+    mid = (g["colL"] + g["colR"]) / 2
+    check(not g["wide"] and g["colR"] - g["colL"] <= 781, f"narrow by default: the column stays at reading width ({g})")
+    check(g["big"][0] < g["colL"] - 50 and g["big"][1] > g["colR"] + 50 and abs((g["big"][0] + g["big"][1]) / 2 - mid) <= 2
+          and g["big"][1] - g["big"][0] <= 1400 and g["big"][0] >= 24,
+          f"the wide table breaks out, centred on the column, within 1400 px and the margins ({g['big']} col {g['colL']}..{g['colR']})")
+    check(g["small"][0] == g["colL"], f"the small table stays in the column ({g['small']} col {g['colL']})")
+    check(g["code"][0] < g["colL"] - 50, f"the long code block breaks out too ({g['code']})")
+    page.eval("document.getElementById('wide').click()")
+    page.wait(lambda: page.frame_eval("document.documentElement.classList.contains('wide')"), 5)
+    page.b.pump(0.3)
+    g2 = page.frame_eval(WIDE_GEOM)
+    check(g2["wide"] and g2["main"] >= g2["vw"] - 1, f"Wide: the column fills the frame without a reload ({g2['main']} of {g2['vw']} px)")
+    check(page.eval("localStorage.getItem('vault-wide')") == "on"
+          and page.eval("document.getElementById('wide').getAttribute('aria-pressed')") == "true",
+          "Wide is remembered on the device and shown as pressed")
+    page.eval("document.getElementById('reload').click()")
+    page.wait(lambda: "w=1" in (page.frame_eval("location.search") or ""), 5)
+    check(page.frame_eval("document.documentElement.classList.contains('wide')"), "a reloaded note opens wide straight away")
+    page.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'w'}))")
+    page.wait(lambda: not page.frame_eval("document.documentElement.classList.contains('wide')"), 5)
+    check(page.eval("localStorage.getItem('vault-wide')") is None, "w toggles Wide back off")
+    page.close()
 
 
 def run_back_checks(browser, base):

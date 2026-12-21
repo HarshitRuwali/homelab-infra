@@ -1,0 +1,63 @@
+---
+# A netplan drop-in, validated with `netplan generate` before it can be applied:
+# a drop-in netplan cannot parse would break networking at the next boot, so a
+# rejected file is put back (or removed) and the host fails before the apply.
+
+# There is no timed revert here, unlike the firewall, and none is needed: the
+# drop-in adds routes to subnets the bastion does not otherwise reach and sets
+# the resolvers; it does not touch the address, the default route or the DHCP
+# lease. `netplan apply` reconfigures the link, but an open TCP session survives
+# that, and nothing it can get wrong cuts the host off (a wrong resolver breaks
+# DNS, not ssh by address). netplan generate rejects an unparsable file first.
+
+- name: Write the routes
+  block:
+    - name: Look for the current drop-in
+      ansible.builtin.stat:
+        path: "{{ bastion_netplan_file }}"
+      register: bastion_netplan_before
+
+    - name: Read the current drop-in
+      ansible.builtin.slurp:
+        src: "{{ bastion_netplan_file }}"
+      register: bastion_netplan_before_content
+      when: bastion_netplan_before.stat.exists
+
+    - name: Write the drop-in
+      ansible.builtin.template:
+        src: 60-bastion-routes.yaml.j2
+        dest: "{{ bastion_netplan_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      register: bastion_netplan_written
+      notify: Apply netplan
+
+    - name: Check netplan accepts the configuration
+      ansible.builtin.command: netplan generate
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+  rescue:
+    - name: Put the previous drop-in back
+      ansible.builtin.copy:
+        content: "{{ bastion_netplan_before_content.content | b64decode }}"
+        dest: "{{ bastion_netplan_file }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: bastion_netplan_before.stat.exists | default(false)
+
+    - name: Remove the new drop-in, there was none before
+      ansible.builtin.file:
+        path: "{{ bastion_netplan_file }}"
+        state: absent
+      when: not (bastion_netplan_before.stat.exists | default(false))
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: netplan rejected the routes drop-in; the previous state was restored and nothing was applied.
+
+# Apply now, before the firewall step needs the routes.
+- name: Apply the routes
+  ansible.builtin.meta: flush_handlers

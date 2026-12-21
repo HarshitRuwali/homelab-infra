@@ -133,7 +133,7 @@ check(bare["cpu"] == {} and bare["mem"] == {} and bare["uptime_cs"] is None and 
       "optional readings must be absent, not errors")
 
 # ----------------------------------------------------------------- render ---
-text = poller.render(s, {"success": True, "duration": 0.5, "last_ok": 1000}, reconnects={"wan1": 3})
+text = poller.render(s, {"success": True, "duration": 0.5, "last_ok": 1000}, reconnects={"wan1": 3}, reboots=(2, 900.0))
 # The names and labels another dashboard (internet-usage.json) depends on.
 for line in ('er605_if_octets_total{interface="eth1",role="wan",direction="in"} 290000000000',
              'er605_if_octets_total{interface="eth1",role="wan",direction="out"} 340000000000',
@@ -287,6 +287,71 @@ check(ev == [] and sum(v[0] for v in booked(la.db).values()) == 1500, "polls aft
 ev = la.update(smp(base + 90, 70, 7, 10_00, 5_00, 1, 1, hr=20_00))
 check(len(ev) == 1 and ev[0].startswith("router_reboot at="), f"hrSystemUptime going down is a reboot: {ev}")
 
+# Reboot detection and its evidence: the ledger row, the journal line, the boot time and the counter.
+rr = led3.db.execute("SELECT at, detected_at, uptime_before FROM reboots").fetchall()
+check(rr == [(base + 150 - 20.0, base + 150, 100_000.0 + 120)] and "detected_at=2026-11-27T08:02:30Z" in rb[0]
+      and "uptime_before_seconds=100120" in rb[0] and "previous_poll=2026-11-27T08:02:00Z" in rb[0],
+      f"a reboot stores its boot time, detection time and uptime before, and logs them: {rr} {rb}")
+n, boot = led3.reboot_info()
+check(n == 1 and boot == base + 150 - 20.0, f"reboot_info after a reboot: {n} {boot}")
+check(led3.reboot_info()[1] == boot and not led3.update(smp(base + 210, 70, 7, 80_00, 10_00, 3, 3)) and led3.reboot_info()[1] == boot,
+      "the exported boot time must stay fixed between reboots")
+rtxt = poller.render(s, {"success": True, "duration": 0.5, "last_ok": 1000}, reboots=(n, boot))
+check(f"er605_boot_time_seconds {int(boot)}" in rtxt.splitlines() and "er605_reboots_total 1" in rtxt.splitlines()
+      and "# TYPE er605_boot_time_seconds gauge" in rtxt and "# TYPE er605_reboots_total counter" in rtxt,
+      "render() must write the boot time and the reboot counter")
+check("er605_reboots_total" not in poller.render(None, {"success": False, "duration": 1.0, "last_ok": None}, reboots=(n, boot)),
+      "a failed poll writes no reboot series")
+# The counter is restored from the ledger by a new process.
+led3.db.close()
+led3 = poller.Ledger(str(tmp / "ppp.db"))
+check(led3.reboot_info() == (1, boot), "the reboot counter and boot time are restored from the ledger")
+
+# First seen with a low uptime, with ledger evidence (an older ledger without a stored uptime but with a last poll).
+le = poller.Ledger(str(tmp / "evidence.db"))
+le.update(smp(base, 100, 10, hr=None))                                        # polled, no hrSystemUptime read
+ev = le.update(smp(base + 600, 200, 20, hr=120_00))                           # router up 120 s, last poll 600 s ago
+check(len(ev) == 1 and ev[0].startswith(f"router_reboot at={poller.iso(base + 480)} detected_at=") and "uptime_before_seconds" not in ev[0]
+      and "previous_poll=2026-11-27T08:00:00Z" in ev[0], f"low uptime since the last poll is a reboot: {ev}")
+check(le.db.execute("SELECT at, uptime_before FROM reboots").fetchall() == [(base + 480.0, None)], "uptime_before is NULL when unknown")
+check(not le.update(smp(base + 630, 210, 21, hr=150_00)), "the reboot is booked once")
+# A plain poll gap is not a reboot: the router has been up longer than the gap.
+lp = poller.Ledger(str(tmp / "pollgap.db"))
+lp.update(smp(base, 100, 10, hr=500_000_00))
+ev = lp.update(smp(base + 3600, 200, 20, hr=500_000_00 + 3600_00))
+check(not [l for l in ev if l.startswith("router_reboot")] and lp.db.execute("SELECT count(*) FROM reboots").fetchone()[0] == 0, f"a poll gap with continuing uptime is not a reboot: {ev}")
+ev = lp.update(smp(base + 7200, 300, 30, hr=500_000_00 + 7200_00 - 5_00))     # 5 s of clock jitter
+check(not [l for l in ev if l.startswith("router_reboot")], f"clock jitter inside the slack is not a reboot: {ev}")
+# The 32-bit hrSystemUptime wraps after about 497 days: that is not a reboot, a drop that is not the wrap still is.
+W = poller.UPTIME_WRAP
+lw = poller.Ledger(str(tmp / "wrap.db"))
+lw.update(smp(base, 100, 10, hr=W - 20_00))                                     # 20 s before the wrap
+ev = lw.update(smp(base + 30, 200, 20, hr=10_00))                               # 30 s later: 10 s after it
+check(not [l for l in ev if l.startswith("router_reboot")] and lw.db.execute("SELECT count(*) FROM reboots").fetchone()[0] == 0,
+      f"the 497 day counter wrap is not a reboot: {ev}")
+check(lw.reboot_info()[0] == 0, "the wrap leaves the reboot counter alone")
+ev = lw.update(smp(base + 60, 300, 30, hr=40_00))
+check(not [l for l in ev if l.startswith("router_reboot")], "polls after the wrap stay quiet")
+lw2 = poller.Ledger(str(tmp / "wrap2.db"))
+lw2.update(smp(base, 100, 10, hr=W - 20_00))
+ev = lw2.update(smp(base + 30, 200, 20, hr=W - 20_00 - 5_000))                  # a drop near 2^32 that is far too big for the wrap
+check(len([l for l in ev if l.startswith("router_reboot")]) == 1, f"a drop that is not the wrap near 2^32 is still a reboot: {ev}")
+lw3 = poller.Ledger(str(tmp / "wrap3.db"))
+lw3.update(smp(base, 100, 10, hr=300_000_00))
+ev = lw3.update(smp(base + 30, 200, 20, hr=10_00))                              # far from 2^32: a real reboot
+check(len([l for l in ev if l.startswith("router_reboot")]) == 1, f"a reboot far from the wrap is a reboot: {ev}")
+lw4 = poller.Ledger(str(tmp / "wrap4.db"))
+lw4.update(smp(base, 100, 10, hr=W - 20_00))
+ev = lw4.update(smp(base + 600, 200, 20, hr=500_00))                            # polls missed for 10 min, 500 s of uptime after the wrap: still the wrap
+check(not [l for l in ev if l.startswith("router_reboot")], f"the wrap after a poll gap is not a reboot: {ev}")
+
+# Without evidence nothing is a reboot: a ledger that never polled, or no hrSystemUptime at all.
+lf = poller.Ledger(str(tmp / "firstseen.db"))
+check(lf.update(smp(base, 100, 10, hr=30_00)) == [] and lf.reboot_info() == (0, base - 30.0), "the very first poll is a baseline, not a reboot")
+lh = poller.Ledger(str(tmp / "nohr.db"))
+lh.update(smp(base, 100, 10, hr=None))
+check(lh.update(smp(base + 900, 200, 20, hr=None)) == [] and lh.reboot_info() == (0, None), "no hrSystemUptime, no reboot and no boot time")
+
 # Finding 2: a poller gap is spread over the hours it covers, not piled into the current hour.
 lg = poller.Ledger(str(tmp / "gap.db"))
 lg.update(smp(ts(27, 1, 0, 0), 1000, 100))
@@ -431,6 +496,9 @@ check(sorted(ml.db.execute("SELECT hour, wan, download_bytes, upload_bytes, sour
       sorted((h, "wan1", d, u, src) for h, d, u, src in old_usage), "migration lost or changed usage rows, or did not mark them wan1")
 check(ml.db.execute("SELECT at, previous_session_seconds, wan FROM reconnects").fetchall() == [(1000.5, 3600.0, "wan1")], "migration lost reconnects")
 check(ml.db.execute("SELECT at FROM reboots").fetchall() == [(900.0,)], "migration lost reboots")
+check([r[1] for r in ml.db.execute("PRAGMA table_info(reboots)")] == ["id", "at", "detected_at", "uptime_before"]
+      and ml.db.execute("SELECT detected_at, uptime_before FROM reboots").fetchall() == [(None, None)],
+      "migration must add detected_at and uptime_before to an old reboots table")
 mst = ml.state()
 check(all(mst.get("wan1:" + k) == old_state[k] for k in ("ts", "wan_in", "wan_out", "pppoe_change", "pppoe_in", "pppoe_out", "pppoe_start"))
       and mst["uptime_cs"] == 10000 and mst["logged_through"] == ts(27, 7, 0) and "wan_in" not in mst, f"migration of the state keys wrong: {mst}")
@@ -639,12 +707,30 @@ for p in home["panels"]:
     if p["type"] != "row":
         check(p.get("description"), f"panel '{p['title']}' has no description")
 check([p["title"] for p in home["panels"] if p["type"] == "row"] ==
-      ["Overview", "Usage", "Quality", "Router", "WAN $wan", "Outages (30 days, Loki)", "History, 30 days (Loki)",
+      ["Overview", "Usage", "Quality", "Router", "Power and reboots", "WAN $wan", "Outages (30 days, Loki)", "History, 30 days (Loki)",
        "Monthly history (permanent)"], "dashboard rows changed")
 for old in ("WAN download now", "WAN upload now", "Downloaded, last 24 h", "Uploaded, last 24 h", "Poller last read",
             "Household WAN throughput (ER605 WAN1, eth1)", "Household vs t7920, download", "Household vs t7920, upload",
             "Daily volume", "WAN and LAN errors and discards"):
     check(old in {p["title"] for p in home["panels"]}, f"the old research dashboard's panel '{old}' is gone")
+pw = {p["title"]: p for p in home["panels"]}
+for title in ("Router reboots in range", "Probe gaps in range", "Router last booted", "Probe host last booted", "Router reboots and probe gaps", "Host uptime",
+              "Probe gaps (home)", "Power events, home (permanent)", "Router log (ER605 syslog, 30 days)"):
+    check(title in pw, f"the Power and reboots row lacks the panel '{title}'")
+check(pw["Router log (ER605 syslog, 30 days)"]["targets"][0]["expr"] == '{job="er605-syslog"}', "the router log panel queries the er605-syslog stream")
+check("empty until" in pw["Router log (ER605 syslog, 30 days)"]["description"], "the router log panel says it is empty until the stream is deployed")
+check("net.power_events" in pw["Power events, home (permanent)"]["targets"][0]["rawSql"] and pw["Power events, home (permanent)"]["datasource"]["uid"] == "net-history",
+      "the power events table reads net.power_events through the net-history datasource")
+check('^probe_gap ' in pw["Probe gaps (home)"]["targets"][0]["expr"] and 'unit="internet-probe.service"' in pw["Probe gaps (home)"]["targets"][0]["expr"],
+      "the probe gaps table selects the probe_gap journal lines like the outage table does")
+rp = pw["Router reboots and probe gaps"]
+check(rp["datasource"]["uid"] == "loki" and any("^router_reboot " in t["expr"] for t in rp["targets"]) and any("^probe_gap " in t["expr"] for t in rp["targets"])
+      and not any("changes(" in t["expr"] or "delta(" in t["expr"] for t in rp["targets"]) and "scrape" in rp["description"],
+      "the reboots panel counts the router_reboot and probe_gap journal lines (a reboot leaves a scrape hole that changes() misses) and says why")
+check("node_boot_time_seconds" in " ".join(t["expr"] for t in pw["Host uptime"]["targets"]) and "er605_uptime_seconds" in " ".join(t["expr"] for t in pw["Host uptime"]["targets"]),
+      "the host uptime panel graphs the node boot times and the router uptime")
+rows_y = {p["title"]: p["gridPos"]["y"] for p in home["panels"] if p["type"] == "row"}
+check(rows_y["Router"] < rows_y["Power and reboots"] < rows_y["WAN $wan"], "the Power and reboots row sits between Router and the WAN rows")
 written = set(poller.HELP)
 for name in ("home-isp.json", "internet-usage.json"):
     queried = set()
