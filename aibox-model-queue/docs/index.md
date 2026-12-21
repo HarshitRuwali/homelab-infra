@@ -113,6 +113,22 @@ Code (measured 2026-10-09). A missing `parameters` becomes
 `/_proxy/status` counts both kinds of fix in `tool_schema_keywords_dropped`
 (name kept for compatibility).
 
+## Model aliases
+
+`MODEL_PROXY_ALIASES` adds model names that the resident model answers with fixed
+settings. It is a JSON object: each key is an alias, each value the body fields forced
+onto the request. `model` is required and names the real model.
+
+```bash
+MODEL_PROXY_ALIASES='{"qwen3.8-27b-nothink": {"model": "qwen3.8-27b", "reasoning_effort": "none"}}'
+```
+
+The rewrite happens before the gate, so an alias shares the real model's batch and never
+queues as a different model. Forced fields replace what the client sent; when
+`reasoning_effort` is forced, a client's `reasoning` object is removed too. A value that
+is not valid JSON, or an entry without a `model`, stops the proxy at start. Aliases do
+not appear in `/v1/models`. `/_proxy/status` counts them in `alias_rewrites`.
+
 ## Install
 
 ```bash
@@ -189,13 +205,14 @@ Environment variables, set in the unit or in `~/.config/hermes-model-queue.env`:
 | `MODEL_PROXY_MAX_BODY_MB` | `32` | Largest request body accepted, in MiB; larger gets `413` |
 | `MODEL_PROXY_ACQUIRE_TIMEOUT` | `900` | Seconds a queued request waits before giving up |
 | `MODEL_PROXY_LOG` | `INFO` | Log level |
+| `MODEL_PROXY_ALIASES` | unset | JSON object of extra model names, see [Model aliases](#model-aliases) |
 
 ## Observability
 
 ```bash
 curl -s localhost:8099/_proxy/status
 # {"upstream":"http://10.10.50.122:8090","auth":false,"current_model":null,"active":0,"queued":[],
-#  "reasoning_off_translated":0,"reasoning_off_forwarded":0,"tool_schema_keywords_dropped":0}
+#  "reasoning_off_translated":0,"reasoning_off_forwarded":0,"tool_schema_keywords_dropped":0,"alias_rewrites":0}
 ```
 
 Journal: `journalctl --user -u hermes-model-queue`. A `switching box to <model>`
@@ -237,6 +254,7 @@ docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
 | File | Covers |
 |---|---|
 | `test_gate.py` | same-model concurrency, different-model serialization, no-downgrade, FIFO fairness |
+| `test_aliases.py` | alias map validation, forced fields, and that an alias shares the real model's batch |
 | `test_reasoning.py` | off-switch translation, as a unit and through the handler |
 | `test_schema.py` | schema cleaning, including a parameter named `pattern` surviving |
 | `test_disconnect.py` | client hang-up frees the slot and abandons the upstream |
