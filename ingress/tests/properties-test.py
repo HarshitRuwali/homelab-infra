@@ -210,6 +210,17 @@ def good_site(draw):
     return [name, access, f"https://{host}:{port}", draw(st.sampled_from(CA_FILES)).join(["ca=", ""]) + draw(st.sampled_from(["", ",sni=h"]))]
 
 
+# One faulty site line per common rejection reason; each opens a random file of its own below.
+FAULTS = {
+    "port": lambda name: f"{name} lan http://svc:65536",
+    "CA file": lambda name: f"{name} lan https://svc:443 ca=missing.pem",
+    "upstream": lambda name: f"{name} lan http://svc",
+    "fields": lambda name: f"{name} lan http://svc:80 - extra",
+    "control": lambda name: f"{name} lan http://svc:80 -\x01",
+    "duplicate": lambda name: "ingress lan http://svc:80",
+}
+
+
 @st.composite
 def sites_lines(draw):
     n = draw(st.integers(0, 4))
@@ -376,8 +387,10 @@ class RenderGrammar(unittest.TestCase):
                 "accepted_hosts_line"] + [f"reject:{k}" for k in REJECT_REASONS.values()]
         if FULL_RUN:  # the generator itself must reach the common outcomes too, not only the examples
             need += ["accepted"]
-            for k in ("accepted_site", "accepted_https_site", "accepted_hosts_line", "reject:control", "reject:duplicate",
-                      "reject:port", "reject:upstream", "reject:CA file", "reject:fields"):
+            # Only the common outcomes: render.sh stops at the first bad line and Hypothesis draws are
+            # correlated, so one rejection reason can be absent from a run by chance. Each reason has
+            # its own random files in test_each_fault_is_named_in_a_random_file instead.
+            for k in ("accepted_site", "accepted_https_site", "accepted_hosts_line", "rejected"):
                 assert cls.seen_random.get(k, 0) > 0, f"the generator itself never drew {k} (explicit examples aside): {cls.seen_random}"
         missing = [k for k in need if not s.get(k)]
         assert not missing, f"the random grammar test never produced {missing}: {s}"
@@ -445,6 +458,20 @@ class RenderGrammar(unittest.TestCase):
     def test_render_accepts_exactly_the_documented_grammar(self, s_lines, h_lines, s_nl, h_nl, explicit):
         # the explicit examples are counted apart, so the generator's own reach is what the guard sees
         self.agree(join(s_lines, s_nl), join(h_lines, h_nl), self.seen_example if explicit else self.seen_random)
+
+    def test_each_fault_is_named_in_a_random_file(self):
+        """Every common fault, opening a file whose other lines and hosts are random."""
+        for reason, line in FAULTS.items():
+            seen = {}
+
+            @settings(PROFILE, max_examples=max(1, EXAMPLES // 10))
+            @given(names_good, sites_lines(), hosts_lines())
+            def check(name, s_lines, h_lines):
+                self.agree(join([line(unique_name(name, "f", 0)), *s_lines], 0), join(h_lines, 0), seen)
+
+            with self.subTest(fault=reason):
+                check()
+                self.assertEqual(set(seen), {"rejected", f"reject:{reason}"}, seen)
 
     def test_every_near_miss_value_is_judged_like_the_model(self):
         """Exhaustive over a finite set of boundary values: one good line with one column replaced.
