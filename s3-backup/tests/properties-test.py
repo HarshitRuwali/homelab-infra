@@ -14,11 +14,11 @@ invariant the module relies on without stating it:
     maps to its own rclone comparison flag, and every other string is refused
     at config load.
   - dump completeness (bug: a truncated dump is valid gzip and valid SQL):
-    cuts of generated dumps (random bodies; mysqldump and pg_dump rows holding
-    marker-like words; a 3-database pg_dumpall) are rejected, except the
-    KNOWN_VIOLATIONS the current code still accepts, which fail the test once
-    fixed; a complete dump is accepted whatever trailer the dump tool appends
-    within the last 20 lines; verify_dump removes whatever it rejects.
+    every cut of generated dumps (random bodies; mysqldump and pg_dump rows
+    holding marker-like words; a 3-database pg_dumpall, checked as cluster
+    output) is rejected; a complete dump is accepted iff its marker line is
+    within the last 20 lines and only the tool's own trailer follows it;
+    verify_dump removes whatever it rejects.
   - prune_staging (bug: plain and legacy .gz dumps must age out together):
     against a model over random file sets and modification times.
   - docker rm -v (bug: scratch database volumes survived the drill): every
@@ -287,7 +287,7 @@ def body_lines(n):
 
 
 def trailers(k):
-    pool = ["", "\\unrestrict AbC123", "--", "", "SET x = 1;"]
+    pool = ["", "\\unrestrict AbC123", "--", ""]   # what the dump tools themselves append
     return [pool[i % len(pool)] for i in range(k)]
 
 
@@ -303,11 +303,11 @@ def write_dump(path, lines):
 
 
 with tempfile.TemporaryDirectory() as d:
-    def complete(path):
-        rc, out, err = bash('source "$LIB/common.sh"; dump_complete "$F" && echo yes || echo no', {"F": path})
+    def complete(path, want=""):
+        rc, out, err = bash('source "$LIB/common.sh"; dump_complete "$F" $W && echo yes || echo no', {"F": path, "W": want})
         return out.strip() == "yes"
 
-    # trailer length: the marker must be within the last 20 lines
+    # tool trailer length: the marker must be within the last 20 lines
     wrong = []
     for mark in (PG_MARK, MY_MARK):
         for k in range(0, 26):
@@ -316,7 +316,39 @@ with tempfile.TemporaryDirectory() as d:
                 write_dump(p, ["-- header"] + body_lines(60) + [mark] + trailers(k))
                 if complete(p) != (k <= 19):
                     wrong.append("%s, %d trailing lines, %s: got %s" % (mark[:22], k, ext, not (k <= 19)))
-    check("a complete dump is accepted iff its marker is within the last 20 lines (0..25 trailing lines, both formats, both tools)",
+    check("a complete dump is accepted iff its marker is within the last 20 lines (0..25 lines of tool trailer, both formats, both tools)",
+          not wrong, "\n".join(wrong[:6]))
+
+    # any line that is not tool trailer, anywhere after the marker, means the dump went on
+    script, n_foreign = ['source "$LIB/common.sh"'], 0
+    for foreign in ("SET x = 1;", "\\connect postgres", "x", "-- PostgreSQL database dump", "-- ", " ", "\\unrestrict"):
+        for k in (1, 2, 5, 19):
+            for at in range(k):
+                after = trailers(k)
+                after[at] = foreign
+                p = os.path.join(d, "f%d.sql" % n_foreign)
+                write_dump(p, ["-- header"] + body_lines(30) + [PG_MARK] + after)
+                script.append('dump_complete "%s" && echo "ACCEPTED %r at %d of %d"' % (p, foreign.strip("\\"), at, k))
+                n_foreign += 1
+    rc, out, err = bash("\n".join(script + ["echo DONE"]))
+    acc = [l for l in out.splitlines() if l.startswith("ACCEPTED")]
+    check("a marker followed by any line that is not tool trailer is refused (%d placements)" % n_foreign,
+          not acc and "DONE" in out, "\n".join(acc[:5]) or err)
+
+    # the four marker forms are whole lines; with "cluster" only the cluster marker ends the dump
+    forms = {"-- PostgreSQL database dump complete": False, PG_MARK: True, MY_MARK: False, "-- Dump completed": False}
+    wrong = []
+    p = os.path.join(d, "form.sql")
+    for mark, is_cluster in forms.items():
+        near = [(mark, True), (" " + mark, False), ("x " + mark, False), (mark.replace("complete", "complet"), False)]
+        if mark != MY_MARK:                                 # whatever follows "completed on " is the date
+            near.append((mark + "x", False))
+        for line, whole in near:
+            write_dump(p, ["-- header"] + body_lines(30) + [line])
+            for want, expect in (("", whole), ("cluster", whole and is_cluster)):
+                if complete(p, want) != expect:
+                    wrong.append("%r want=%r: expected %s" % (line, want, expect))
+    check("each of the %d marker forms counts only as a whole line, and \"cluster\" accepts only the cluster marker" % len(forms),
           not wrong, "\n".join(wrong[:6]))
 
     # every proper prefix of a dump, plain and gzipped-after-cutting, is refused
@@ -364,26 +396,13 @@ with tempfile.TemporaryDirectory() as d:
     check("a .gz cut at any of its %d proper byte offsets fails the integrity check" % len(raw), not acc, "\n".join(acc[:5]))
 
     # Realistic dump shapes with marker-like words in data rows, and a pg_dumpall of several databases.
-    # Every cut that leaves out the final marker must be refused. Cuts the current code wrongly accepts
-    # are KNOWN_VIOLATIONS: the check reports them, and fails once one is fixed so the entry gets removed.
+    # Every cut that leaves out the final marker must be refused. pg_dumpall output is checked with
+    # "cluster", as dump_immich_db does.
     REAL_MARKER = re.compile(r"^-- (PostgreSQL database (cluster )?dump complete|Dump completed)( on .*)?$")
     LOOSE = re.compile(r"dump complete|Dump completed on", re.I)
-    KNOWN_VIOLATIONS = [
-        {"id": "mysqldump-data-row",
-         "file": "bin/lib/common.sh dump_complete",
-         "what": "a mysqldump cut mid-table is accepted when one of the last 20 lines is a data row containing 'dump complete' "
-                 "(e.g. a file named 'Nightly DB dump complete.txt')",
-         "why": "the marker is searched with an unanchored grep -i over the last 20 lines, so row text counts as the marker"},
-        {"id": "pg-copy-data-row",
-         "file": "bin/lib/common.sh dump_complete",
-         "what": "a pg_dump / pg_dumpall COPY block cut after a row such as 'screenshot of pg dump complete.png' is accepted",
-         "why": "same unanchored match: COPY rows are plain text in the last 20 lines"},
-        {"id": "pg_dumpall-cut-after-database",
-         "file": "bin/lib/common.sh dump_complete",
-         "what": "a pg_dumpall cut inside a later database is accepted because an earlier database already ended with "
-                 "'-- PostgreSQL database dump complete'; the cluster marker is never required",
-         "why": "any per-database marker within the last 20 lines satisfies the check, for pg_dumpall output too"},
-    ]
+    DB_MARK = "-- PostgreSQL database dump complete"
+    check("dump_immich_db verifies its pg_dumpall output with \"cluster\"",
+          re.search(r"exec pg_dumpall\b(?:(?!^\}).)*^  verify_dump \"\$out\" \d+ cluster$", read("bin", "lib", "dumps.sh"), re.M | re.S) is not None)
     ROW_WORDS = {
         "mysql": ["Nightly DB dump complete.txt", "Dump completed on the 5th", "plain row"],
         "pgcopy": ["screenshot of pg dump complete.png", "report - dump complete", "plain row"],
@@ -416,55 +435,68 @@ with tempfile.TemporaryDirectory() as d:
         return L + ["", "\\unrestrict AbC123"], len(L) - 1
 
     def classify(name, prefix_lines):
-        """Which known class explains why the code accepts this cut, or None."""
+        """The fixed bug this cut would have triggered (a marker look-alike in the tail), or None."""
         tail = prefix_lines[-20:]
         if name == "pg_dumpall":
-            return "pg_dumpall-cut-after-database" if any(l == "-- PostgreSQL database dump complete" for l in tail) else None
+            return "pg_dumpall-cut-after-database" if DB_MARK in tail else None
         if name in ("mysql", "pgcopy") and any(LOOSE.search(l) and not REAL_MARKER.match(l) for l in tail):
             return "mysqldump-data-row" if name == "mysql" else "pg-copy-data-row"
         return None
 
-    sweep = {}   # shape -> (cut cases, accepted)
-    seen = {"cuts": 0, "row-text in the last 20 lines": 0, "after a per-database marker": 0, "near-miss rows in the last 20 lines": 0}
+    def ends_in_db_marker(lines):
+        """The cut ends in a per-database marker with nothing but tool trailer after it."""
+        rest = list(lines)
+        while rest and (rest[-1] in ("", "--") or rest[-1].startswith("\\unrestrict ")):
+            rest.pop()
+        return bool(rest) and rest[-1] == DB_MARK
+
+    seen = {"cuts": 0, "row-text in the last 20 lines": 0, "after a per-database marker": 0,
+            "right after a per-database marker": 0, "near-miss rows in the last 20 lines": 0}
     sd = os.path.join(d, "shapes")
     os.mkdir(sd)
     cases, script = {}, ['source "$LIB/common.sh"']
     for name in ROW_WORDS:
         lines, fin = shape(name)
+        want = "cluster" if name == "pg_dumpall" else ""
         write_dump(os.path.join(sd, name + "-whole.sql"), lines)
-        script.append('dump_complete "%s/%s-whole.sql" && echo "WHOLE %s"' % (sd, name, name))
+        script.append('dump_complete "%s/%s-whole.sql" %s && echo "WHOLE %s"' % (sd, name, want, name))
         for k in range(1, fin + 1):                         # every line boundary before the final marker
             for variant, text in (("line", lines[:k]), ("mid", lines[:k] + [lines[k][:7]])):
                 p = os.path.join(sd, "%s-%03d-%s.sql" % (name, k, variant))
                 with open(p, "w") as fh:
                     fh.write("\n".join(text) + ("\n" if variant == "line" else ""))
                 cases[p] = (name, text)
-                script.append('dump_complete "%s" && echo "ACCEPTED %s"' % (p, p))
+                script.append('dump_complete "%s" %s && echo "ACCEPTED %s"' % (p, want, p))
+                if name == "pg_dumpall":
+                    script.append('dump_complete "%s" && echo "PLAIN %s"' % (p, p))
+                    seen["right after a per-database marker"] += ends_in_db_marker(text)
                 seen["cuts"] += 1
                 tail = text[-20:]
                 seen["row-text in the last 20 lines"] += any(LOOSE.search(l) and not REAL_MARKER.match(l) for l in tail)
                 seen["near-miss rows in the last 20 lines"] += name == "nearmiss" and any(re.search(r"complete|dump", l, re.I) for l in tail)
-                seen["after a per-database marker"] += name == "pg_dumpall" and any(l == "-- PostgreSQL database dump complete" for l in tail)
-    rc, out, err = bash("\n".join(script))
+                seen["after a per-database marker"] += name == "pg_dumpall" and DB_MARK in tail
+    rc, out, err = bash("\n".join(script + ["echo DONE"]))
     whole_ok = {l.split()[1] for l in out.splitlines() if l.startswith("WHOLE")}
     accepted = [l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("ACCEPTED")]
+    plain = {l.split(" ", 1)[1] for l in out.splitlines() if l.startswith("PLAIN")}
     check("the generator reached every branch: %s" % ", ".join("%s=%d" % kv for kv in seen.items()),
-          all(v > 0 for v in seen.values()) and rc == 0, "%s\n%s" % (seen, err))
+          all(v > 0 for v in seen.values()) and "DONE" in out, "%s\n%s" % (seen, err))
     check("a whole dump of every shape (%s) is accepted" % ", ".join(ROW_WORDS), whole_ok == set(ROW_WORDS), sorted(whole_ok))
-    by_class, unexplained = {}, []
-    for p in accepted:
-        name, text = cases[p]
-        cls = classify(name, text)
-        if cls is None or cls not in {k["id"] for k in KNOWN_VIOLATIONS}:
-            unexplained.append("%s accepted although its marker is missing; last lines: %r" % (os.path.basename(p), text[-3:]))
-        else:
-            by_class.setdefault(cls, []).append(os.path.basename(p))
-    check("%d cuts of mysqldump, pg_dump COPY, near-miss rows and a 3-database pg_dumpall: every one is refused unless it is a KNOWN_VIOLATION"
-          % seen["cuts"], not unexplained, "\n".join(unexplained[:6]))
-    for kv in KNOWN_VIOLATIONS:
-        n = len(by_class.get(kv["id"], []))
-        check("KNOWN VIOLATION %s (%d cuts accepted), not fixed by this PR: %s | why: %s" % (kv["id"], n, kv["what"], kv["why"]),
-              n > 0, "no longer a violation: remove it from KNOWN_VIOLATIONS (%s)" % kv["file"])
+    check("%d cuts of mysqldump, pg_dump COPY, near-miss rows and a 3-database pg_dumpall: every one is refused" % seen["cuts"],
+          not accepted, "\n".join("%s accepted; last lines: %r" % (os.path.basename(p), cases[p][1][-3:]) for p in accepted[:6]))
+    for cls, what in (("mysqldump-data-row", "a mysqldump cut mid-table with 'dump complete' in a data row near the end"),
+                      ("pg-copy-data-row", "a COPY block cut after a row holding 'dump complete'"),
+                      ("pg_dumpall-cut-after-database", "a pg_dumpall cut after an earlier database's own marker")):
+        of_class = [p for p, c in cases.items() if classify(*c) == cls]
+        bad = [os.path.basename(p) for p in of_class if p in accepted]
+        check("%s is refused (%d cuts)" % (what, len(of_class)), of_class and not bad, bad[:6])
+    # Without "cluster" a per-database marker is a real end: only the tool's trailer may follow it.
+    want_plain = {p for p, (name, text) in cases.items() if name == "pg_dumpall" and ends_in_db_marker(text)}
+    check("without \"cluster\", a pg_dumpall cut is accepted only when it stops right after a database's marker (%d cuts), "
+          "which is why dump_immich_db requires the cluster marker" % len(want_plain),
+          bool(want_plain) and plain == want_plain,
+          "extra %s\nmissing %s" % (sorted(map(os.path.basename, plain - want_plain))[:5],
+                                    sorted(map(os.path.basename, want_plain - plain))[:5]))
 
     # verify_dump removes whatever it refuses and keeps what it accepts
     cases = {

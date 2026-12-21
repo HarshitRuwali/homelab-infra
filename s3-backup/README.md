@@ -90,8 +90,7 @@ exact `forget` arguments of `restic_retention` through a real restic against a
 real repository and asserts the exact set of snapshots that survive and that
 another host's and another tag's snapshots are untouched. It also checks the
 Immich comparison modes, that a dump cut off before its completion marker is
-refused (shapes whose cuts the current marker match still accepts are listed in
-the test as `KNOWN_VIOLATIONS`), staging pruning against a model, scratch
+refused, staging pruning against a model, scratch
 container cleanup, and cross-file invariants: the S3 lifecycle against the
 prefixes the code writes and never expiring the restic repository, systemd
 units against the scripts they start, strict shell mode, and the placeholders in
