@@ -259,7 +259,9 @@ finite set, so a pass covers every one of them. It covers:
   repeat it
 - dashboards: valid JSON, unique uids, refresh no faster than 30s, one host
   per host dashboard, and a host name that exists elsewhere in the repository
-  (nested dashboard folders included)
+  (nested dashboard folders included). The companion views listed in
+  `COMPANION_DASHBOARDS` (`t7920-power.json`, which reads the GPU power from the
+  `ubuntu-ai` guest) must show exactly their listed hosts
 - Compose: loopback port binds that do not collide, images pinned to a version
   tag (not `latest` or `main`), loopback `*_BIND` defaults in `.env.example`,
   every variable documented there, one Prometheus retention default in

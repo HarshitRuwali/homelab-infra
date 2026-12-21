@@ -29,6 +29,7 @@ Each check names the bug or implicit invariant it guards:
                 is excluded from the load rule, sid 2003068 does not page by itself
   label bug     a provisioned label value never holds a '$' (env expansion eats it)
   fix 425e324   a host dashboard filters on exactly one host, the one it is named for
+                (the companion views in COMPANION_DASHBOARDS show exactly their listed hosts)
   perf #40      no dashboard refreshes faster than 30s (read from the JSON, any indent)
 
 KNOWN_VIOLATIONS lists real defects in the shipped files that this test found and does
@@ -786,6 +787,16 @@ def host_literals(text):
     return HOST_MATCH.findall(text)
 
 
+# Host dashboards that are a second view of a machine and deliberately read more than one
+# host: path -> (exactly the hosts it shows, why). They do not count as any host's own
+# dashboard. An entry whose file is gone or whose hosts differ fails.
+COMPANION_DASHBOARDS = {
+    "servers/t7920-power.json": (
+        {"t7920", "ubuntu-ai"},
+        "t7920 power draw: its GPU is passed through to the ubuntu-ai guest, which exports the GPU watts"),
+}
+
+
 def dashboards():
     v, uids, hosts = [], {}, {}
     ds_ok = {"prometheus", "loki", "net-history", "${ds}", "-- Grafana --"}
@@ -827,12 +838,19 @@ def dashboards():
                 if op == "=~" and re.search(r"[|.*+?()\[\]]", val):
                     v.append(f"{rel}: host matcher =~\"{val}\" selects more than one host")
             lits = {val for _, val in pairs}
+            if rel in COMPANION_DASHBOARDS:
+                want = COMPANION_DASHBOARDS[rel][0]
+                if lits != want:
+                    v.append(f"{rel}: filters on hosts {sorted(lits)}, COMPANION_DASHBOARDS says {sorted(want)}")
+                continue
             if len(lits) != 1:
                 v.append(f"{rel}: filters on hosts {sorted(lits)}, expected exactly one")
             for h in lits:
                 if h in hosts:
                     v.append(f"{rel} and {hosts[h]} both show host {h}")
                 hosts[h] = rel
+    for rel in sorted(set(COMPANION_DASHBOARDS) - set(docs)):
+        v.append(f"{rel} is in COMPANION_DASHBOARDS but does not exist: remove it")
     return v
 
 
