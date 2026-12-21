@@ -42,4 +42,8 @@ RUN ln -s /usr/local/bin/python3 /usr/bin/python3
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
+# ansible-core ships no collections; ansible/tests/bastion-test.py syntax-checks
+# playbooks that use this one. Keep it inside the range in ansible/requirements.yml.
+RUN ansible-galaxy collection install ansible.posix:==2.2.2 -p /usr/share/ansible/collections
+
 WORKDIR /repo

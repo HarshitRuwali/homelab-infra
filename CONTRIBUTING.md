@@ -138,7 +138,8 @@ tests/run.sh --tier all --jobs 4          # fast and nightly tiers
 On a bare host the suites that need the module's tools, root or docker are
 reported as skipped. To run them as CI does, build the shared test image
 (`tests/image/`, Python 3.13 on Debian 13 with caddy, promtool, restic, dnsmasq,
-shellcheck, the docker CLI and the Python packages pinned) and run it as your own
+shellcheck, the docker CLI, the `ansible.posix` collection and the Python packages
+pinned) and run it as your own
 user with the checkout read-only:
 
 ```bash
