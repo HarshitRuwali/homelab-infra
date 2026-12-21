@@ -349,7 +349,7 @@ class Accounting(unittest.TestCase):
     def test_one_run_counts_each_flow_once_at_the_larger_twin(self, t):
         records, want, n_valid, kinds = t
         classify_traffic("one_run", kinds)
-        counters, pending, hourly, hosts, n, newest, done_to, stop = scan(records, 10 ** 9)
+        counters, pending, hourly, hosts, host_inet, host_hourly, n, newest, done_to, stop = scan(records, 10 ** 9)
         self.assertEqual(counters, want)
         self.assertEqual((n, stop, done_to), (n_valid, False, CUTOFF), "stale and future records must be ignored")
         by_pair = {}
@@ -357,6 +357,20 @@ class Accounting(unittest.TestCase):
             a = by_pair.setdefault(f"{s}|{d}", [0, 0, 0])
             a[:] = [a[i] + v[i] for i in range(3)]
         self.assertEqual(by_pair, want, "the hourly ledger must equal the counters")
+        internet, per_host, per_host_hourly = {}, {}, {}
+        for key, (b, p, _) in want.items():
+            s, d = key.split("|")
+            for seg, other, direction in ((s, d, "upload"), (d, s, "download")):
+                if other == "INTERNET" and seg in sf.INTERNAL_SEGMENTS:
+                    a = internet.setdefault(f"{seg}|{direction}", [0, 0])
+                    a[:] = [a[0] + b, a[1] + p]
+        for rows, out in (([(k.split("|"), v) for k, v in host_inet.items()], per_host),
+                          ([(k[1:], v) for k, v in host_hourly.items()], per_host_hourly)):
+            for (seg, _host, direction), v in rows:
+                a = out.setdefault(f"{seg}|{direction}", [0, 0])
+                a[:] = [a[0] + v[0], a[1] + v[1]]
+        self.assertEqual(per_host, internet, "the hosts of a segment must add up to its internet traffic")
+        self.assertEqual(per_host_hourly, internet, "the hourly host ledger must equal the host counters")
 
     @covers("capped", *TRAFFIC_KINDS, "split twin")
     @example(SPLIT_TWIN, 1)
@@ -389,7 +403,7 @@ class Accounting(unittest.TestCase):
     def test_a_second_is_never_split_between_two_runs(self, t):
         records, _, _, _ = t
         for cap in range(1, 5):
-            _, _, _, _, n, _, done_to, stop = scan(records, cap)
+            _, _, _, _, _, _, n, _, done_to, stop = scan(records, cap)
             if stop:
                 counted = {r["recv_sec"] for r in records if LAST_RECV < r["recv_sec"] <= done_to}
                 self.assertTrue(counted)
@@ -598,17 +612,24 @@ class Output(unittest.TestCase):
         self.assertEqual(unescape(e), v)
 
     @covers("textfile", "counters", "no counters", "interface with a quote or backslash", "no interface")
-    @example(counters={}, now=0, duration=0.0, lag=0, captured=['a"b', "c\\d"])
-    @example(counters={"LAN|DMZ": [1, 2, 3]}, now=1, duration=0.5, lag=7, captured=["vtnet1", 'x\\"y'])
+    @example(counters={}, hosts={}, now=0, duration=0.0, lag=0, captured=['a"b', "c\\d"])
+    @example(counters={"LAN|DMZ": [1, 2, 3]}, hosts={"LAN|10.0.0.1|upload": [5, 6], "LAN|10.0.0.1|download": [7, 8],
+                                                     f"LAN|{sf.HOST_OTHER}|upload": [9, 1]},
+             now=1, duration=0.5, lag=7, captured=["vtnet1", 'x\\"y'])
     @prop(counters=st.dictionaries(st.sampled_from(["LAN|DMZ", "TENANT|INTERNET", "HOME|LAN"]),
                                    st.tuples(st.integers(0, 10 ** 12), st.integers(0, 10 ** 9), st.integers(0, 10 ** 6)).map(list)),
+          hosts=st.dictionaries(st.builds("{}|{}|{}".format, st.sampled_from(["LAN", "DMZ"]),
+                                          st.sampled_from(["10.0.0.1", "10.0.0.2", "fd00::1", sf.HOST_OTHER]),
+                                          st.sampled_from(["upload", "download"])),
+                                st.tuples(st.integers(0, 10 ** 12), st.integers(0, 10 ** 9)).map(list)),
           now=st.integers(0, 10 ** 10), duration=st.floats(0, 600, allow_nan=False), lag=st.integers(0, 10 ** 6),
           captured=st.lists(st.text(st.characters(blacklist_categories=("Z", "C")), min_size=1, max_size=8), max_size=3,
                             unique=True))  # ngctl names are \S+
-    def test_textfile_is_valid_exposition_text_with_every_counter(self, counters, now, duration, lag, captured):
+    def test_textfile_is_valid_exposition_text_with_every_counter(self, counters, hosts, now, duration, lag, captured):
         seen("textfile", "counters" if counters else "no counters")
         seen("textfile", "interface with a quote or backslash" if any(c in n for n in captured for c in '"\\') else "no interface")
-        text = sf.render_prom({"counters": counters}, now, duration, lag, captured)
+        names = {"10.0.0.1": 'a"b\\c'}
+        text = sf.render_prom({"counters": counters, "host_internet": hosts}, now, duration, lag, captured, names)
         self.assertTrue(text.endswith("\n"))
         line_re = re.compile(r'^(# (HELP|TYPE) [a-z_]+ .+|[a-z_]+(\{([a-z_]+="([^"\\\n]|\\.)*"(,|(?=\})))*\})? -?[0-9]+(\.[0-9]+)?)$')
         for line in text.splitlines():
@@ -620,6 +641,14 @@ class Output(unittest.TestCase):
             want[("opnsense_segflow_bytes_total", labels)] = str(b)
             want[("opnsense_segflow_packets_total", labels)] = str(p)
             want[("opnsense_segflow_flows_total", labels)] = str(f)
+        for key, (b, p) in hosts.items():
+            seg, host, direction = key.split("|")
+            labels = (("direction", direction), ("host", host), ("name", names.get(host, "")), ("segment", seg))
+            want[("opnsense_segflow_host_internet_bytes_total", labels)] = str(b)
+            want[("opnsense_segflow_host_internet_packets_total", labels)] = str(p)
+        real = {tuple(k.split("|")[:2]) for k in hosts if k.split("|")[1] != sf.HOST_OTHER}
+        want[("opnsense_segflow_host_internet_hosts", ())] = str(len(real))
+        want[("opnsense_segflow_host_internet_capped", ())] = "1" if any(k.split("|")[1] == sf.HOST_OTHER for k in hosts) else "0"
         want[("opnsense_segflow_last_run_timestamp_seconds", ())] = str(now)
         want[("opnsense_segflow_run_duration_seconds", ())] = f"{duration:.3f}"
         want[("opnsense_segflow_lag_seconds", ())] = str(lag)
@@ -674,7 +703,7 @@ class State(unittest.TestCase):
             seen("state", "usable")
             self.assertTrue(p.exists(), "a usable state file must be kept")
             self.assertFalse((d / "state.json.bad").exists())
-            empty = {"version": 1, "last_recv": 0, "newest_recv": 0, "counters": {}, "pending": {}}
+            empty = {"version": 1, "last_recv": 0, "newest_recv": 0, "counters": {}, "pending": {}, "host_internet": {}}
             self.assertEqual(state, {**empty, **parsed}, "a usable state file is loaded as it is, with defaults for what it lacks")
         else:
             seen("state", "unusable")
