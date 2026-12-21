@@ -42,6 +42,17 @@ exactly one storage that accepts guest disks. Split them only after confirming
 the second pool advertises `images` and `rootdir`; a backup target does not, and
 the script will tell you so before it creates anything.
 
+The two VMs boot from the Debian cloud image (`CLOUD_IMAGE_URL`, cached in
+`CLOUD_IMAGE_CACHE`). It is fetched over https only (a redirect to plain http
+fails) and checked against the `SHA512SUMS` file Debian publishes next to it
+(`CLOUD_IMAGE_SUMS_URL`, derived from the image URL by default). A mismatch, or
+an image name that is not listed exactly once, stops the run and removes the
+partial file. A cached image is hashed again on every run and replaced if it no
+longer matches. The checksum list comes from the same https host, so it
+protects against corruption, a truncated transfer and a redirected fetch, not
+against a compromise of that host; the detached signature is not checked. A
+dry run downloads nothing.
+
 The script refuses to run anywhere that is not a Proxmox host, refuses to run as
 a non-root user, checks that each storage exists **and carries the content type
 it is being asked for**, refuses to start if the requested RAM exceeds what the
@@ -104,6 +115,31 @@ or in [`docs/`](docs/index.md):
 - [Operations](docs/operations/index.md), retention, sizing and maintenance
 - [Reference](docs/reference/index.md), guest specs, ports, licences
 - [Security](docs/security.md), this stack's own posture
+
+## Tests
+
+```bash
+./tests/run.sh                     # everything below
+python3 -I tests/config-test.py    # the installers, upgrade and provisioning scripts against shims, and the docs
+./tests/properties-test.sh         # Hypothesis properties: segflows, the Wazuh cleanup, _configure.py
+```
+
+`config-test.py` needs only python3, bash and curl (one check runs a real curl
+against a local server and fails, not skips, when curl is missing). It runs
+every installer script against shims that log each call and change nothing,
+and against a sandboxed copy of the system directories it writes to, so it
+checks what the scripts would do to a host: dry runs, the upgrade preflight and
+holds, agent group creation, HTTPS-only downloads (no wget without
+`--max-redirect=0`, the cloud image checksum check against a stubbed curl), and
+the guest table against the docs. Both test files list the defects they found
+in the shipped code in a `KNOWN_VIOLATIONS` table: each is reported on every
+run, and a check fails with "no longer a violation: remove it" once the code is
+fixed.
+`properties-test.sh` runs in a `python:3.12-slim` container (or a python3 that
+has `hypothesis` and `pyyaml`) and installs nothing on the host.
+`PROP_EXAMPLES=N` changes the example count; the draws are fixed, and
+`PROP_SEED=N` draws another set. `SECURITY_DIR_UNDER_TEST` points
+either test at another copy of the module, for example the code before a fix.
 
 ## Licences
 

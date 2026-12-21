@@ -227,7 +227,7 @@ ubuntu-dev; see [Routers and firewall](routers.md#internet-uptime) and
 | Home internet (ER605) | Download and upload rate, Downloaded and Uploaded in range, Daily usage, Hourly usage | the ER605 WAN port counters (`er605_if_octets_total{role="wan"}`, in is download, out is upload) |
 | Home internet per WAN | Daily usage per WAN, Household usage per WAN in range | `er605_if_octets_total{role="wan"}` joined to `er605_wan_info` on `interface`; with one WAN, or before the poller exports `er605_wan_info`, everything is `wan1` |
 | Who used how much | Homelab vs home internet, Homelab segments (bar gauge and table), Top 10 guests sent and received, Blr usage per client and per day, Mirror coverage, Mirror link speed, Mirror kernel drops in range, Active home devices, Home devices in range and daily usage, What is not measured | OPNsense per segment, the hypervisor's view per guest (the Guest Traffic queries), the Archer C5's Wi-Fi clients (the Router TPLink Blr queries), and `mirror_usage_*` from the ER605 port mirror per home device; Mirror coverage is mirror bytes over `er605_if_octets_total{role="wan"}` |
-| Monthly history (permanent) | Availability, Downtime, Outages per month; Household download and upload, usage per WAN, bytes per segment per month; Top 5 guests per month; Top home devices per month; Outage history | `net.monthly_internet`, `monthly_wan`, `monthly_segment`, `monthly_guest`, `monthly_client` (`router = 'er605-mirror'`) and `net.outage_events` (kinds `internet`, `path`, `wan`) |
+| Monthly history (permanent) | Availability, Downtime, Outages per month; Household download and upload, usage per WAN, bytes per segment per month; Top 5 guests per month; Top home devices per month; Outage history; Power events | `net.monthly_internet`, `monthly_wan`, `monthly_segment`, `monthly_guest`, `monthly_client` (`router = 'er605-mirror'`), `net.outage_events` (kinds `internet`, `path`, `wan`) and `net.power_events` (a router reboot plus a probe host boot within 10 minutes: a power cut) |
 
 Links at the top open [Router TPLink Blr](#router-tplink-blr),
 [Guest Traffic](#guest-traffic) and [Network](#network); each of those links
@@ -294,6 +294,36 @@ Links at the top open [Internet and Usage](#internet-and-usage),
     Beyond that, the firewall's ledger keeps hourly pair totals and the top
     host pairs per day for good: `segflows.py --report pairs|hosts|hour|day`.
 
+## OPNsense
+
+`uid: opnsense`: the OPNsense firewall (VM 100). Default range 24 hours. The
+`$segment` picker filters the Internet per VM row. Metrics come from the
+`os-node_exporter` plugin (job `opnsense-node`, which also carries the
+`segflows` counters) and `opnsense-exporter` (job `opnsense-api`) on the central
+Prometheus (7 days); logs from the firewall's syslog in Loki (30 days). See
+[Routers and firewall](routers.md#opnsense).
+
+| Row | Panels | Query intent |
+|---|---|---|
+| Overview | API exporter, Node exporter, Uptime, CPU, Memory, pf states, mbuf clusters, Services stopped, Internet out and in over the range, Blocked packets, TCP connections, ARP entries, Pending package updates, CPU and load, pf states | exporter health from `up{job=~"opnsense-(api\|node)"}`, never `opnsense_up` (always 0 on OPNsense 26.7); memory is active plus wired over the total; pf states and mbufs as a share of their limits |
+| Interfaces | Traffic in and out per interface, Bytes per interface in the selected range, Errors per interface | `opnsense_interfaces_*` per OPNsense interface label (WAN, LAN, TENANT, DMZ, LAB, LEASE) |
+| Internet per VM | Internet per VM in the selected range, Internet rate (top 10 VMs), Hourly internet per VM, Internet per segment | `opnsense_segflow_host_internet_bytes_total` per `host`, `name`, `segment` and `direction`: internet bytes per homelab VM before NAT |
+| Firewall | Blocked and passed packets per interface, Top blocked sources, Top blocked destinations | `opnsense_firewall_*_ipv4_*_packets` with `vtnetN` renamed to the segment; the top tables parse `{job="filterlog",action="block"}` |
+| DNS (Unbound) | Queries per client, Top queried names, Answers by code, Unbound uptime | Unbound's query log, `{job="unbound"}`, answered queries only |
+| Services, gateways and cron | Services, Gateways, Cron jobs, TCP connections by state, UDP and ICMP drops | the exporter's service, gateway and cron tables; gateway monitoring is off, so there is no RTT or loss |
+| Segments | Traffic between segments (top 10), segflows lag, Hosts accounted, Last segflows run | `opnsense_segflow_*`; every pair and the history are on [Inter-LAN](#inter-lan) |
+| Logs | Blocked by the firewall, Suricata, pfstats limit hits and bans | raw filterlog and Suricata lines; `{job="pfstats"} \| logfmt` for the limit counters |
+
+Links at the top open [Inter-LAN](#inter-lan), [Internet and Usage](#internet-and-usage)
+and [Suricata Alerts](#suricata-alerts).
+
+!!! info "Internet per VM starts on 2026-12-04"
+    The per-VM counters began when `segflows.py` gained them. Before that the
+    homelab is only visible as one client (`10.10.0.114`) on the home LAN
+    dashboards. The permanent hourly history per VM is on the firewall:
+    `segflows.py --report internet-hosts`. A VM with a static address and no
+    DHCP reservation or host override on the firewall has no name.
+
 ## Home ISP
 
 The household internet and the ER605 router behind it: usage, quality, router
@@ -311,6 +341,7 @@ rpi5 (`site="home"`), which sits behind the ER605 only. Metrics are in
 | Usage | Household WAN throughput, Hourly volume, Daily volume, Daily volume 30 days (ledger), Downloaded and Uploaded last 24 h, p95 and peak 1-minute rate, Household vs t7920, Homelab (OPNsense WAN) vs household, Homelab share | WAN counters `er605_if_octets_total{role="wan"}`; p95 and peak are `quantile_over_time` and `max_over_time` over a 1-minute rate subquery across the selected range; the 30-day bars come from the ledger's `usage` lines in Loki |
 | Quality | Round-trip time per target, Gateway round-trip time, Failed-round ratio, WAN and LAN errors and discards, PPPoE session age, PPPoE reconnects | probe latency and loss from rpi5, router error counters, and the PPPoE session sawtooth and reconnect bars |
 | Router | Router CPU per core, Router memory, Router uptime, Interface up or down, PPPoE session traffic | `er605_cpu_percent`, `er605_memory_bytes`, `er605_uptime_seconds`, `er605_if_up`, `er605_pppoe_octets_total` |
+| Power and reboots | Router reboots in range, Probe gaps in range, Router last booted, Probe host last booted, Router reboots and probe gaps, Host uptime, Probe gaps (home), Power events, home (permanent), Router log (ER605 syslog, 30 days) | tells a power cut from an ISP outage: `er605_reboots_total` and `er605_boot_time_seconds`, `internet_probe_gaps_total` and `internet_probe_host_boot_time_seconds{site="home"}`, and `node_boot_time_seconds` of t7920 and rpi5. A router reboot with a host boot at the same moment is a power cut (the probe stops then, so it shows as a gap, not an outage); a router reboot alone is a router restart or crash; an outage with neither is the ISP or the line. The reboots panel counts the `router_reboot` and `probe_gap` journal lines in Loki (a reboot leaves a hole in the scrape, so `changes()` on a boot-time metric misses most of them), the uptime panel shows boot times as uptime resets, the gaps table reads the `probe_gap` lines, the permanent table `net.power_events`. The router log reads `{job="er605-syslog"}`, a stream another change adds, and is empty until then |
 | Outages (30 days, Loki) | Internet outages (home), PPPoE reconnects, Outage events and blips, Router events | the `internet-probe.service` journal on rpi5, and the `pppoe_reconnect`, `router_reboot` and `poll_error` lines of the `er605-poll` container |
 | History, 30 days (Loki) | Downloaded and Uploaded in range (ledger), Hourly volume (ledger), Usage lines | the poller's hourly `usage` lines, for ranges beyond Prometheus's 7 days |
 | WAN `$wan` (one row per WAN) | WAN state, Downloaded, Uploaded, PPPoE reconnects, Path availability, WAN up or down, Path up or down, Throughput, Daily volume, PPPoE session age and reconnects, Path round-trip time and failures | the row repeats for each value of the `$wan` picker (from `er605_wan_info`; `wan1` alone while there is one WAN or before the poller exports it). Byte panels join `er605_if_octets_total{role="wan"}` to `er605_wan_info` on `interface`; path panels read `internet_probe_path_*` of the path named like the WAN and say "no path probe" until one is configured. The overview totals stay summed over all WANs |
@@ -525,6 +556,25 @@ the per-socket core temperature spread, a per-core table sorted hottest
 first, and the Dell SMM board, PCH and NVMe temperatures. See
 [Hardware sensors](../reference/metrics.md#hardware-sensors) for where each
 series comes from.
+
+`t7920-power.json` (`uid: host-t7920-power`, title **t7920 Power**) is a second
+t7920 view for power and energy:
+
+| Panel | Shows | Source |
+|---|---|---|
+| CPU Packages Now, GPU Now, Measured Now | current watts: both CPU sockets, the RTX A5000, and their sum plus DRAM | `rate(node_rapl_package_joules_total[2m])`, `nvidia_smi_power_draw_watts{host="ubuntu-ai"}` (the GPU is passed through to that guest) |
+| Energy, Last 24 h and Energy, Selected Range | measured kWh | `increase()` of the RAPL counters over the window, plus the GPU's average watts times the window |
+| CPU Busy, CPU Power vs CPU Busy | how package power follows load | `node_cpu_seconds_total{mode="idle"}` |
+| Power by Component | stacked watts per socket package, per socket DRAM, and the GPU | RAPL socket from `path` through `label_replace` |
+| Energy per Day | kWh per UTC day, CPU and DRAM against GPU | 1-day `increase()` |
+
+!!! warning "Measured is not the wall draw"
+    Nothing measures the whole machine: the Precision 7920 has no IPMI power
+    sensor and there is no metering plug. Disks, fans, the motherboard and the
+    power supply's loss are missing, so the wall figure is higher than
+    *Measured Now*. The RAPL counters need
+    [`alloy_rapl_group_read`](https://harshitruwali.github.io/homelab-infra/ansible/reference/variables/#collector);
+    see [CPU and DRAM power](../reference/metrics.md#cpu-and-dram-power-rapl).
 
 Add a new host's dashboard by copying an existing `servers/*.json`, replacing
 every `host="<name>"` and the `uid`/`title`, and re-running the JSON

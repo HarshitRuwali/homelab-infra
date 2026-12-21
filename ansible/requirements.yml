@@ -1,0 +1,16 @@
+---
+# Ansible collections the playbooks in this directory use. Debian's ansible-core
+# ships none, so the bastion installs them from here (roles/bastion, tag
+# packages). One entry per collection actually used:
+#
+#   ansible.posix   the profile_tasks callback in ansible.cfg, and
+#                   ansible.posix.authorized_key in roles/admin_keys and
+#                   roles/bastion
+#
+# On a controller that already has them (a full `pip install ansible`) nothing
+# needs doing. Install by hand with:
+#
+#   cd ansible && ansible-galaxy collection install -r requirements.yml
+collections:
+  - name: ansible.posix
+    version: ">=2.0.0,<3.0.0"

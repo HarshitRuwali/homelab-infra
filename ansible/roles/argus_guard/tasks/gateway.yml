@@ -1,0 +1,13 @@
+---
+# The cutover's system unit, installed only when asked for and never started
+# here: moving the gateway is the runbook in docs/fleet/argus-guard.md.
+
+- name: Install the gateway unit (not enabled, not started)
+  ansible.builtin.template:
+    src: hermes-gateway-argus.service.j2
+    dest: "{{ argus_guard_gateway_unit_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+  when: argus_guard_gateway_unit | bool

@@ -1,0 +1,18 @@
+---
+# Extra variables for a run that starts ON the bastion:
+#
+#   ansible-playbook playbooks/<x>.yml -e @extra-vars/from-bastion.yml
+#
+# 1. lan_use_jump_host: false. The lan_guests group and the central group both
+#    jump through lan_jump_host (ubuntu-dev) by default
+#    (group_vars/lan_guests, group_vars/central read this one variable). From the
+#    bastion that jump is wrong twice over: the bastion's firewall allows ssh only
+#    to the fleet addresses, never to a workstation, and the keys it holds are
+#    `restrict`ed to the bastion as a source. The bastion reaches those hosts
+#    directly, through the routes the bastion role sets up.
+# 2. ansible_ssh_private_key_file empty. The inventory names the controller's own
+#    key; the bastion has none of that name. With it empty Ansible passes no -i,
+#    and ~/.ssh/config (written by the bastion role) picks each host's group key
+#    (IdentitiesOnly is set in ansible.cfg and in that file).
+lan_use_jump_host: false
+ansible_ssh_private_key_file: ""
