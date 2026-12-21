@@ -1,4 +1,5 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>homelab-infra docs</title>
@@ -7,7 +8,10 @@
   Deliberately a single static file with no build step and no dependencies: it
   only has to link onward to the MkDocs sites, and giving it another theme
   install would be waste. It is copied to site/index.html by
-  .github/workflows/deploy-docs.yml.
+  .github/workflows/deploy-docs.yml. The map, the roadmap and the text outline
+  are all drawn by the small script below from one embedded JSON model
+  (#homelab-model), so the page needs no other file at runtime and no fetch.
+  tests/docs-landing-test.py checks the model and the links.
 
   The palette below mirrors mkdocs-material's `indigo` primary in its `default`
   and `slate` colour schemes, which is what every site here is configured with.
@@ -19,34 +23,212 @@
     color-scheme: light dark;
     --fg:rgba(0,0,0,.87); --muted:rgba(0,0,0,.54); --bg:#fff; --card:#fff;
     --line:rgba(0,0,0,.12); --primary:#3f51b5;
+    --k-zone-f:#e8eaf6;     --k-zone-s:#3f51b5;
+    --k-external-f:#fff3e0; --k-external-s:#d98414;
+    --k-device-f:#e0f2f1;   --k-device-s:#26a69a;
+    --k-host-f:#c5cae9;     --k-host-s:#303f9f;
+    --k-guest-f:#f3f4fb;    --k-guest-s:#7986cb;
+    --k-segment-f:#ede7f6;  --k-segment-s:#7e57c2;
+    --soft:rgba(63,81,181,.07);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --fg:hsla(232,75%,95%,1); --muted:hsla(232,15%,75%,1);
       --bg:hsla(232,15%,21%,1); --card:hsla(232,15%,24%,1);
       --line:hsla(232,15%,32%,1); --primary:#9fa8da;
+      --k-zone-f:rgba(159,168,218,.2);    --k-zone-s:#9fa8da;
+      --k-external-f:rgba(255,183,77,.16); --k-external-s:#e0a34a;
+      --k-device-f:rgba(77,182,172,.18);  --k-device-s:#4db6ac;
+      --k-host-f:rgba(121,134,203,.38);   --k-host-s:#9fa8da;
+      --k-guest-f:rgba(255,255,255,.06);  --k-guest-s:#7f8bc4;
+      --k-segment-f:rgba(179,157,219,.2); --k-segment-s:#b39ddb;
+      --soft:rgba(159,168,218,.1);
     }
   }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior:auto; } }
+  [hidden] { display:none !important; }
   body { margin:0; background:var(--bg); color:var(--fg);
          font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
-  main { max-width:44rem; margin:0 auto; padding:4rem 1.5rem; }
+  main { max-width:72rem; margin:0 auto; padding:3rem 1.25rem 4rem; }
   h1 { font-size:1.75rem; margin:0 0 .5rem; letter-spacing:-.02em; }
-  p.lede { color:var(--muted); margin:0 0 2.5rem; }
-  a.card { display:block; padding:1.15rem 1.35rem; margin-bottom:.85rem; background:var(--card);
+  h2 { font-size:1.3rem; margin:3rem 0 .35rem; letter-spacing:-.01em; scroll-margin-top:1rem; }
+  h3 { font-size:1.05rem; margin:0 0 .25rem; }
+  p.lede { color:var(--muted); margin:0 0 1rem; max-width:44rem; }
+  p.sub { color:var(--muted); margin:0 0 1rem; font-size:.95rem; }
+  a { color:var(--primary); }
+  nav.top { display:flex; gap:.5rem; flex-wrap:wrap; margin-bottom:.5rem; }
+  nav.top a { padding:.25rem .8rem; border:1px solid var(--line); border-radius:999px;
+              text-decoration:none; font-size:.9rem; }
+  nav.top a:hover { border-color:var(--primary); }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.85em; }
+  button { font:inherit; color:inherit; }
+
+  /* Map toolbar */
+  .toolbar { display:flex; flex-wrap:wrap; gap:.5rem 1rem; align-items:center; margin-bottom:.6rem; }
+  .group { display:flex; gap:.35rem; flex-wrap:wrap; align-items:center; }
+  .btn { background:var(--card); border:1px solid var(--line); border-radius:8px;
+         padding:.3rem .75rem; font-size:.9rem; cursor:pointer; line-height:1.4; }
+  .btn:hover { border-color:var(--primary); }
+  .btn[aria-selected="true"] { background:var(--primary); border-color:var(--primary); color:var(--bg); font-weight:600; }
+  .btn.icon { min-width:2.1rem; padding:.3rem .5rem; font-weight:600; }
+  .btn:focus-visible, .chip:focus-visible, .flow-item:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+
+  .chips { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.6rem; }
+  .chip { display:inline-flex; align-items:center; gap:.4rem; background:var(--card);
+          border:1px solid var(--line); border-radius:999px; padding:.15rem .7rem;
+          font-size:.85rem; cursor:pointer; }
+  .chip[aria-pressed="false"] { opacity:.45; }
+  .chip:hover { border-color:var(--primary); }
+  .chip.static { cursor:default; opacity:1; }
+  .chip.static:hover { border-color:var(--line); }
+  .dot { width:.7rem; height:.7rem; border-radius:50%; display:inline-block; flex:none; }
+  .sw { width:.9rem; height:.6rem; border-radius:3px; display:inline-block; border:1.5px solid; flex:none; }
+
+  /* Canvas and detail panel */
+  .mapwrap { display:grid; gap:1rem; grid-template-columns:minmax(0,1fr); }
+  @media (min-width: 62rem) { .mapwrap { grid-template-columns:minmax(0,1fr) 19rem; } }
+  .canvas { border:1px solid var(--line); border-radius:10px; background:var(--card); overflow:hidden; }
+  svg#map-canvas { display:block; width:100%; height:clamp(340px,66vh,760px); touch-action:none;
+            cursor:grab; user-select:none; -webkit-user-select:none; }
+  svg#map-canvas.dragging { cursor:grabbing; }
+  svg#map-canvas:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
+  .panel { border:1px solid var(--line); border-radius:10px; background:var(--card);
+           padding:1rem 1.1rem; font-size:.93rem; align-self:start; max-height:76vh; overflow:auto; }
+  .panel .empty { color:var(--muted); margin:0; }
+  .panel p { margin:.4rem 0; }
+  .panel h4 { margin:.9rem 0 .2rem; font-size:.8rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  .panel ul { list-style:none; margin:0; padding:0; }
+  .crumbs, .kind { color:var(--muted); font-size:.85rem; }
+  .flow-item { display:flex; gap:.5rem; align-items:baseline; width:100%; text-align:left;
+               background:none; border:0; border-radius:6px; padding:.25rem .3rem; cursor:pointer; }
+  .flow-item:hover { background:var(--soft); }
+  .flow-item .dot { transform:translateY(.05rem); }
+  .flow-item small { color:var(--muted); display:block; }
+  .docs { display:inline-block; margin-top:.6rem; }
+
+  /* SVG content */
+  .node { cursor:pointer; outline:none; }
+  .node text { font-size:13px; fill:var(--fg); pointer-events:none; }
+  .node .bgr { fill:var(--bg); }
+  .node .box { fill:var(--f); stroke:var(--s); stroke-width:1.5; }
+  .node.k-zone .box, .node.k-host .box { stroke-width:2; }
+  .node.k-zone text, .node.k-host text { font-weight:600; }
+  .node:hover .box { stroke-width:3; }
+  .node:focus-visible .box { stroke:var(--primary); stroke-width:3.5; stroke-dasharray:none; }
+  .node:focus-visible .ring { stroke:var(--primary); }
+  .node .ring { fill:none; stroke:transparent; stroke-width:2; }
+  .node.sel .box { stroke-width:3.5; stroke:var(--primary); }
+  .node.dim { opacity:.25; }
+  .k-zone { --f:var(--k-zone-f); --s:var(--k-zone-s); }
+  .k-external { --f:var(--k-external-f); --s:var(--k-external-s); }
+  .k-device { --f:var(--k-device-f); --s:var(--k-device-s); }
+  .k-host { --f:var(--k-host-f); --s:var(--k-host-s); }
+  .k-guest { --f:var(--k-guest-f); --s:var(--k-guest-s); }
+  .k-segment { --f:var(--k-segment-f); --s:var(--k-segment-s); }
+  .tg circle { fill:var(--bg); stroke:var(--s); stroke-width:1.5; }
+  .tg text { font-size:14px; font-weight:700; text-anchor:middle; }
+  .link { fill:none; stroke:var(--line); stroke-width:1.6; }
+  .edge .line { fill:none; stroke-width:1.8; stroke:var(--c, var(--muted)); }
+  .edge .hit { fill:none; stroke:transparent; stroke-width:12; pointer-events:stroke; }
+  .edge.dim { opacity:.1; }
+  .edge.hl .line, .edge:hover .line { stroke-width:3; }
+  .edge.off { display:none; }
+  .elabel { font-size:11px; fill:var(--fg); text-anchor:middle; opacity:0; pointer-events:none;
+            paint-order:stroke; stroke:var(--card); stroke-width:4px; stroke-linejoin:round; }
+  svg.labels .elabel, .edge.hl .elabel, .edge:hover .elabel { opacity:1; }
+
+  details.outline { margin-top:1rem; border:1px solid var(--line); border-radius:10px; padding:.6rem 1rem; }
+  details.outline summary { cursor:pointer; font-weight:600; }
+  details.outline ul { margin:.2rem 0; padding-left:1.2rem; }
+  details.outline ul.tree { padding-left:0; list-style:none; }
+  details.outline ul.tree ul { list-style:disc; }
+  details.outline li span { color:var(--muted); }
+  details.outline h3 { margin-top:1rem; }
+
+  /* Roadmap */
+  .board { display:grid; gap:1rem; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:start; margin-top:.8rem; }
+  @media (max-width: 62rem) { .board { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (max-width: 38rem) { .board { grid-template-columns:minmax(0,1fr); } }
+  .col { background:var(--soft); border-radius:10px; padding:.75rem; }
+  .col h3 { display:flex; justify-content:space-between; font-size:.95rem; margin:0 0 .6rem; }
+  .col h3 span { color:var(--muted); font-weight:400; }
+  .col.shipped h3 { color:#2e7d32; } .col.in-progress h3 { color:var(--primary); }
+  @media (prefers-color-scheme: dark) { .col.shipped h3 { color:#81c784; } }
+  .rcard { background:var(--card); border:1px solid var(--line); border-radius:8px;
+           padding:.65rem .8rem; margin-bottom:.6rem; font-size:.9rem; }
+  .rcard strong { display:block; line-height:1.35; margin-bottom:.2rem; }
+  .rcard p { margin:0; color:var(--muted); }
+  .tag { display:inline-block; margin-top:.45rem; font-size:.75rem; padding:0 .55rem; border-radius:999px;
+         border:1px solid var(--line); text-decoration:none; }
+  .tag:hover { border-color:var(--primary); }
+
+  /* Module cards */
+  .cards { display:grid; gap:.85rem; grid-template-columns:repeat(auto-fill,minmax(min(100%,19rem),1fr)); margin-top:.8rem; }
+  a.card { display:block; padding:1.15rem 1.35rem; background:var(--card);
            border:1px solid var(--line); border-radius:10px; text-decoration:none; color:inherit;
            transition:border-color .15s, box-shadow .15s; }
   a.card:hover { border-color:var(--primary); box-shadow:0 1px 6px rgba(0,0,0,.12); }
   a.card strong { display:block; font-size:1.05rem; }
   a.card:hover strong { color:var(--primary); }
   a.card span { color:var(--muted); font-size:.925rem; }
-  footer { margin-top:2.5rem; color:var(--muted); font-size:.9rem; }
+  footer { margin-top:3rem; color:var(--muted); font-size:.9rem; }
   footer a { color:var(--primary); }
-  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.85em; }
 </style>
 <main>
-  <h1>homelab-infra</h1>
-  <p class="lede">Documentation for the stacks in this repository.</p>
+  <header>
+    <h1>homelab-infra</h1>
+    <p class="lede">A Proxmox homelab managed as code: what runs where, how data moves, and what is next.</p>
+    <nav class="top" aria-label="On this page">
+      <a href="#map">Map</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="#modules">Modules</a>
+    </nav>
+  </header>
 
+  <section aria-labelledby="map-h">
+    <h2 id="map" tabindex="-1"><span id="map-h">Map</span></h2>
+    <p class="sub">Drag to pan, scroll or pinch to zoom, arrow keys to pan, + and - to zoom, 0 to fit.</p>
+    <noscript><p>The interactive map needs JavaScript. Without it, read the <a href="https://github.com/HarshitRuwali/homelab-infra#readme">README</a> on GitHub, or go straight to the <a href="#modules">module docs</a>.</p></noscript>
+    <div class="toolbar" id="toolbar" hidden>
+      <div class="group" role="tablist" aria-label="Map view">
+        <button class="btn" role="tab" id="tab-tree" aria-selected="true" type="button">Hierarchy</button>
+        <button class="btn" role="tab" id="tab-flow" aria-selected="false" type="button">Data flows</button>
+      </div>
+      <div class="group" role="group" aria-label="Zoom">
+        <button class="btn icon" id="zin" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+        <button class="btn icon" id="zout" type="button" aria-label="Zoom out" title="Zoom out">-</button>
+        <button class="btn" id="fit" type="button" title="Reset the view">Fit</button>
+      </div>
+      <div class="group" id="treebtns" role="group" aria-label="Hierarchy">
+        <button class="btn" id="expand" type="button">Expand all</button>
+        <button class="btn" id="collapse" type="button">Collapse all</button>
+      </div>
+    </div>
+    <div class="chips" id="legend" aria-label="Legend" hidden></div>
+    <div class="mapwrap" id="mapwrap" hidden>
+      <div class="canvas">
+        <svg id="map-canvas" tabindex="0" role="application" aria-label="Interactive map of the homelab"><g id="world"></g></svg>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </div>
+    <details class="outline" id="outline" hidden>
+      <summary>Text outline</summary>
+      <div id="outline-body"></div>
+    </details>
+  </section>
+
+  <section aria-labelledby="roadmap-h">
+    <h2 id="roadmap" tabindex="-1"><span id="roadmap-h">Roadmap</span></h2>
+    <p class="sub">What is built, what is under way, and what comes next.</p>
+    <div class="board" id="board"></div>
+  </section>
+
+  <section aria-labelledby="modules-h">
+    <h2 id="modules" tabindex="-1"><span id="modules-h">Modules</span></h2>
+    <p class="sub">Each module has its own documentation site.</p>
+    <div class="cards">
   <a class="card" href="monitoring/">
     <strong>Monitoring</strong>
     <span>Central Grafana, Prometheus, Loki and Alloy: what is collected, what
@@ -102,6 +284,8 @@
     <span>HTTPS names under .lan for web UIs on the LAN and the tailnet: Caddy
     with its own CA and two dnsmasq instances in one small LXC.</span>
   </a>
+    </div>
+  </section>
 
   <footer>
     <a href="https://github.com/HarshitRuwali/homelab-infra">Source on GitHub</a>.
@@ -109,3 +293,1078 @@
     README with a quick start.
   </footer>
 </main>
+
+<script type="application/json" id="homelab-model">
+{
+ "modules": {
+  "monitoring": "monitoring/",
+  "ansible": "ansible/",
+  "memory": "memory/",
+  "s3-backup": "s3-backup/",
+  "aibox-model-queue": "aibox-model-queue/",
+  "security": "security/",
+  "vault-viewer": "vault-viewer/",
+  "media": "media/",
+  "ingress": "ingress/"
+ },
+ "nodes": [
+  {
+   "id": "internet",
+   "label": "Internet",
+   "kind": "zone",
+   "desc": "Everything outside the house: the ISP, public tunnels, the tailnet coordination service and the off-site backup bucket."
+  },
+  {
+   "id": "isp",
+   "parent": "internet",
+   "label": "ISP uplink",
+   "kind": "external",
+   "desc": "The home broadband line."
+  },
+  {
+   "id": "cloudflare",
+   "parent": "internet",
+   "label": "Cloudflare tunnels",
+   "kind": "external",
+   "module": "media",
+   "desc": "Outbound-only tunnels that publish remote Plex, the blog and the Matrix homeserver without opening an inbound port."
+  },
+  {
+   "id": "tailnet",
+   "parent": "internet",
+   "label": "Tailscale tailnet",
+   "kind": "external",
+   "desc": "Overlay network for remote access. Machines carry role tags, and each tag may reach only what that role needs."
+  },
+  {
+   "id": "s3",
+   "parent": "internet",
+   "label": "Amazon S3",
+   "kind": "external",
+   "module": "s3-backup",
+   "desc": "Off-site copy of the photo library and the file cloud."
+  },
+  {
+   "id": "home",
+   "label": "Home network",
+   "kind": "zone",
+   "desc": "The house LAN behind the home router: the hypervisor, two Raspberry Pis and personal devices."
+  },
+  {
+   "id": "router",
+   "parent": "home",
+   "label": "Home router",
+   "kind": "device",
+   "module": "monitoring",
+   "desc": "TP-Link ER605 gateway for the home LAN. Its counters and syslog feed the network dashboards."
+  },
+  {
+   "id": "rpi5",
+   "parent": "home",
+   "label": "rpi5",
+   "kind": "device",
+   "module": "ansible",
+   "desc": "Raspberry Pi 5: the blog and the internet-uptime probe."
+  },
+  {
+   "id": "rpi4b",
+   "parent": "home",
+   "label": "rpi4b",
+   "kind": "device",
+   "module": "ansible",
+   "desc": "Raspberry Pi 4: a small always-on helper, planned as the hypervisor's out-of-band console."
+  },
+  {
+   "id": "clients",
+   "parent": "home",
+   "label": "Personal devices",
+   "kind": "device",
+   "desc": "Laptops and phones. They reach the web UIs through .lan names at home and through the tailnet away from it."
+  },
+  {
+   "id": "t7920",
+   "parent": "home",
+   "label": "t7920 hypervisor",
+   "kind": "host",
+   "module": "monitoring",
+   "desc": "Dell Precision 7920 running Proxmox VE: two Xeon sockets, an RTX A5000 passed through to the AI box. Every guest below runs here. Fans, temperatures and power have their own dashboards."
+  },
+  {
+   "id": "opnsense",
+   "parent": "t7920",
+   "label": "OPNsense firewall",
+   "kind": "guest",
+   "module": "security",
+   "desc": "Router and firewall for every inside segment, with Suricata IDS and NetFlow capture. Its logs go to Loki."
+  },
+  {
+   "id": "seg-lan",
+   "parent": "t7920",
+   "label": "Infrastructure (home LAN)",
+   "kind": "segment",
+   "desc": "Trusted infrastructure guests."
+  },
+  {
+   "id": "monitor",
+   "parent": "seg-lan",
+   "label": "monitor-lxc",
+   "kind": "guest",
+   "module": "monitoring",
+   "desc": "Central Prometheus, Loki and Grafana, plus the Alloy ingest endpoint every host pushes to."
+  },
+  {
+   "id": "bastion",
+   "parent": "seg-lan",
+   "label": "bastion",
+   "kind": "guest",
+   "module": "ansible",
+   "desc": "Admin jump host. Ansible runs from here, with one key per host group."
+  },
+  {
+   "id": "ingress",
+   "parent": "seg-lan",
+   "label": "ingress",
+   "kind": "guest",
+   "module": "ingress",
+   "desc": "Caddy with its own CA and dnsmasq: HTTPS .lan names for every web UI."
+  },
+  {
+   "id": "tsrouter",
+   "parent": "seg-lan",
+   "label": "tailscale-router",
+   "kind": "guest",
+   "desc": "Tailscale subnet router and exit node for the home LAN."
+  },
+  {
+   "id": "wazuh",
+   "parent": "seg-lan",
+   "label": "sec-wazuh",
+   "kind": "guest",
+   "module": "security",
+   "desc": "Wazuh manager, indexer and dashboard: file integrity, log analysis and agent events from the fleet."
+  },
+  {
+   "id": "secdns",
+   "parent": "seg-lan",
+   "label": "sec-dns",
+   "kind": "guest",
+   "module": "security",
+   "desc": "AdGuard Home: filtering DNS resolver."
+  },
+  {
+   "id": "seg-sandbox",
+   "parent": "t7920",
+   "label": "Sandbox",
+   "kind": "segment",
+   "desc": "Own VMs that may not reach the home LAN."
+  },
+  {
+   "id": "aibox",
+   "parent": "seg-sandbox",
+   "label": "ubuntu-ai (AI box)",
+   "kind": "guest",
+   "module": "aibox-model-queue",
+   "desc": "The GPU VM: llama.cpp serving the local chat model and an embeddings model, plus Immich's machine-learning container."
+  },
+  {
+   "id": "dev",
+   "parent": "seg-sandbox",
+   "label": "ubuntu-dev",
+   "kind": "guest",
+   "module": "vault-viewer",
+   "desc": "Development workstation: coding agents, the model-queue proxy in front of the AI box, the vault viewer and the router pollers."
+  },
+  {
+   "id": "memory",
+   "parent": "seg-sandbox",
+   "label": "memory",
+   "kind": "guest",
+   "module": "memory",
+   "desc": "PostgreSQL, Qdrant and Redis for the semantic memory service."
+  },
+  {
+   "id": "memoryapi",
+   "parent": "seg-sandbox",
+   "label": "memory-api",
+   "kind": "guest",
+   "module": "memory",
+   "desc": "The open-memory FastAPI service and its MCP server for coding agents."
+  },
+  {
+   "id": "seg-dmz",
+   "parent": "t7920",
+   "label": "DMZ",
+   "kind": "segment",
+   "desc": "Internet-facing services, held apart from everything else."
+  },
+  {
+   "id": "cloud",
+   "parent": "seg-dmz",
+   "label": "cloud-services",
+   "kind": "guest",
+   "module": "media",
+   "desc": "Nextcloud, Immich, Plex and qBittorrent behind a ProtonVPN WireGuard tunnel. Runs the nightly S3 backup."
+  },
+  {
+   "id": "matrix",
+   "parent": "seg-dmz",
+   "label": "matrix",
+   "kind": "guest",
+   "module": "monitoring",
+   "desc": "Synapse homeserver. Grafana alerts land in a Matrix room here."
+  },
+  {
+   "id": "seg-tenants",
+   "parent": "t7920",
+   "label": "Work and leased VMs",
+   "kind": "segment",
+   "desc": "Hostile by assumption: firewalled per VM on the hypervisor and at OPNsense, every flow and DNS lookup logged, IDS on the segment."
+  },
+  {
+   "id": "workvms",
+   "parent": "seg-tenants",
+   "label": "Work VMs",
+   "kind": "guest",
+   "desc": "Isolated desktops and dev boxes used for work, created from cloud-init templates."
+  },
+  {
+   "id": "leasevms",
+   "parent": "seg-tenants",
+   "label": "Leased VMs",
+   "kind": "guest",
+   "desc": "VMs lent to other people, on a segment of their own."
+  },
+  {
+   "id": "seg-lab",
+   "parent": "t7920",
+   "label": "Lab",
+   "kind": "segment",
+   "desc": "Contained segment for experiments."
+  }
+ ],
+ "flowTypes": {
+  "telemetry": {
+   "label": "Metrics and logs",
+   "module": "monitoring",
+   "note": "Every fleet host runs Alloy; the map draws a representative few."
+  },
+  "firewall": {
+   "label": "Firewall and IDS logs",
+   "module": "security"
+  },
+  "alerts": {
+   "label": "Alerts",
+   "module": "monitoring"
+  },
+  "security": {
+   "label": "Security agent events",
+   "module": "security",
+   "note": "Every fleet host runs a Wazuh agent; the map draws a representative few."
+  },
+  "config": {
+   "label": "Configuration (Ansible)",
+   "module": "ansible",
+   "note": "Ansible reaches every fleet host from the bastion; the map draws a representative few."
+  },
+  "backup": {
+   "label": "Backups",
+   "module": "s3-backup"
+  },
+  "ai": {
+   "label": "AI inference",
+   "module": "aibox-model-queue"
+  },
+  "memory": {
+   "label": "Agent memory",
+   "module": "memory"
+  },
+  "access": {
+   "label": "User access",
+   "module": "ingress"
+  }
+ },
+ "flows": [
+  {
+   "from": "t7920",
+   "to": "monitor",
+   "type": "telemetry",
+   "label": "Alloy: metrics + journal"
+  },
+  {
+   "from": "aibox",
+   "to": "monitor",
+   "type": "telemetry",
+   "label": "Alloy + GPU exporter"
+  },
+  {
+   "from": "dev",
+   "to": "monitor",
+   "type": "telemetry",
+   "label": "Alloy + router pollers"
+  },
+  {
+   "from": "cloud",
+   "to": "monitor",
+   "type": "telemetry",
+   "label": "Alloy: hosts + containers"
+  },
+  {
+   "from": "rpi5",
+   "to": "monitor",
+   "type": "telemetry",
+   "label": "Alloy + uptime probe"
+  },
+  {
+   "from": "router",
+   "to": "monitor",
+   "type": "telemetry",
+   "label": "syslog + counters"
+  },
+  {
+   "from": "opnsense",
+   "to": "monitor",
+   "type": "firewall",
+   "label": "Suricata, filterlog, DNS, pf stats"
+  },
+  {
+   "from": "monitor",
+   "to": "matrix",
+   "type": "alerts",
+   "label": "Grafana alert relay"
+  },
+  {
+   "from": "t7920",
+   "to": "wazuh",
+   "type": "security",
+   "label": "Wazuh agent"
+  },
+  {
+   "from": "cloud",
+   "to": "wazuh",
+   "type": "security",
+   "label": "Wazuh agent"
+  },
+  {
+   "from": "dev",
+   "to": "wazuh",
+   "type": "security",
+   "label": "Wazuh agent"
+  },
+  {
+   "from": "bastion",
+   "to": "t7920",
+   "type": "config",
+   "label": "Ansible over SSH"
+  },
+  {
+   "from": "bastion",
+   "to": "cloud",
+   "type": "config",
+   "label": "Ansible over SSH"
+  },
+  {
+   "from": "bastion",
+   "to": "aibox",
+   "type": "config",
+   "label": "Ansible over SSH"
+  },
+  {
+   "from": "bastion",
+   "to": "monitor",
+   "type": "config",
+   "label": "dashboards + alert rules"
+  },
+  {
+   "from": "cloud",
+   "to": "s3",
+   "type": "backup",
+   "label": "restic + rclone, nightly"
+  },
+  {
+   "from": "dev",
+   "to": "cloud",
+   "type": "backup",
+   "label": "network history dump"
+  },
+  {
+   "from": "dev",
+   "to": "aibox",
+   "type": "ai",
+   "label": "model-queue proxy to llama.cpp"
+  },
+  {
+   "from": "cloud",
+   "to": "aibox",
+   "type": "ai",
+   "label": "Immich machine learning"
+  },
+  {
+   "from": "memoryapi",
+   "to": "aibox",
+   "type": "ai",
+   "label": "embeddings"
+  },
+  {
+   "from": "dev",
+   "to": "memoryapi",
+   "type": "memory",
+   "label": "MCP from coding agents"
+  },
+  {
+   "from": "memoryapi",
+   "to": "memory",
+   "type": "memory",
+   "label": "PostgreSQL + Qdrant"
+  },
+  {
+   "from": "clients",
+   "to": "ingress",
+   "type": "access",
+   "label": "HTTPS .lan names"
+  },
+  {
+   "from": "ingress",
+   "to": "cloud",
+   "type": "access",
+   "label": "web UIs"
+  },
+  {
+   "from": "ingress",
+   "to": "monitor",
+   "type": "access",
+   "label": "Grafana"
+  },
+  {
+   "from": "clients",
+   "to": "tailnet",
+   "type": "access",
+   "label": "away from home"
+  },
+  {
+   "from": "tailnet",
+   "to": "tsrouter",
+   "type": "access",
+   "label": "subnet route"
+  },
+  {
+   "from": "cloudflare",
+   "to": "cloud",
+   "type": "access",
+   "label": "remote Plex"
+  },
+  {
+   "from": "cloudflare",
+   "to": "rpi5",
+   "type": "access",
+   "label": "blog"
+  },
+  {
+   "from": "cloudflare",
+   "to": "matrix",
+   "type": "access",
+   "label": "Matrix homeserver"
+  },
+  {
+   "from": "rpi5",
+   "to": "wazuh",
+   "type": "security",
+   "label": "Wazuh agent"
+  }
+ ],
+ "roadmap": [
+  {
+   "status": "shipped",
+   "title": "Central monitoring with alerts in Matrix",
+   "module": "monitoring",
+   "desc": "Prometheus, Loki and Grafana for every host, provisioned dashboards and alert rules."
+  },
+  {
+   "status": "shipped",
+   "title": "Network segmentation",
+   "module": "security",
+   "desc": "Sandbox, DMZ, tenant, lease and lab segments behind OPNsense, with IDS on every inside segment."
+  },
+  {
+   "status": "shipped",
+   "title": "Admin jump host",
+   "module": "ansible",
+   "desc": "All fleet management from one hardened bastion, one key per host group."
+  },
+  {
+   "status": "shipped",
+   "title": "HTTPS .lan names",
+   "module": "ingress",
+   "desc": "Caddy with its own CA for every web UI at home and on the tailnet."
+  },
+  {
+   "status": "shipped",
+   "title": "Off-site backup with restore drills",
+   "module": "s3-backup",
+   "desc": "Nightly restic and rclone to S3, restores tested monthly."
+  },
+  {
+   "status": "shipped",
+   "title": "Monitored work VMs",
+   "module": "monitoring",
+   "desc": "Per-VM firewall, flow and DNS logs, and tenant alerts for VMs used by other people."
+  },
+  {
+   "status": "in-progress",
+   "title": "Hypervisor power dashboard",
+   "module": "monitoring",
+   "desc": "CPU, DRAM and GPU power and daily energy from RAPL and nvidia-smi."
+  },
+  {
+   "status": "in-progress",
+   "title": "Shared GPU on the AI box",
+   "module": "aibox-model-queue",
+   "desc": "Lend the GPU for training runs and hand it back to the model server on demand."
+  },
+  {
+   "status": "next",
+   "title": "Guest backups on the hypervisor",
+   "desc": "Scheduled Proxmox backups of the VMs and containers themselves, not only their data."
+  },
+  {
+   "status": "next",
+   "title": "UPS with graceful shutdown",
+   "desc": "Battery backup and NUT, so a power cut shuts the hypervisor down cleanly and it powers back on by itself."
+  },
+  {
+   "status": "next",
+   "title": "Out-of-band console",
+   "desc": "PiKVM on the rpi4b for BIOS and console access to the hypervisor."
+  },
+  {
+   "status": "next",
+   "title": "Blog high availability",
+   "desc": "A second blog instance behind the tunnel so the blog survives a Pi reboot."
+  },
+  {
+   "status": "later",
+   "title": "Hypervisor tuning in Ansible",
+   "module": "ansible",
+   "desc": "Move the remaining hand-made hypervisor settings into roles."
+  },
+  {
+   "status": "later",
+   "title": "Local AI operating system",
+   "module": "memory",
+   "desc": "The long-range plan behind the memory service; see its roadmap."
+  }
+ ]
+}
+</script>
+<script>
+(function () {
+  'use strict';
+  var M = JSON.parse(document.getElementById('homelab-model').textContent);
+  var NS = 'http://www.w3.org/2000/svg';
+
+  // ---- small DOM helpers ------------------------------------------------
+  function mk(tag, attrs, kids, svg) {
+    var e = svg ? document.createElementNS(NS, tag) : document.createElement(tag);
+    for (var k in attrs || {}) {
+      var v = attrs[k];
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'text') e.textContent = v; else e.setAttribute(k, v);
+    }
+    (kids || []).forEach(function (c) {
+      if (c === null || c === undefined) return;
+      e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    });
+    return e;
+  }
+  function H(t, a, k) { return mk(t, a, k, false); }
+  function S(t, a, k) { return mk(t, a, k, true); }
+  function $(id) { return document.getElementById(id); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+  // ---- model indexes ----------------------------------------------------
+  var byId = {}, kids = {}, roots = [], flowsOf = {};
+  M.nodes.forEach(function (n) { byId[n.id] = n; });
+  M.nodes.forEach(function (n) {
+    if (n.parent) (kids[n.parent] = kids[n.parent] || []).push(n); else roots.push(n);
+  });
+  M.flows.forEach(function (f) {
+    (flowsOf[f.from] = flowsOf[f.from] || []).push(f);
+    (flowsOf[f.to] = flowsOf[f.to] || []).push(f);
+  });
+  var KINDS = ['zone', 'external', 'device', 'host', 'guest', 'segment'];
+  var KIND_LABEL = { zone: 'Zone', external: 'External service', device: 'Device',
+                     host: 'Hypervisor', guest: 'Guest', segment: 'Network segment' };
+  function path(id) {            // ancestors then the node itself
+    var out = [], n = byId[id];
+    while (n) { out.unshift(n); n = byId[n.parent]; }
+    return out;
+  }
+  function docsHref(mod) { return mod && M.modules[mod]; }
+
+  // ---- flow type colours (set as CSS variables, follow the colour scheme) ----
+  var FT = {
+    light: { telemetry: '#1e6fd9', firewall: '#d9730d', alerts: '#d62f3f', security: '#8a3fc4',
+             config: '#0f8f7a', backup: '#a37b00', ai: '#d6336c', memory: '#2f9e44', access: '#5c6b7a' },
+    dark:  { telemetry: '#6cb0ff', firewall: '#ffa94d', alerts: '#ff7b86', security: '#c49bff',
+             config: '#3fd0b4', backup: '#f0c64a', ai: '#ff7eb0', memory: '#6fd47f', access: '#a3b1c2' }
+  };
+  var mq = window.matchMedia('(prefers-color-scheme: dark)');
+  function applyPalette() {
+    var p = FT[mq.matches ? 'dark' : 'light'];
+    Object.keys(M.flowTypes).forEach(function (t) {
+      document.documentElement.style.setProperty('--ft-' + t, p[t] || '#888');
+    });
+  }
+  applyPalette();
+  if (mq.addEventListener) mq.addEventListener('change', applyPalette);
+  function ftColor(t) { return 'var(--ft-' + t + ')'; }
+
+  // ---- state --------------------------------------------------------------
+  var svg = $('map-canvas'), world = $('world'), panel = $('panel');
+  var mode = 'tree', collapsed = {}, sel = null, hover = null, active = null; // active: null = all types
+  var view = { x: 0, y: 0, k: 1 }, kmin = 0.3, KMAX = 3, bbox = { w: 1, h: 1 };
+  var nodeEls = {}, edgeEls = [];
+
+  function applyView() {
+    world.setAttribute('transform', 'translate(' + view.x + ' ' + view.y + ') scale(' + view.k + ')');
+    svg.classList.toggle('labels', view.k >= 1);
+  }
+  function size() { var r = svg.getBoundingClientRect(); return { w: r.width, h: r.height }; }
+  function fit() {
+    var s = size(), pad = 24;
+    var k = Math.min((s.w - 2 * pad) / bbox.w, (s.h - 2 * pad) / bbox.h, 1.1);
+    view.k = Math.max(k, 0.05);
+    kmin = Math.min(0.3, view.k * 0.9);
+    view.x = (s.w - bbox.w * view.k) / 2 - (bbox.x || 0) * view.k;
+    view.y = (s.h - bbox.h * view.k) / 2 - (bbox.y || 0) * view.k;
+    applyView();
+  }
+  function zoomAt(px, py, f) {
+    var k2 = clamp(view.k * f, kmin, KMAX), r = k2 / view.k;
+    view.x = px - (px - view.x) * r; view.y = py - (py - view.y) * r; view.k = k2;
+    applyView();
+  }
+  function zoomCenter(f) { var s = size(); zoomAt(s.w / 2, s.h / 2, f); }
+  function centerOn(id) {
+    var el = nodeEls[id]; if (!el) return;
+    var p = el._pos, s = size();
+    view.x = s.w / 2 - (p.x + p.w / 2) * view.k; view.y = s.h / 2 - p.y * view.k; applyView();
+  }
+
+  // ---- hierarchy layout and drawing ----------------------------------------
+  var NH = 30, SLOT = 44, GAPX = 56;
+  function boxW(n) {
+    return Math.max(84, Math.round(n.label.length * 7.2) + 28) + (kids[n.id] ? 22 : 0);
+  }
+  function drawTree() {
+    var pos = {}, order = [], slot = 0;
+    function visit(n, d) {
+      var ch = collapsed[n.id] ? [] : (kids[n.id] || []);
+      var p = { n: n, d: d, w: boxW(n) }; pos[n.id] = p; order.push(p);
+      if (!ch.length) { p.y = slot++ * SLOT; return; }
+      ch.forEach(function (c) { visit(c, d + 1); });
+      p.y = (pos[ch[0].id].y + pos[ch[ch.length - 1].id].y) / 2;
+    }
+    roots.forEach(function (r, i) { if (i) slot += 0.5; visit(r, 0); });
+    var colW = [];
+    order.forEach(function (p) { colW[p.d] = Math.max(colW[p.d] || 0, p.w); });
+    var colX = [], x = 0;
+    colW.forEach(function (w, d) { colX[d] = x; x += w + GAPX; });
+    var maxY = 0;
+    order.forEach(function (p) { p.x = colX[p.d]; maxY = Math.max(maxY, p.y); });
+    bbox = { x: -4, y: -NH / 2 - 4, w: x - GAPX + 8, h: maxY + NH + 8 };
+
+    var links = S('g'), nodes = S('g');
+    order.forEach(function (p) {
+      var par = pos[p.n.parent];
+      if (par) {
+        var x1 = par.x + par.w, x2 = p.x, mx = (x1 + x2) / 2;
+        links.appendChild(S('path', { class: 'link',
+          d: 'M' + x1 + ' ' + par.y + 'C' + mx + ' ' + par.y + ' ' + mx + ' ' + p.y + ' ' + x2 + ' ' + p.y }));
+      }
+      var g = nodeG(p.n, p, p.w);
+      if (kids[p.n.id]) {
+        var open = !collapsed[p.n.id];
+        g.appendChild(S('g', { class: 'tg', transform: 'translate(' + (p.w - 14) + ' 0)' }, [
+          S('circle', { r: 8 }), S('text', { y: 5, text: open ? '\u2212' : '+' })]));
+        g.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      nodes.appendChild(g);
+    });
+    world.appendChild(links); world.appendChild(nodes);
+  }
+
+  // One focusable node box, used by both views.
+  function nodeG(n, p, w) {
+    var g = S('g', { class: 'node k-' + n.kind, transform: 'translate(' + p.x + ' ' + p.y + ')',
+                     tabindex: 0, role: 'button', 'aria-label': n.label + ', ' + KIND_LABEL[n.kind] }, [
+      S('rect', { class: 'bgr', y: -NH / 2, width: w, height: NH, rx: 8 }),
+      S('rect', { class: 'box', y: -NH / 2, width: w, height: NH, rx: 8 }),
+      S('text', { x: 12, y: 4.5, text: n.label })
+    ]);
+    g._pos = { x: p.x, y: p.y, w: w };
+    g.addEventListener('click', function (e) { e.stopPropagation(); if (!moved) activate(n.id); });
+    g.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); activate(n.id); }
+    });
+    g.addEventListener('pointerenter', function () { hover = n.id; highlight(); });
+    g.addEventListener('pointerleave', function () { hover = null; highlight(); });
+    g.addEventListener('focus', function () { hover = n.id; highlight(); });
+    g.addEventListener('blur', function () { hover = null; highlight(); });
+    g._id = n.id; nodeEls[n.id] = g;
+    return g;
+  }
+
+  // ---- data-flow layout and drawing ----------------------------------------
+  var COLS = { clients: 0, cloudflare: 0, tailnet: 0, router: 0, opnsense: 0, rpi5: 0, bastion: 0,
+               tsrouter: 1, ingress: 1, dev: 1, t7920: 1,
+               cloud: 2, aibox: 2, memoryapi: 2,
+               monitor: 3, wazuh: 3, memory: 3,
+               matrix: 4, s3: 4 };
+  var FGAP = 96, COLGAP = 130;
+  function drawFlows() {
+    var used = {};
+    M.flows.forEach(function (f) { used[f.from] = used[f.to] = true; });
+    var cols = [];
+    M.nodes.forEach(function (n) {
+      if (!used[n.id]) return;
+      var c = COLS[n.id] === undefined ? 2 : COLS[n.id];
+      (cols[c] = cols[c] || []).push(n);
+    });
+    var maxN = 0; for (var i = 0; i < cols.length; i++) { cols[i] = cols[i] || []; maxN = Math.max(maxN, cols[i].length); }
+    var span = (maxN - 1) * FGAP, pos = {};
+    function place(c) {
+      var list = cols[c], n = list.length;
+      list.forEach(function (nd, j) {
+        pos[nd.id] = { n: nd, c: c, w: boxW({ id: nd.id, label: nd.label }) - (kids[nd.id] ? 22 : 0),
+                       y: n === 1 ? 0 : -span / 2 + j * span / (n - 1) };
+      });
+    }
+    // Barycentre ordering: sort each column by the mean height of its
+    // neighbours, sweeping right then left a few times to cut crossings.
+    function order(c, side) {
+      var score = {};
+      cols[c].forEach(function (nd) {
+        var ys = [];
+        (flowsOf[nd.id] || []).forEach(function (f) {
+          var o = f.from === nd.id ? f.to : f.from;
+          if (pos[o] && (side < 0 ? pos[o].c < c : pos[o].c > c)) ys.push(pos[o].y);
+        });
+        score[nd.id] = ys.length ? ys.reduce(function (a, b) { return a + b; }, 0) / ys.length : pos[nd.id].y;
+      });
+      cols[c].sort(function (a, b) { return score[a.id] - score[b.id]; });
+      place(c);
+    }
+    for (var c0 = 0; c0 < cols.length; c0++) place(c0);
+    for (var pass = 0; pass < 4; pass++) {
+      for (var c = 1; c < cols.length; c++) order(c, -1);
+      for (var c2 = cols.length - 2; c2 >= 0; c2--) order(c2, 1);
+    }
+    var colW = [], colX = [], x = 0;
+    cols.forEach(function (list, c) {
+      colW[c] = list.reduce(function (m, nd) { return Math.max(m, pos[nd.id].w); }, 0);
+      colX[c] = x; x += colW[c] + COLGAP;
+    });
+    Object.keys(pos).forEach(function (id) { pos[id].x = colX[pos[id].c]; });
+    bbox = { x: -40, y: -span / 2 - NH / 2 - 10, w: x - COLGAP + 120, h: span + NH + 20 };
+
+    // Spread edge anchors along each node side so arrows do not pile up.
+    var slots = {}; // "id:side" -> list of edge indexes
+    var geo = M.flows.map(function (f, i) {
+      var a = pos[f.from], b = pos[f.to], dir = Math.sign(b.c - a.c);
+      var sa = dir >= 0 ? 'R' : 'L', sb = dir > 0 ? 'L' : 'R';
+      [[f.from, sa], [f.to, sb]].forEach(function (s) {
+        var key = s[0] + ':' + s[1]; (slots[key] = slots[key] || []).push(i);
+      });
+      return { a: a, b: b, dir: dir, sa: sa, sb: sb };
+    });
+    function anchor(p, side, i) {
+      var list = slots[p.n.id + ':' + side];
+      return { x: p.x + (side === 'R' ? p.w : 0), y: p.y + (list.indexOf(i) - (list.length - 1) / 2) * 5 };
+    }
+    var defs = S('defs'), edges = S('g'), nodes = S('g');
+    Object.keys(M.flowTypes).forEach(function (t) {
+      defs.appendChild(S('marker', { id: 'ah-' + t, viewBox: '0 0 10 10', refX: 9, refY: 5,
+        markerWidth: 9, markerHeight: 9, markerUnits: 'userSpaceOnUse', orient: 'auto' },
+        [S('path', { d: 'M0 0L10 5L0 10z', style: 'fill:' + ftColor(t) })]));
+    });
+    M.flows.forEach(function (f, i) {
+      var g = geo[i], p = anchor(g.a, g.sa, i), q = anchor(g.b, g.sb, i), d, mx, my;
+      if (g.dir === 0) {
+        var bulge = 60 + (i % 3) * 14;
+        d = 'M' + p.x + ' ' + p.y + 'C' + (p.x + bulge) + ' ' + p.y + ' ' + (q.x + bulge) + ' ' + q.y + ' ' + q.x + ' ' + q.y;
+        mx = (p.x + q.x) / 2 + bulge * 0.75; my = (p.y + q.y) / 2;
+      } else {
+        var dx = Math.max(40, Math.abs(q.x - p.x) * 0.5) * g.dir;
+        d = 'M' + p.x + ' ' + p.y + 'C' + (p.x + dx) + ' ' + p.y + ' ' + (q.x - dx) + ' ' + q.y + ' ' + q.x + ' ' + q.y;
+        mx = (p.x + q.x) / 2; my = (p.y + q.y) / 2;
+      }
+      var eg = S('g', { class: 'edge', style: '--c:' + ftColor(f.type) }, [
+        S('title', { text: byId[f.from].label + ' to ' + byId[f.to].label + ': ' + f.label }),
+        S('path', { class: 'hit', d: d }),
+        S('path', { class: 'line', d: d, 'marker-end': 'url(#ah-' + f.type + ')' }),
+        S('text', { class: 'elabel', x: mx, y: my - 4, text: f.label })
+      ]);
+      eg._f = f; edges.appendChild(eg); edgeEls.push(eg);
+    });
+    Object.keys(pos).forEach(function (id) { nodes.appendChild(nodeG(pos[id].n, pos[id], pos[id].w)); });
+    world.appendChild(defs); world.appendChild(edges); world.appendChild(nodes);
+  }
+
+  // ---- highlight and selection ---------------------------------------------
+  function highlight() {
+    var focus = hover || (sel && sel.node), seltype = sel && sel.type;
+    var near = {}, anyVisible = {};
+    if (mode === 'flow') {
+      edgeEls.forEach(function (e) {
+        var f = e._f, on = !active || active[f.type], hl = false, dim = false;
+        if (on) { anyVisible[f.from] = anyVisible[f.to] = true; }
+        if (focus) { hl = f.from === focus || f.to === focus; dim = !hl; }
+        else if (seltype) { hl = f.type === seltype; dim = !hl; }
+        if (hl && on) { near[f.from] = near[f.to] = true; }
+        e.setAttribute('class', 'edge' + (on ? '' : ' off') + (hl ? ' hl' : '') + (dim ? ' dim' : ''));
+      });
+    }
+    Object.keys(nodeEls).forEach(function (id) {
+      var el = nodeEls[id], cls = 'node k-' + byId[id].kind;
+      if (sel && sel.node === id) cls += ' sel';
+      if (mode === 'flow') {
+        var dim = !anyVisible[id] || ((focus || seltype) && id !== focus && !near[id]);
+        if (dim) cls += ' dim';
+      }
+      el.setAttribute('class', cls);
+    });
+  }
+
+  function activate(id) {
+    sel = { node: id };
+    if (mode === 'tree' && kids[id]) { collapsed[id] = !collapsed[id]; render(false); }
+    else highlight();
+    renderPanel();
+  }
+  function selectFromPanel(id) {
+    sel = { node: id };
+    if (mode === 'tree') {            // make sure the target is visible
+      var n = byId[id];
+      while (n.parent) { n = byId[n.parent]; collapsed[n.id] = false; }
+      render(false);
+    } else highlight();
+    centerOn(id); renderPanel();
+  }
+
+  // ---- detail panel ----------------------------------------------------------
+  function flowItem(f, otherId, prefix) {
+    var b = H('button', { class: 'flow-item', type: 'button' }, [
+      H('span', { class: 'dot', style: 'background:' + ftColor(f.type) }),
+      H('span', {}, [f.label, H('small', { text: prefix + byId[otherId].label })])]);
+    b.addEventListener('click', function () { selectFromPanel(otherId); });
+    return b;
+  }
+  function renderPanel() {
+    panel.textContent = '';
+    if (!sel) { panel.appendChild(H('p', { class: 'empty', text: 'Select a box to see what it is and what talks to it.' })); return; }
+    if (sel.type) {
+      var t = M.flowTypes[sel.type];
+      panel.appendChild(H('h3', { text: t.label }));
+      panel.appendChild(H('div', { class: 'kind', text: 'Flow type' }));
+      if (t.note) panel.appendChild(H('p', { text: t.note }));
+      panel.appendChild(H('h4', { text: 'Flows' }));
+      var ul0 = H('ul');
+      M.flows.filter(function (f) { return f.type === sel.type; }).forEach(function (f) {
+        ul0.appendChild(H('li', {}, [flowItem(f, f.to, byId[f.from].label + ' to ')]));
+      });
+      panel.appendChild(ul0);
+      addDocs(t.module);
+      return;
+    }
+    var n = byId[sel.node], anc = path(n.id);
+    panel.appendChild(H('h3', { text: n.label }));
+    panel.appendChild(H('div', { class: 'kind', text: KIND_LABEL[n.kind] }));
+    if (anc.length > 1) panel.appendChild(H('div', { class: 'crumbs',
+      text: anc.map(function (a) { return a.label; }).join(' / ') }));
+    panel.appendChild(H('p', { text: n.desc }));
+    var inc = [], out = [];
+    (flowsOf[n.id] || []).forEach(function (f) { (f.to === n.id ? inc : out).push(f); });
+    [['Incoming', inc, true], ['Outgoing', out, false]].forEach(function (s) {
+      if (!s[1].length) return;
+      panel.appendChild(H('h4', { text: s[0] }));
+      var ul = H('ul');
+      s[1].forEach(function (f) {
+        ul.appendChild(H('li', {}, [flowItem(f, s[2] ? f.from : f.to, s[2] ? 'from ' : 'to ')]));
+      });
+      panel.appendChild(ul);
+    });
+    addDocs(n.module);
+  }
+  function addDocs(mod) {
+    var href = docsHref(mod);
+    if (href) panel.appendChild(H('a', { class: 'docs', href: href, text: 'Read the docs' }));
+  }
+
+  // ---- legend ----------------------------------------------------------------
+  var legend = $('legend');
+  function drawLegend() {
+    legend.textContent = '';
+    if (mode === 'tree') {
+      KINDS.forEach(function (k) {
+        legend.appendChild(H('span', { class: 'chip static' }, [
+          H('span', { class: 'sw k-' + k, style: 'background:var(--f);border-color:var(--s)' }), KIND_LABEL[k]]));
+      });
+      return;
+    }
+    Object.keys(M.flowTypes).forEach(function (t) {
+      var ft = M.flowTypes[t];
+      var b = H('button', { class: 'chip', type: 'button', 'aria-pressed': (!active || active[t]) ? 'true' : 'false',
+                            title: ft.note || ft.label }, [
+        H('span', { class: 'dot', style: 'background:' + ftColor(t) }), ft.label]);
+      b.addEventListener('click', function () {
+        var only = active && Object.keys(active).length === 1 && active[t];
+        active = only ? null : (function () { var o = {}; o[t] = true; return o; })();
+        sel = { type: t }; drawLegend(); highlight(); renderPanel();
+      });
+      legend.appendChild(b);
+    });
+    var all = H('button', { class: 'chip', type: 'button', 'aria-pressed': active ? 'false' : 'true', text: 'All' });
+    all.addEventListener('click', function () { active = null; drawLegend(); highlight(); });
+    legend.appendChild(all);
+  }
+
+  // ---- render ----------------------------------------------------------------
+  function render(refit) {
+    var fa = document.activeElement, fid = fa && fa._id;   // keep keyboard focus across a redraw
+    world.textContent = ''; nodeEls = {}; edgeEls = [];
+    if (mode === 'tree') drawTree(); else drawFlows();
+    highlight();
+    if (fid && nodeEls[fid]) nodeEls[fid].focus({ preventScroll: true });
+    if (refit) fit();
+  }
+  function setMode(m) {
+    mode = m; sel = null; hover = null; active = null;
+    $('tab-tree').setAttribute('aria-selected', m === 'tree');
+    $('tab-flow').setAttribute('aria-selected', m === 'flow');
+    $('treebtns').hidden = m !== 'tree';
+    drawLegend(); render(true); renderPanel();
+  }
+  function setAll(open) {
+    M.nodes.forEach(function (n) { if (kids[n.id]) collapsed[n.id] = !open; });
+    if (!open) roots.forEach(function (r) { collapsed[r.id] = false; }); // keep the top level visible
+    render(true);
+  }
+
+  // ---- pan and zoom input ----------------------------------------------------
+  var ptrs = {}, nptr = 0, drag = null, pinch = null, moved = false;
+  function local(e) { var r = svg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+  svg.addEventListener('pointerdown', function (e) {
+    if (e.button > 0) return;
+    ptrs[e.pointerId] = local(e); nptr++;
+    if (nptr === 1) { moved = false; drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, on: false }; }
+    else if (nptr === 2) { drag = null; moved = true; pinch = pinchState(); }
+  });
+  function pinchState() {
+    var ids = Object.keys(ptrs), a = ptrs[ids[0]], b = ptrs[ids[1]];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, k: view.k,
+             cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, vx: view.x, vy: view.y };
+  }
+  svg.addEventListener('pointermove', function (e) {
+    if (!ptrs[e.pointerId]) return;
+    ptrs[e.pointerId] = local(e);
+    if (pinch && nptr >= 2) {
+      var ids = Object.keys(ptrs), a = ptrs[ids[0]], b = ptrs[ids[1]];
+      var k2 = clamp(pinch.k * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, kmin, KMAX);
+      var cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2, r = k2 / pinch.k;
+      view.k = k2;
+      view.x = cx - (pinch.cx - pinch.vx) * r; view.y = cy - (pinch.cy - pinch.vy) * r;
+      applyView();
+    } else if (drag && drag.id === e.pointerId) {
+      var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (!drag.on && Math.hypot(dx, dy) > 5) {
+        drag.on = true; moved = true; svg.classList.add('dragging');
+        try { svg.setPointerCapture(e.pointerId); } catch (x) { /* pointer already gone */ }
+      }
+      if (drag.on) { view.x = drag.vx + dx; view.y = drag.vy + dy; applyView(); }
+    }
+  });
+  function endPtr(e) {
+    if (!ptrs[e.pointerId]) return;
+    delete ptrs[e.pointerId]; nptr--;
+    if (nptr < 2) pinch = null;
+    if (nptr === 0) { drag = null; svg.classList.remove('dragging'); }
+  }
+  svg.addEventListener('pointerup', endPtr);
+  svg.addEventListener('pointercancel', endPtr);
+  svg.addEventListener('lostpointercapture', endPtr);
+  svg.addEventListener('click', function () {   // empty background clears the selection
+    if (moved) return;
+    sel = null; highlight(); renderPanel();
+  });
+  svg.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var p = local(e), dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    zoomAt(p.x, p.y, Math.exp(-dy * 0.0015));
+  }, { passive: false });
+  svg.addEventListener('keydown', function (e) {
+    var step = 80, handled = true;
+    if (e.key === 'ArrowLeft') view.x += step;
+    else if (e.key === 'ArrowRight') view.x -= step;
+    else if (e.key === 'ArrowUp') view.y += step;
+    else if (e.key === 'ArrowDown') view.y -= step;
+    else if (e.key === '+' || e.key === '=') { zoomCenter(1.25); handled = false; }
+    else if (e.key === '-' || e.key === '_') { zoomCenter(0.8); handled = false; }
+    else if (e.key === '0') { fit(); handled = false; }
+    else return;
+    e.preventDefault();
+    if (handled) applyView();
+  });
+
+  // ---- toolbar ---------------------------------------------------------------
+  $('tab-tree').addEventListener('click', function () { if (mode !== 'tree') setMode('tree'); });
+  $('tab-flow').addEventListener('click', function () { if (mode !== 'flow') setMode('flow'); });
+  $('zin').addEventListener('click', function () { zoomCenter(1.25); });
+  $('zout').addEventListener('click', function () { zoomCenter(0.8); });
+  $('fit').addEventListener('click', fit);
+  $('expand').addEventListener('click', function () { setAll(true); });
+  $('collapse').addEventListener('click', function () { setAll(false); });
+  window.addEventListener('resize', function () { applyView(); });
+
+  // ---- text outline ------------------------------------------------------------
+  function drawOutline() {
+    function branch(n) {
+      var li = H('li', {}, [H('strong', { text: n.label }), ': ' + n.desc]);
+      if (kids[n.id]) li.appendChild(H('ul', {}, kids[n.id].map(branch)));
+      return li;
+    }
+    var body = $('outline-body');
+    body.appendChild(H('h3', { text: 'Hierarchy' }));
+    body.appendChild(H('ul', { class: 'tree' }, roots.map(branch)));
+    body.appendChild(H('h3', { text: 'Data flows' }));
+    Object.keys(M.flowTypes).forEach(function (t) {
+      var ft = M.flowTypes[t];
+      body.appendChild(H('h4', { text: ft.label }));
+      if (ft.note) body.appendChild(H('p', { class: 'sub', text: ft.note }));
+      body.appendChild(H('ul', {}, M.flows.filter(function (f) { return f.type === t; }).map(function (f) {
+        return H('li', {}, [byId[f.from].label + ' \u2192 ' + byId[f.to].label + ' ', H('span', { text: '(' + f.label + ')' })]);
+      })));
+    });
+  }
+
+  // ---- roadmap -----------------------------------------------------------------
+  function drawBoard() {
+    var cols = [['shipped', 'Shipped'], ['in-progress', 'In progress'], ['next', 'Next'], ['later', 'Later']];
+    cols.forEach(function (c) {
+      var items = M.roadmap.filter(function (r) { return r.status === c[0]; });
+      var col = H('div', { class: 'col ' + c[0] }, [H('h3', {}, [c[1], H('span', { text: String(items.length) })])]);
+      items.forEach(function (r) {
+        var card = H('div', { class: 'rcard' }, [H('strong', { text: r.title }), H('p', { text: r.desc })]);
+        if (r.module && docsHref(r.module)) card.appendChild(H('a', { class: 'tag', href: docsHref(r.module), text: r.module }));
+        col.appendChild(card);
+      });
+      $('board').appendChild(col);
+    });
+  }
+
+  // ---- start -------------------------------------------------------------------
+  drawBoard(); drawOutline();
+  $('toolbar').hidden = false; $('legend').hidden = false;
+  $('mapwrap').hidden = false; $('outline').hidden = false;
+  setMode('tree');
+})();
+</script>
