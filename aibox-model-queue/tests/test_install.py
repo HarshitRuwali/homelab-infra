@@ -1,7 +1,8 @@
 """install.sh keeps an installed unit's bind and probes every bound address.
 
 Run:  python tests/test_install.py
-Exit 0 = all pass. Needs bash and sed; uses a temp HOME, a fake systemctl and a fake curl.
+Exit 0 = all pass. Needs bash and sed; uses a temp HOME, a fake systemctl, a fake curl and a fake
+sleep (the probe loop retries 20 times, one second apart, so a real sleep makes a failing probe take 20 s).
 """
 import os
 import pathlib
@@ -23,6 +24,8 @@ def run(home, env_extra, curl_ok_for=None):
     bindir = home / "bin"
     bindir.mkdir(exist_ok=True)
     (bindir / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    # Fake sleep: records the call and returns at once, so the retry loop costs no wall time.
+    (bindir / "sleep").write_text("#!/bin/sh\necho \"$*\" >> \"$HOME/sleeps.log\"\nexit 0\n")
     # Fake curl: answers 200 for the status URL unless the host is not in curl_ok_for.
     ok = curl_ok_for if curl_ok_for is not None else ["*"]
     (bindir / "curl").write_text(
@@ -56,7 +59,6 @@ def seed_unit(home, host, port):
         f"Environment=MODEL_PROXY_HOST={host}\nEnvironment=MODEL_PROXY_PORT={port}\n")
 
 
-# The probe loop sleeps between retries, so failing probes take ~20 s; keep those cases few.
 with tempfile.TemporaryDirectory() as t:
     home = pathlib.Path(t)
     r = run(home, {})
@@ -92,6 +94,9 @@ with tempfile.TemporaryDirectory() as t:
     r = run(home, {}, curl_ok_for=["127.0.0.1"])
     check(r.returncode == 1 and "100.88.214.113" in r.stderr,
           "a bound address that does not answer fails the install and is named")
+    sleeps = (home / "sleeps.log").read_text().split()
+    check(sleeps == ["1"] * 20 and "after 20s" in r.stderr,
+          "a failing probe retries 20 times, one second apart, then gives up (sleeps are faked)")
 
 print()
 if FAILS:
