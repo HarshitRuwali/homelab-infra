@@ -23,6 +23,7 @@ Additional local checks:
 
 ```bash
 shellcheck -x -P security/install security/provision-security-stack.sh security/install/*.sh
+python3 -I tests/docs-landing-test.py   # landing page model, docs links, public safety
 ```
 
 Use an isolated Ansible config and synthetic inventory for `--syntax-check`;

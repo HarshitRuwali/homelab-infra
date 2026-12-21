@@ -1,0 +1,22 @@
+# Managed by Ansible: role bastion. Resolvers and static routes, merged by
+# netplan into the interface that cloud-init defines in 50-cloud-init.yaml (same
+# id, so the match and the DHCP address settings stay there). The resolvers are
+# the ones the firewall allows, not the ones the DHCP server hands out.
+network:
+  version: 2
+  ethernets:
+    {{ bastion_netplan_interface }}:
+      dhcp4-overrides:
+        use-dns: false
+      nameservers:
+        addresses:
+{% for server in bastion_dns_servers %}
+          - {{ server }}
+{% endfor %}
+{% if bastion_inside_subnets | length > 0 %}
+      routes:
+{% for subnet in bastion_inside_subnets %}
+        - to: {{ subnet }}
+          via: {{ bastion_inside_gateway }}
+{% endfor %}
+{% endif %}

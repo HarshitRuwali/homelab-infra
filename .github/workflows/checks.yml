@@ -1,6 +1,6 @@
 name: Checks
 
-# Keeps the release automation honest, and tests the module helper. Three jobs:
+# Keeps the release automation honest, and tests the module helper. The jobs:
 #
 #   pr-title        Pull requests only. The title must be a Conventional Commit,
 #                   because a squash merge uses it as the commit subject on
@@ -31,6 +31,20 @@ name: Checks
 #                   nightly.yml. The release-config and helper jobs above run
 #                   scripts that the table lists too, kept as their own jobs for
 #                   a quick, separate signal.
+#
+#   docs-landing    Runs tests/docs-landing-test.py: the embedded model of the
+#                   public landing page (nodes, flows, roadmap), that every docs
+#                   link and module card matches a site deploy-docs.yml builds,
+#                   and that the page stays self-contained with no addresses.
+#
+#   media           Runs media/tests/run.sh: the rendered compose file (ports,
+#                   network namespaces, healthchecks, limits), the docs against
+#                   the code, install.sh against fake commands, and walkman.py
+#                   in a python container. It needs docker with the Compose
+#                   plugin and python3, both on the runner, and starts no
+#                   container of the stack. install-test.sh fails on CI (and
+#                   skips locally, with a message) when /dev/net/tun is missing;
+#                   the job creates the node first if the runner lacks it.
 #
 # Checks only: it reads the repository, uses no repository secret, and never
 # starts a stack, runs a playbook or reaches a host. Event fields (the PR title
@@ -124,3 +138,40 @@ jobs:
     uses: ./.github/workflows/test-suites.yml
     with:
       tier: fast
+
+  docs-landing:
+    name: Docs landing page
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Test the landing page
+        run: python3 -I tests/docs-landing-test.py
+
+  media:
+    name: Media module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Show the tools the tests use
+        run: |
+          docker compose version
+          python3 --version
+
+      # install-test.sh needs the device node to exist (install.sh checks it in
+      # preflight) and fails on CI when it does not. Create it if the runner
+      # image lacks it; nothing opens it.
+      - name: Make sure /dev/net/tun exists
+        run: |
+          if [ ! -e /dev/net/tun ]; then
+            sudo mkdir -p /dev/net
+            sudo mknod /dev/net/tun c 10 200
+            sudo chmod 666 /dev/net/tun
+          fi
+          ls -l /dev/net/tun
+
+      - name: Test the media module
+        run: media/tests/run.sh

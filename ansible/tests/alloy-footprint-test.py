@@ -194,13 +194,26 @@ PREFIX = {
     "edac": r"node_edac_", "xfs": r"node_xfs_", "nvme": r"node_nvme_",
     "powersupplyclass": r"node_power_supply_", "rapl": r"node_rapl_",
 }
+# Dashboards that only show the hypervisor, which keeps these collectors (its
+# counters are root-only, so alloy_rapl_group_read opens them on t7920 alone).
+HYPERVISOR_ONLY = {"rapl": {"t7920-power.json"}}
 d = load_defaults("alloy_collector")
 for coll in d["alloy_lxc_disabled_collectors"]:
     if coll in PREFIX:
         for p, t in READERS:
+            if p.name in HYPERVISOR_ONLY.get(coll, ()):
+                continue
             check(not re.search(PREFIX[coll], t), "%s reads %s metrics but the lxc default disables %s"
                   % (p.relative_to(REPO), PREFIX[coll], coll))
     check(coll in PREFIX or coll in ("hwmon", "diskstats"), "lxc collector %s has no read check" % coll)
+for coll, names in HYPERVISOR_ONLY.items():
+    for name in names:
+        hits = [t for p, t in READERS if p.name == name]
+        check(len(hits) == 1, "hypervisor-only dashboard %s not found exactly once" % name)
+        for t in hits:
+            for m in re.finditer(r'%s[a-z_]+\{([^}]*)\}' % PREFIX[coll], t):
+                check('host=\\"t7920\\"' in m.group(1),
+                      "%s reads %s without host=\"t7920\"" % (name, m.group(0)[:80]))
 
 ROLE_OK = re.compile(r'role(=|=~)\\?"[^"]*(hypervisor|pi)')
 for p, t in READERS:

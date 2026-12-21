@@ -174,6 +174,8 @@ class Library:
         self.lock = threading.Lock()
         self._scan_lock = threading.Lock()
         self._snap, self._snap_at = None, 0.0
+        self._bl = None  # (scan ETag, {target id: {source ids}}), see backlink_index
+        self._bl_lock = threading.Lock()
         self._texts = collections.OrderedDict()  # id -> (mtime, size, text, lowered), for search
         self._texts_chars = 0
         self._texts_lock = threading.Lock()
@@ -227,6 +229,34 @@ class Library:
                 self._snap, self._snap_at = (items, body, etag), now
             return self._snap
 
+    def backlink_index(self, snap=None):
+        """{target id: set of ids of the notes linking to it}, so a note view is a dict lookup.
+        Built again only when the scan's ETag changes: it covers every item's path, mtime and
+        size, so any edit, new or deleted file rebuilds it, while a rescan that finds nothing
+        changed (every SCAN_TTL) reuses it. Only notes listed by the scan count as sources,
+        and each is resolved (hidden, symlink and root rules) as before."""
+        snap = snap or self.snapshot()
+        with self._bl_lock:
+            hit = self._bl
+            if hit and hit[0] == snap[2]:
+                return hit[1]
+            items = snap[0]
+            items_by_id = {i["id"]: i for i in items}
+            by_name = self.index(items)
+            idx = {}
+            for it in items:
+                if it["kind"] != "note":
+                    continue
+                p = self.resolve(it["id"])
+                if not p:
+                    continue
+                for t in set(self.outgoing(p)):
+                    tid = self.link(t, by_name, items_by_id)
+                    if tid:
+                        idx.setdefault(tid, set()).add(it["id"])
+            self._bl = (snap[2], idx)
+            return idx
+
     def _walk(self):
         items = []
         for root in self.roots:
@@ -253,6 +283,11 @@ class Library:
                             kind = KINDS.get(os.path.splitext(name)[1].lower())
                             if kind in (None, "asset"):
                                 continue
+                            if not e.is_file():  # a FIFO, socket or device named like a note
+                                continue
+                            # List a symlink only when resolve() would open it.
+                            if e.is_symlink() and self.resolve(prefix + rel + name) is None:
+                                continue
                             st = e.stat()
                         except OSError:
                             continue
@@ -267,10 +302,18 @@ class Library:
         for root in self.roots:
             if root.name != root_name or not rel:
                 continue
-            if any(part.startswith(".") or part == ".." for part in Path(rel).parts):
+            if "\0" in rel or any(part.startswith(".") or part == ".." for part in Path(rel).parts):
                 return None
-            p = (root / rel).resolve()
-            if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+            try:
+                p = (root / rel).resolve()
+                if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+                    return None
+            # OSError covers a path part over the file system's name limit, ValueError a name that is
+            # not valid UTF-8, RuntimeError a symlink loop (Python 3.12 and older raise it).
+            except (OSError, ValueError, RuntimeError):
+                return None
+            # The target, not only the name asked for: a symlink must not lead to a hidden file.
+            if any(part.startswith(".") for part in p.relative_to(root).parts):
                 return None
             return p
         return None
@@ -808,7 +851,8 @@ def render_markdown(lib, body, ident, items_by_id, by_name, pdf=False, inline=No
 def render_note(lib, path, ident, pdf=False):
     """A note as a viewer page, or with pdf=True as the page a PDF prints: light,
     images inlined, vault links as plain text, no properties or backlinks."""
-    items = lib.scan()
+    snap = lib.snapshot()
+    items = snap[0]
     items_by_id = {i["id"]: i for i in items}
     by_name = lib.index(items)
     text = path.read_text(errors="replace")
@@ -827,13 +871,8 @@ def render_note(lib, path, ident, pdf=False):
         props = f'<div class="props">{"".join(rows)}</div>' if rows else ""
 
     # Backlinks: notes whose [[links]] resolve to this file.
-    back = []
-    for it in items:
-        if it["kind"] != "note" or it["id"] == ident:
-            continue
-        p = lib.resolve(it["id"])
-        if p and any(lib.link(t, by_name, items_by_id) == ident for t in lib.outgoing(p)):
-            back.append(it)
+    srcs = lib.backlink_index(snap).get(ident, ())
+    back = [it for it in items if it["id"] in srcs and it["id"] != ident]
     bl = ""
     if back:
         links = "".join(f'<li><a class="internal" href="#{html.escape(b["id"])}" data-id="{html.escape(b["id"])}">'
@@ -1256,7 +1295,9 @@ def parse_canvas(text):
         ids.add(n["id"])
     edges = []
     for e in (data.get("edges") if isinstance(data.get("edges"), list) else [])[:CANVAS_MAX_EDGES]:
-        if isinstance(e, dict) and e.get("fromNode") in ids and e.get("toNode") in ids:
+        # Only string ends: an unhashable one (a list or an object) must drop the edge, not raise.
+        if isinstance(e, dict) and isinstance(e.get("fromNode"), str) and isinstance(e.get("toNode"), str) \
+                and e["fromNode"] in ids and e["toNode"] in ids:
             edges.append(e)
     return nodes, edges
 
@@ -1301,8 +1342,8 @@ def canvas_edge(e, by_id, ox, oy):
     """(svg markup, label markup) for one edge, in board coordinates."""
     a, b = by_id[e["fromNode"]], by_id[e["toNode"]]
     auto_a, auto_b = _auto_sides(a, b)
-    sa = e.get("fromSide") if e.get("fromSide") in SIDE_VEC else auto_a
-    sb = e.get("toSide") if e.get("toSide") in SIDE_VEC else auto_b
+    sa = e.get("fromSide") if isinstance(e.get("fromSide"), str) and e["fromSide"] in SIDE_VEC else auto_a
+    sb = e.get("toSide") if isinstance(e.get("toSide"), str) and e["toSide"] in SIDE_VEC else auto_b
     (x1, y1), (x2, y2) = _anchor(a, sa), _anchor(b, sb)
     x1, y1, x2, y2 = x1 + ox, y1 + oy, x2 + ox, y2 + oy
     k = max(40.0, min(300.0, 0.4 * ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5))

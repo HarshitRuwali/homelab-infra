@@ -71,6 +71,9 @@ preflight() {
     container_running "$NEXTCLOUD_APP_CONTAINER" || die "Nextcloud app container '$NEXTCLOUD_APP_CONTAINER' not running"
   fi
 
+  resolve_extra_paths
+  (( ${#EXTRA_PATHS_OK[@]} )) && info "preflight: extra backup paths: ${EXTRA_PATHS_OK[*]}"
+
   check_s3_reachable
   info "preflight: OK"
 }
