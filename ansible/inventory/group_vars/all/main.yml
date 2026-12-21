@@ -10,8 +10,21 @@ monitor_hostname: "{{ inventory_hostname }}"
 # in hosts.local.yml to the central nginx's private address so telemetry does
 # not depend on a round trip through the public tunnel. Other deployments
 # continue to use the site-specific public monitoring_domain.
-prometheus_remote_write_url: "{{ monitoring_ingest_base_url | default('https://' ~ monitoring_domain, true) }}/prometheus/api/v1/write"
-loki_write_url: "{{ monitoring_ingest_base_url | default('https://' ~ monitoring_domain, true) }}/loki/api/v1/push"
+# monitoring_central_url is that endpoint's base: the collectors push to it and
+# the playbooks' arrival checks (onboard.yml, rotate-collector-password.yml)
+# query it, so a site without a public name needs only monitoring_ingest_base_url.
+monitoring_central_url: "{{ monitoring_ingest_base_url | default('https://' ~ monitoring_domain, true) }}"
+# The CA the arrival checks trust when they call monitoring_central_url from the
+# controller: monitoring_ingest_ca_file for a private https URL, empty (system
+# trust store) for the public name. Unlike collector_ingest_ca_file it does not
+# depend on the host's own push URL, so it is also set for central, which pushes
+# over loopback but is checked through the ingest.
+monitoring_central_ca_file: >-
+  {{ monitoring_ingest_ca_file | default('')
+     if (monitoring_ingest_base_url | default('')) is match('https://')
+     else '' }}
+prometheus_remote_write_url: "{{ monitoring_central_url }}/prometheus/api/v1/write"
+loki_write_url: "{{ monitoring_central_url }}/loki/api/v1/push"
 # With an https:// monitoring_ingest_base_url, set monitoring_ingest_ca_file in
 # hosts.local.yml to the CA (a path on the Ansible controller) that signed the
 # central nginx's private certificate. Collectors trust only that CA on their

@@ -1,0 +1,979 @@
+#!/usr/bin/python3 -I
+"""argus-act: the one door through which Argus, the infra agent, acts on the fleet.
+
+    sudo /usr/local/sbin/argus-act [--dry-run] <action> [arguments]
+    sudo /usr/local/sbin/argus-act [--dry-run] request [--reason TEXT] <action> [arguments]
+    sudo /usr/local/sbin/argus-act [--dry-run] approved <id>
+    sudo /usr/local/sbin/argus-act pending
+
+Runs as root, started through sudo by the `argus` user (the sudoers drop-in allows
+this program and nothing else) or by root. Argus holds no fleet key: this program
+runs ssh as the fleet user with that user's ssh config, the central and
+deploy-live scripts, and ansible-playbook from the deploy checkout, after checking
+the action against /etc/argus-act/config.json (root only, written by the
+argus_guard role).
+
+Read (no approval; any host Argus may see):
+  status <host> <unit>                  systemctl status
+  journal <host> <unit> [--lines N] [--since TIME]    N <= 500, TIME as journalctl takes it
+  failed <host>                         systemctl --failed
+  df <host>                             disk usage
+  docker-ps <host>                      every container and its state
+  docker-logs <host> <container> [--lines N]
+  central <alerts|rules|rule|prom|range|loki|silences> [args]   the central script
+  deploy-check                          deploy-live check
+  playbook-check <host> <playbook>      ansible-playbook --check --limit <host>
+  pending                               open approval requests
+
+Mitigate (no approval; mutate-allowed hosts only; rate-limited):
+  restart|reload|reset-failed|start <host> <unit>
+  container-restart <host> <container>
+  journal-vacuum <host>                 journalctl --vacuum-size to the configured cap
+  apt-clean <host>                      apt-get clean
+  docker-builder-prune <host>           docker builder prune -f
+  docker-image-prune <host>             docker image prune -f (dangling only)
+  guest-restart <vmid>                  qm/pct reboot on the hypervisor; protected ids need approval
+  playbook <host> <playbook>            an allowlisted playbook, --limit <host>, from a clean deploy/live
+  silence <alertname> <host> <hours>    a Grafana silence; over the configured hours needs
+                                        approval, over 4 is refused (the policy's cap)
+
+Ask first (only through `request` and the owner's `approve <id>` in Homelab Urgent):
+  run <host> <command...>               one exact command, run over ssh as argv
+  any mitigate action refused by its host class, the unit denylist, the
+  playbook allowlist, a protected guest or a rate limit
+
+Forbidden hosts (OPNsense, the work VMs, anything not in the configured classes)
+are refused even with approval.
+
+--dry-run validates, decides and prints the exact argv without running it.
+
+Exit status: the action's own status when it ran; 2 bad usage; 3 refused;
+4 needs the owner's approval (the message names the `request` to send);
+5 not approved (no such request, used, expired, or no valid approval yet);
+1 internal error. Every call is logged to the journal as one JSON line under
+the identifier argus-act.
+"""
+from __future__ import annotations
+
+import fcntl
+import fnmatch
+import html
+import json
+import os
+import pwd
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import syslog
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+CONFIG_PATH = "/etc/argus-act/config.json"
+SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+RUNUSER = "/usr/sbin/runuser"
+SSH = "/usr/bin/ssh"
+GIT = "/usr/bin/git"
+# Cloudflare in front of the homeserver refuses urllib's default agent.
+UA = "argus-act/1.0"
+
+# Policy caps that no configuration can raise.
+MAX_LINES = 500
+MAX_SILENCE_HOURS = 4.0
+MAX_WORDS = 64
+MAX_ARG = 2000
+
+READ, MITIGATE, ASK = "read", "mitigate", "ask"
+
+HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+UNIT_RE = re.compile(r"[A-Za-z0-9@._:-]{1,128}")
+CONTAINER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+PLAYBOOK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\.yml")
+VMID_RE = re.compile(r"[1-9][0-9]{2,8}")
+INT_RE = re.compile(r"[0-9]{1,6}")
+SINCE_RE = re.compile(r"-?[A-Za-z0-9][A-Za-z0-9 :.+-]{0,39}")
+ALERT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.:()/-]{0,99}")
+HOURS_RE = re.compile(r"[0-9]{1,2}(\.[0-9]{1,2})?")
+REQ_ID_RE = re.compile(r"[0-9a-f]{8}")
+RULE_UID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+FILTER_RE = re.compile(r"[A-Za-z0-9 _.:()/-]{0,100}")
+FIRST_WORD_RE = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./+-]{0,127}")
+MXID_RE = re.compile(r"@[a-z0-9._=/+-]+:[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+# name: (class, positional fields, options)
+SPECS = {
+    "status": (READ, ("host", "unit"), ()),
+    "journal": (READ, ("host", "unit"), ("lines", "since")),
+    "failed": (READ, ("host",), ()),
+    "df": (READ, ("host",), ()),
+    "docker-ps": (READ, ("host",), ()),
+    "docker-logs": (READ, ("host", "container"), ("lines",)),
+    "central": (READ, None, ()),
+    "deploy-check": (READ, (), ()),
+    "playbook-check": (READ, ("host", "playbook"), ()),
+    "restart": (MITIGATE, ("host", "unit"), ()),
+    "reload": (MITIGATE, ("host", "unit"), ()),
+    "reset-failed": (MITIGATE, ("host", "unit"), ()),
+    "start": (MITIGATE, ("host", "unit"), ()),
+    "container-restart": (MITIGATE, ("host", "container"), ()),
+    "journal-vacuum": (MITIGATE, ("host",), ()),
+    "apt-clean": (MITIGATE, ("host",), ()),
+    "docker-builder-prune": (MITIGATE, ("host",), ()),
+    "docker-image-prune": (MITIGATE, ("host",), ()),
+    "guest-restart": (MITIGATE, ("vmid",), ()),
+    "playbook": (MITIGATE, ("host", "playbook"), ()),
+    "silence": (MITIGATE, ("alertname", "label_host", "hours"), ()),
+    "run": (ASK, None, ()),
+}
+UNIT_VERBS = {"restart", "reload", "reset-failed", "start"}
+# central subcommand: (min args, max args)
+CENTRAL = {"alerts": (0, 0), "rules": (0, 1), "rule": (1, 1), "prom": (1, 1),
+           "range": (1, 3), "loki": (1, 3), "silences": (0, 0)}
+
+CONFIG_KEYS = ("callers", "fleet_user", "ssh_config", "deploy_repo", "deploy_branch", "deploy_upstream",
+               "deploy_live", "central", "ansible_playbook", "extra_vars", "owner", "urgent_room", "homeserver",
+               "token_file", "state_dir", "local_host", "hypervisor", "monitor_ct", "hosts", "guests",
+               "protected_guests", "unit_denylist", "playbooks", "check_playbooks", "limits",
+               "approval_ttl_minutes", "silence_max_hours", "silence_host_label", "journal_vacuum_size")
+
+# Runs inside the monitoring container (pct exec), like the central script: the
+# Grafana admin credentials are read there and never leave it.
+SILENCE_PY = r'''
+import base64, json, sys, urllib.request
+from datetime import datetime, timedelta, timezone
+alertname, label, host, hours, comment = sys.argv[1:6]
+if not 0 < float(hours) <= 4:
+    sys.exit("hours must be above 0 and at most 4")
+env = {}
+for line in open("/etc/default/grafana-monitoring"):
+    line = line.strip()
+    if "=" in line and not line.startswith("#"):
+        k, v = line.split("=", 1)
+        env[k] = v.strip().strip('"').strip("'")
+now = datetime.now(timezone.utc)
+body = {"matchers": [{"name": "alertname", "value": alertname, "isRegex": False, "isEqual": True},
+                     {"name": label, "value": host, "isRegex": False, "isEqual": True}],
+        "startsAt": now.isoformat(), "endsAt": (now + timedelta(hours=float(hours))).isoformat(),
+        "createdBy": "argus-act", "comment": comment}
+auth = base64.b64encode((env["GF_SECURITY_ADMIN_USER"] + ":" + env["GF_SECURITY_ADMIN_PASSWORD"]).encode()).decode()
+req = urllib.request.Request("http://127.0.0.1:3000/api/alertmanager/grafana/api/v2/silences",
+                             data=json.dumps(body).encode(), method="POST",
+                             headers={"Content-Type": "application/json", "Authorization": "Basic " + auth})
+with urllib.request.urlopen(req, timeout=30) as r:
+    print("silence", json.load(r).get("silenceID", "?"), "until", body["endsAt"])
+'''
+
+
+# --- errors ------------------------------------------------------------------------------
+class ActError(Exception):
+    code = 1
+    decision = "error"
+
+
+class Usage(ActError):
+    code = 2
+    decision = "usage"
+
+
+class Refused(ActError):
+    code = 3
+    decision = "refused"
+
+
+class NeedsApproval(ActError):
+    code = 4
+    decision = "needs_approval"
+
+
+class NotApproved(ActError):
+    code = 5
+    decision = "not_approved"
+
+
+class Unreachable(ActError):
+    code = 1
+    decision = "matrix_unreachable"
+
+
+# --- configuration -----------------------------------------------------------------------
+def check_private(path: str, kind: str) -> None:
+    """A file or directory that steers this program must be root's alone."""
+    st = os.stat(path)
+    if st.st_uid != 0:
+        raise Refused(f"{kind} {path} is not owned by root")
+    if st.st_mode & 0o022:
+        raise Refused(f"{kind} {path} is writable by group or others")
+
+
+def load_config(path: str, strict: bool = True) -> dict:
+    try:
+        if strict:
+            check_private(path, "config")
+        with open(path) as f:
+            cfg = json.load(f)
+    except OSError as e:
+        raise ActError(f"cannot read {path}: {e.strerror}") from None
+    except ValueError as e:
+        raise ActError(f"{path} is not valid JSON: {e}") from None
+    missing = [k for k in CONFIG_KEYS if k not in cfg]
+    if missing:
+        raise ActError(f"{path} lacks {', '.join(missing)}")
+    if not MXID_RE.fullmatch(str(cfg["owner"])):
+        raise ActError(f"{path}: owner is not a Matrix user id")
+    if not str(cfg["urgent_room"]).startswith("!"):
+        raise ActError(f"{path}: urgent_room is not a room id")
+    if not str(cfg["homeserver"]).startswith("https://"):
+        raise ActError(f"{path}: homeserver must be an https URL")
+    hosts = cfg["hosts"]
+    for k in ("mutate", "read_only", "forbidden"):
+        if not isinstance(hosts.get(k), list):
+            raise ActError(f"{path}: hosts.{k} must be a list")
+    limits = cfg["limits"]
+    for k in ("same_action_per_hour", "mutations_per_hour", "requests_per_hour"):
+        if not isinstance(limits.get(k), int) or limits[k] < 1:
+            raise ActError(f"{path}: limits.{k} must be a positive integer")
+    if not 0 < float(cfg["silence_max_hours"]) <= MAX_SILENCE_HOURS:
+        raise ActError(f"{path}: silence_max_hours must be above 0 and at most {MAX_SILENCE_HOURS:g}")
+    if not isinstance(cfg["approval_ttl_minutes"], int) or not 1 <= cfg["approval_ttl_minutes"] <= 24 * 60:
+        raise ActError(f"{path}: approval_ttl_minutes must be 1 to 1440")
+    if not re.fullmatch(r"[0-9]{1,6}[KMG]", str(cfg["journal_vacuum_size"])):
+        raise ActError(f"{path}: journal_vacuum_size must look like 500M")
+    if not HOST_RE.fullmatch(str(cfg["silence_host_label"])):
+        raise ActError(f"{path}: silence_host_label is not a label name")
+    for vmid, g in cfg["guests"].items():
+        if not VMID_RE.fullmatch(vmid) or g.get("type") not in ("lxc", "qemu"):
+            raise ActError(f"{path}: guest {vmid} needs a numeric id and type lxc or qemu")
+    cfg["protected_guests"] = [str(int(v)) for v in cfg["protected_guests"]]
+    return cfg
+
+
+def parse_ssh_config(path: str) -> dict:
+    """{name: {"user": ...}} for every `Host <name> [aliases]` block: the first
+    word is the name. Patterns (*, ?, !) and Match blocks are ignored."""
+    hosts, cur = {}, None
+    try:
+        lines = open(path).read().splitlines()
+    except OSError as e:
+        raise ActError(f"cannot read the ssh config {path}: {e.strerror}") from None
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = re.split(r"[\s=]+", s, maxsplit=1)
+        key, val = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
+        if key == "host":
+            words = val.split()
+            name = words[0] if words else ""
+            cur = None
+            if HOST_RE.fullmatch(name) and not any(c in name for c in "*?!"):
+                cur = name
+                hosts.setdefault(name, {"user": None})
+        elif key == "match":
+            cur = None
+        elif key == "user" and cur:
+            hosts[cur]["user"] = val
+    return hosts
+
+
+# --- the action, parsed ------------------------------------------------------------------
+class Action:
+    def __init__(self, name, cls, argv, host=None, fields=None, opts=None, words=None):
+        self.name, self.cls, self.argv = name, cls, argv
+        self.host, self.fields, self.opts, self.words = host, fields or {}, opts or {}, words or []
+
+    @property
+    def mutating(self) -> bool:
+        return self.cls in (MITIGATE, ASK)
+
+
+def check_clean(arg: str) -> None:
+    if not isinstance(arg, str) or CONTROL_RE.search(arg) or len(arg) > MAX_ARG:
+        raise Usage("arguments must be single-line text without control characters, at most %d characters" % MAX_ARG)
+
+
+def validate_field(kind: str, value: str) -> str:
+    ok = {
+        "host": lambda v: HOST_RE.fullmatch(v),
+        "label_host": lambda v: HOST_RE.fullmatch(v),
+        "unit": lambda v: UNIT_RE.fullmatch(v) and not v.startswith(("-", ".")) and ".." not in v,
+        "container": lambda v: CONTAINER_RE.fullmatch(v),
+        "playbook": lambda v: PLAYBOOK_RE.fullmatch(v),
+        "vmid": lambda v: VMID_RE.fullmatch(v),
+        "alertname": lambda v: ALERT_RE.fullmatch(v) and v == v.strip(),
+        "hours": lambda v: HOURS_RE.fullmatch(v) and float(v) > 0,
+        "lines": lambda v: INT_RE.fullmatch(v) and 1 <= int(v) <= MAX_LINES,
+        "since": lambda v: SINCE_RE.fullmatch(v) and v == v.strip(),
+    }[kind]
+    if not ok(value):
+        raise Usage(f"invalid {kind.replace('_', ' ')}: {value!r}")
+    return value
+
+
+def parse_central(rest: list) -> Action:
+    if not rest or rest[0] not in CENTRAL:
+        raise Usage("central takes one of: " + ", ".join(CENTRAL))
+    sub, args = rest[0], rest[1:]
+    lo, hi = CENTRAL[sub]
+    if not lo <= len(args) <= hi:
+        raise Usage(f"central {sub} takes {lo} to {hi} arguments")
+    if sub == "rules" and args and not FILTER_RE.fullmatch(args[0]):
+        raise Usage("invalid rules filter")
+    if sub == "rule" and not RULE_UID_RE.fullmatch(args[0]):
+        raise Usage("invalid rule uid")
+    if sub in ("prom", "range", "loki"):
+        if not args[0].strip() or args[0].startswith("-"):
+            raise Usage("the query must not be empty or start with '-'")
+        bounds = {"range": ((1, 10080), (1, 3600)), "loki": ((1, 10080), (1, 5000))}.get(sub, ())
+        for value, (low, high) in zip(args[1:], bounds):
+            if not INT_RE.fullmatch(value) or not low <= int(value) <= high:
+                raise Usage(f"central {sub}: {value!r} must be a number from {low} to {high}")
+    return Action("central", READ, ["central", sub, *args], words=[sub, *args])
+
+
+def parse(argv: list) -> Action:
+    if not argv:
+        raise Usage("no action given; see --help")
+    for a in argv:
+        check_clean(a)
+    name, rest = argv[0], list(argv[1:])
+    if name not in SPECS:
+        raise Usage(f"unknown action {name!r}; see --help")
+    cls, positional, options = SPECS[name]
+    if name == "central":
+        return parse_central(rest)
+    if name == "run":
+        if len(rest) < 2:
+            raise Usage("run takes a host and a command")
+        host, words = validate_field("host", rest[0]), rest[1:]
+        if len(words) > MAX_WORDS or not FIRST_WORD_RE.fullmatch(words[0]):
+            raise Usage("run: the command must start with a program name (not an option) and have at most %d words" % MAX_WORDS)
+        return Action(name, ASK, [name, host, *words], host=host, words=words)
+    values, opts, i = [], {}, 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok.startswith("-"):
+            key, eq, val = tok.partition("=")
+            opt = key[2:] if key.startswith("--") else ""
+            if opt not in options:
+                raise Usage(f"{name}: unknown option {key!r} (arguments may not start with '-')")
+            if opt in opts:
+                raise Usage(f"{name}: {key} given twice")
+            if not eq:
+                i += 1
+                if i >= len(rest):
+                    raise Usage(f"{name}: {key} needs a value")
+                val = rest[i]
+            opts[opt] = validate_field(opt, val)
+        else:
+            values.append(tok)
+        i += 1
+    if len(values) != len(positional):
+        raise Usage(f"{name} takes {len(positional)} argument(s): {' '.join('<%s>' % p for p in positional) or 'none'}")
+    fields = {k: validate_field(k, v) for k, v in zip(positional, values)}
+    canon = [name, *values] + [f"--{k}={opts[k]}" for k in sorted(opts)]
+    return Action(name, cls, canon, host=fields.get("host"), fields=fields, opts=opts)
+
+
+# --- policy --------------------------------------------------------------------------------
+def host_class(rt, host: str) -> str:
+    cfg = rt.cfg
+    if host in cfg["hosts"]["forbidden"]:
+        raise Refused(f"{host} is a forbidden host (firewall, work or tenant machine): never, not even with approval")
+    reachable = host in rt.ssh or host == cfg["local_host"]
+    if host in cfg["hosts"]["read_only"] and reachable:
+        return "read_only"
+    if host in cfg["hosts"]["mutate"] and reachable:
+        return "mutate"
+    raise Refused(f"{host} is not a fleet host argus-act knows (not in both the ssh config and a host class)")
+
+
+def unit_denied(cfg: dict, unit: str) -> bool:
+    base = re.sub(r"\.(service|socket|timer|target|path|mount|automount|scope|slice|swap|device)$", "", unit)
+    names = {unit, base, base.split("@", 1)[0], base.split("@", 1)[0] + "@" if "@" in base else base}
+    return any(fnmatch.fnmatchcase(n, pat) for pat in cfg["unit_denylist"] for n in names)
+
+
+def target_of(a: Action) -> str:
+    if a.name == "guest-restart":
+        return "guest:" + a.fields["vmid"]
+    if a.name == "silence":
+        return "silence:" + a.fields["label_host"]
+    return a.host or "-"
+
+
+def decide(rt, a: Action) -> list:
+    """Raise Refused for what is never allowed; return the reasons the action
+    needs the owner's approval (empty: it may run as it is)."""
+    cfg, reasons = rt.cfg, []
+    hclass = host_class(rt, a.host) if a.host else None
+    if a.name == "run":
+        reasons.append("`run` is ask-first: an arbitrary command always needs the owner's approval")
+    elif a.name == "playbook-check":
+        if a.fields["playbook"] not in set(cfg["check_playbooks"]) | set(cfg["playbooks"]):
+            raise Refused(f"{a.fields['playbook']} is not in the check list")
+    elif a.name == "guest-restart":
+        vmid = a.fields["vmid"]
+        if vmid not in cfg["guests"]:
+            raise Refused(f"guest {vmid} is not a fleet guest (work and tenant VMs are hands-off)")
+        if vmid in cfg["protected_guests"]:
+            reasons.append(f"guest {vmid} ({cfg['guests'][vmid].get('name', '?')}) is protected")
+        host_class(rt, cfg["hypervisor"])
+    elif a.name == "silence":
+        label_host = a.fields["label_host"]
+        if label_host not in set(cfg["hosts"]["mutate"]) | set(cfg["hosts"]["read_only"]):
+            reasons.append(f"{label_host} is not a fleet host")
+        if float(a.fields["hours"]) > MAX_SILENCE_HOURS:
+            raise Refused(f"a silence is at most {MAX_SILENCE_HOURS:g} hours; ask the owner to silence for longer")
+        if float(a.fields["hours"]) > float(cfg["silence_max_hours"]):
+            reasons.append(f"a silence longer than {float(cfg['silence_max_hours']):g} hours")
+        host_class(rt, cfg["hypervisor"])
+    elif a.cls == MITIGATE:
+        if hclass == "read_only":
+            reasons.append(f"{a.host} is read-only for Argus")
+        if a.name in UNIT_VERBS and unit_denied(cfg, a.fields["unit"]):
+            reasons.append(f"{a.fields['unit']} is on the unit denylist")
+        if a.name == "playbook" and a.fields["playbook"] not in cfg["playbooks"]:
+            reasons.append(f"{a.fields['playbook']} is not on the playbook allowlist")
+    return reasons
+
+
+def check_limits(rt, a: Action, history: list) -> None:
+    now, lim = rt.now(), rt.cfg["limits"]
+    recent = [h for h in history if now - h["t"] < 3600]
+    same = [h for h in recent if h["action"] == a.name and h["target"] == target_of(a)]
+    if len(same) >= lim["same_action_per_hour"]:
+        raise NeedsApproval(f"rate limit: {a.name} on {target_of(a)} ran {len(same)} times in the last hour")
+    if len(recent) >= lim["mutations_per_hour"]:
+        raise NeedsApproval(f"rate limit: {len(recent)} mutating actions in the last hour")
+
+
+# --- what runs -----------------------------------------------------------------------------
+class Step:
+    def __init__(self, argv, display, cwd=None, env=None, capture=False, timeout=300):
+        self.argv, self.display, self.cwd, self.env = argv, display, cwd, env
+        self.capture, self.timeout = capture, timeout
+
+
+def fleet_env(rt) -> dict:
+    home = rt.fleet_home()
+    user = rt.cfg["fleet_user"]
+    return {"PATH": SAFE_PATH, "HOME": home, "USER": user, "LOGNAME": user, "LANG": "C.UTF-8"}
+
+
+def as_fleet(rt, argv, display, cwd=None, capture=False, timeout=300) -> Step:
+    """A local command as the fleet user, who owns the keys and the checkout."""
+    return Step([RUNUSER, "-u", rt.cfg["fleet_user"], "--", *argv], display,
+                cwd=cwd or rt.fleet_home(), env=fleet_env(rt), capture=capture, timeout=timeout)
+
+
+def on_host(rt, host: str, argv: list, timeout=300) -> Step:
+    """argv on a fleet host. The remote command is quoted word by word, so the
+    remote shell rebuilds exactly this argv; sudo -n when the login is not root."""
+    if host == rt.cfg["local_host"]:
+        return Step(list(argv), f"on {host} (local, as root): {shlex.join(argv)}",
+                    cwd="/", env={"PATH": SAFE_PATH, "LANG": "C.UTF-8", "HOME": "/root"}, timeout=timeout)
+    user = (rt.ssh.get(host) or {}).get("user") or rt.cfg["fleet_user"]
+    remote = list(argv) if user == "root" else ["sudo", "-n", *argv]
+    ssh = [SSH, "-F", rt.cfg["ssh_config"], "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, shlex.join(remote)]
+    return as_fleet(rt, ssh, f"on {host}: {shlex.join(remote)}", timeout=timeout)
+
+
+def plan(rt, a: Action) -> tuple:
+    """(prechecks, steps). Prechecks are captured read-only commands whose
+    result decides whether the steps run."""
+    cfg, f, n = rt.cfg, a.fields, a.name
+    host = a.host
+    ansible_dir = cfg["deploy_repo"].rstrip("/") + "/ansible"
+    pre = []
+    if n == "status":
+        steps = [on_host(rt, host, ["systemctl", "status", "--no-pager", "--lines=20", "--", f["unit"]])]
+    elif n == "journal":
+        argv = ["journalctl", "--no-pager", "--output=short-iso", "--unit=" + f["unit"], "--lines=" + a.opts.get("lines", "100")]
+        if "since" in a.opts:
+            argv.append("--since=" + a.opts["since"])
+        steps = [on_host(rt, host, argv)]
+    elif n == "failed":
+        steps = [on_host(rt, host, ["systemctl", "--failed", "--no-pager", "--plain"])]
+    elif n == "df":
+        steps = [on_host(rt, host, ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs", "-x", "overlay"])]
+    elif n == "docker-ps":
+        steps = [on_host(rt, host, ["docker", "ps", "-a", "--format", "table {{.Names}}\t{{.Status}}\t{{.Image}}"])]
+    elif n == "docker-logs":
+        steps = [on_host(rt, host, ["docker", "logs", "--timestamps", "--tail=" + a.opts.get("lines", "100"), f["container"]])]
+    elif n == "central":
+        steps = [as_fleet(rt, [cfg["central"], *a.words], "central " + shlex.join(a.words), timeout=120)]
+    elif n == "deploy-check":
+        steps = [as_fleet(rt, [cfg["deploy_live"], "check"], "deploy-live check", timeout=300)]
+    elif n in ("playbook-check", "playbook"):
+        argv = [cfg["ansible_playbook"], "playbooks/" + f["playbook"], "-e", "@" + cfg["extra_vars"], "--limit", host]
+        if n == "playbook-check":
+            argv.append("--check")
+        else:
+            repo = cfg["deploy_repo"]
+            pre = [as_fleet(rt, [GIT, "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"], "branch", capture=True, timeout=30),
+                   as_fleet(rt, [GIT, "-C", repo, "status", "--porcelain", "--untracked-files=no"], "clean", capture=True, timeout=30),
+                   as_fleet(rt, [GIT, "-C", repo, "rev-parse", "HEAD", cfg["deploy_upstream"]], "upstream", capture=True, timeout=30)]
+        steps = [as_fleet(rt, argv, "in " + ansible_dir + ": " + shlex.join(argv), cwd=ansible_dir, timeout=3600)]
+    elif n in UNIT_VERBS:
+        steps = [on_host(rt, host, ["systemctl", n, "--", f["unit"]])]
+    elif n == "container-restart":
+        steps = [on_host(rt, host, ["docker", "restart", f["container"]])]
+    elif n == "journal-vacuum":
+        steps = [on_host(rt, host, ["journalctl", "--vacuum-size=" + cfg["journal_vacuum_size"]])]
+    elif n == "apt-clean":
+        steps = [on_host(rt, host, ["apt-get", "clean"])]
+    elif n == "docker-builder-prune":
+        steps = [on_host(rt, host, ["docker", "builder", "prune", "-f"])]
+    elif n == "docker-image-prune":
+        steps = [on_host(rt, host, ["docker", "image", "prune", "-f"])]
+    elif n == "guest-restart":
+        tool = "pct" if cfg["guests"][f["vmid"]]["type"] == "lxc" else "qm"
+        steps = [on_host(rt, cfg["hypervisor"], [tool, "reboot", f["vmid"]])]
+    elif n == "silence":
+        comment = f"argus-act for {rt.caller}"
+        argv = ["pct", "exec", str(cfg["monitor_ct"]), "--", "python3", "-I", "-c", SILENCE_PY,
+                f["alertname"], cfg["silence_host_label"], f["label_host"], f["hours"], comment]
+        step = on_host(rt, cfg["hypervisor"], argv, timeout=120)
+        step.display = (f"on {cfg['hypervisor']}: Grafana silence in CT {cfg['monitor_ct']}: alertname={f['alertname']!r} "
+                        f"{cfg['silence_host_label']}={f['label_host']!r} for {f['hours']} h")
+        steps = [step]
+    elif n == "run":
+        steps = [on_host(rt, host, a.words, timeout=600)]
+    else:  # pragma: no cover - SPECS and plan() list the same names
+        raise ActError(f"no plan for {n}")
+    return pre, steps
+
+
+def run_prechecks(rt, a: Action, pre: list) -> None:
+    if not pre:
+        return
+    outs = []
+    for step in pre:
+        rc, out = rt.execute(step)
+        if rc != 0:
+            raise Refused(f"precheck {step.display!r} failed (exit {rc})")
+        outs.append(out)
+    branch, dirty, revs = outs[0].strip(), outs[1].strip(), outs[2].split()
+    if branch != rt.cfg["deploy_branch"]:
+        raise Refused(f"the deploy checkout is on {branch!r}, not {rt.cfg['deploy_branch']}")
+    if dirty:
+        raise Refused("the deploy checkout has uncommitted changes")
+    if len(revs) != 2 or revs[0] != revs[1]:
+        raise Refused(f"{rt.cfg['deploy_branch']} is not equal to {rt.cfg['deploy_upstream']}; run deploy-live build first")
+
+
+# --- state: rate-limit history and approval requests ------------------------------------------
+@contextmanager
+def locked(rt):
+    with open(os.path.join(rt.state_dir, "lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def load_state(rt, name: str, default):
+    try:
+        with open(os.path.join(rt.state_dir, name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_state(rt, name: str, data) -> None:
+    path = os.path.join(rt.state_dir, name)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+# --- Matrix ------------------------------------------------------------------------------------
+class Matrix:
+    """The plain client-server API, as @argus, with the token from the root-only file."""
+
+    def __init__(self, homeserver: str, token: str):
+        self.base, self.token = homeserver.rstrip("/"), token
+
+    def call(self, method: str, path: str, body=None) -> dict:
+        req = urllib.request.Request(
+            self.base + path, data=json.dumps(body).encode() if body is not None else None,
+            headers={"User-Agent": UA, "Content-Type": "application/json", "Authorization": "Bearer " + self.token},
+            method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise Unreachable(f"{method} {path.split('?')[0]} -> HTTP {e.code}") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            raise Unreachable(str(getattr(e, "reason", e))) from None
+
+    def room(self, room_id: str) -> str:
+        return "/_matrix/client/v3/rooms/" + urllib.parse.quote(room_id, safe="")
+
+    def send(self, room_id: str, content: dict) -> str:
+        r = self.call("PUT", self.room(room_id) + "/send/m.room.message/" + uuid.uuid4().hex, content)
+        return r.get("event_id", "")
+
+    def messages_since(self, room_id: str, since_ms: int) -> list:
+        out, frm = [], None
+        filt = json.dumps({"types": ["m.room.message"]})
+        for _ in range(20):
+            q = {"dir": "b", "limit": "100", "filter": filt}
+            if frm:
+                q["from"] = frm
+            page = self.call("GET", self.room(room_id) + "/messages?" + urllib.parse.urlencode(q))
+            chunk = page.get("chunk", [])
+            for ev in chunk:
+                if ev.get("origin_server_ts", 0) <= since_ms:
+                    return list(reversed(out))
+                out.append(ev)
+            frm = page.get("end")
+            if not chunk or not frm:
+                break
+        return list(reversed(out))
+
+
+def load_token(path: str, strict: bool = True) -> str:
+    try:
+        if strict:
+            check_private(path, "token file")
+            if os.stat(path).st_mode & 0o077:
+                raise Refused(f"token file {path} must be mode 0600")
+        text = open(path).read()
+    except OSError as e:
+        raise ActError(f"cannot read the Matrix token file {path}: {e.strerror}") from None
+    for line in text.splitlines():
+        k, _, v = line.strip().partition("=")
+        if k.strip() == "MATRIX_ACCESS_TOKEN" and v.strip():
+            return v.strip().strip('"').strip("'")
+    raise ActError(f"{path} has no MATRIX_ACCESS_TOKEN")
+
+
+def strip_reply_fallback(body: str) -> str:
+    lines = body.split("\n")
+    i = 0
+    while i < len(lines) and lines[i].startswith(">"):
+        i += 1
+    if i and i < len(lines) and lines[i].strip() == "":
+        i += 1
+    return "\n".join(lines[i:])
+
+
+def approval_matches(ev: dict, req: dict, owner: str, room_id: str) -> bool:
+    """The owner's own `approve <id>` in the urgent room, after the request and
+    within its TTL: a plain message, or a reply or thread reply to the request.
+    Only the sender id counts; display names, edits and notices never do."""
+    if not isinstance(ev, dict) or ev.get("type") != "m.room.message":
+        return False
+    if ev.get("sender") != owner:
+        return False
+    if ev.get("room_id") not in (None, room_id):
+        return False
+    ts = ev.get("origin_server_ts")
+    if not isinstance(ts, int) or not req["created"] * 1000 < ts <= req["expires"] * 1000:
+        return False
+    c = ev.get("content")
+    if not isinstance(c, dict) or c.get("msgtype") != "m.text" or "m.new_content" in c:
+        return False
+    rel = c.get("m.relates_to") or {}
+    if not isinstance(rel, dict) or rel.get("rel_type") not in (None, "m.thread"):
+        return False
+    body = c.get("body")
+    if not isinstance(body, str):
+        return False
+    in_reply_to = rel.get("m.in_reply_to")
+    reply_to = in_reply_to.get("event_id") if isinstance(in_reply_to, dict) else None
+    if rel.get("rel_type") == "m.thread":
+        if rel.get("event_id") != req.get("event_id"):
+            return False
+    elif reply_to is not None:
+        if reply_to != req.get("event_id"):
+            return False
+        body = strip_reply_fallback(body)
+    return body.strip().lower() == "approve " + req["id"]
+
+
+# --- runtime -------------------------------------------------------------------------------------
+class Runtime:
+    """Everything the program touches outside itself. main() builds the real one;
+    the tests build one with a fake executor, Matrix client and clock."""
+
+    def __init__(self, cfg, caller, ssh=None, execute=None, matrix=None, log=None, now=None, out=None, strict=True):
+        self.cfg, self.caller, self.strict = cfg, caller, strict
+        self.state_dir = cfg["state_dir"]
+        self.ssh = ssh if ssh is not None else parse_ssh_config(cfg["ssh_config"])
+        self.execute = execute or real_execute
+        self._matrix = matrix
+        self.log_line = log or syslog_line
+        self.now = now or time.time
+        self.out = out or sys.stdout
+
+    def fleet_home(self) -> str:
+        try:
+            return pwd.getpwnam(self.cfg["fleet_user"]).pw_dir
+        except KeyError:
+            return "/home/" + self.cfg["fleet_user"]
+
+    def matrix(self):
+        if self._matrix is None:
+            self._matrix = Matrix(self.cfg["homeserver"], load_token(self.cfg["token_file"], self.strict))
+        return self._matrix
+
+    def say(self, text: str) -> None:
+        print(text, file=self.out)
+
+    def log(self, **rec) -> None:
+        rec.setdefault("caller", self.caller)
+        self.log_line(json.dumps(rec, sort_keys=True))
+
+
+def real_execute(step: Step) -> tuple:
+    sys.stdout.flush()
+    try:
+        p = subprocess.run(step.argv, cwd=step.cwd, env=step.env, stdin=subprocess.DEVNULL,
+                           capture_output=step.capture, text=True, timeout=step.timeout)
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    except OSError as e:
+        print(f"argus-act: cannot start {step.argv[0]}: {e.strerror}", file=sys.stderr)
+        return 127, ""
+    return p.returncode, (p.stdout if step.capture else "")
+
+
+def syslog_line(line: str) -> None:
+    syslog.openlog("argus-act", syslog.LOG_PID, syslog.LOG_AUTHPRIV)
+    syslog.syslog(syslog.LOG_INFO, line)
+
+
+def caller_of(euid: int, environ, getpwnam, callers: list) -> str:
+    """root itself, or a configured caller through sudo (SUDO_USER and SUDO_UID
+    are set by sudo and must agree with the password database)."""
+    if euid != 0:
+        raise Refused("argus-act runs as root: sudo /usr/local/sbin/argus-act ...")
+    user = environ.get("SUDO_USER")
+    if user is None:
+        return "root"
+    if user != "root" and user not in callers:
+        raise Refused(f"{user} may not use argus-act")
+    try:
+        uid = getpwnam(user).pw_uid
+    except KeyError:
+        raise Refused(f"unknown sudo user {user}") from None
+    if environ.get("SUDO_UID") != str(uid):
+        raise Refused("SUDO_UID does not match SUDO_USER")
+    return user
+
+
+# --- the commands -------------------------------------------------------------------------------
+def execute_action(rt, a: Action, dry: bool, approval: dict | None = None) -> int:
+    reasons = decide(rt, a)
+    pre, steps = plan(rt, a)
+    base = {"action": a.name, "class": a.cls, "target": target_of(a), "argv": a.argv,
+            "request": approval["id"] if approval else None}
+    if reasons and not approval:
+        raise NeedsApproval("; ".join(reasons))
+    if a.mutating and not approval:
+        with locked(rt):
+            history = load_state(rt, "history.json", [])
+            check_limits(rt, a, history)
+            if not dry:
+                history = [h for h in history if rt.now() - h["t"] < 2 * 3600]
+                history.append({"t": rt.now(), "action": a.name, "target": target_of(a)})
+                save_state(rt, "history.json", history)
+    elif a.mutating and not dry:
+        with locked(rt):
+            history = [h for h in load_state(rt, "history.json", []) if rt.now() - h["t"] < 2 * 3600]
+            history.append({"t": rt.now(), "action": a.name, "target": target_of(a), "approved": approval["id"]})
+            save_state(rt, "history.json", history)
+    if dry:
+        rt.say(f"would run ({a.cls}{', approved ' + approval['id'] if approval else ''}): argus-act {shlex.join(a.argv)}")
+        for s in pre:
+            rt.say(f"  check  {s.display}\n         argv {json.dumps(s.argv)}")
+        for s in steps:
+            rt.say(f"  run    {s.display}\n         argv {json.dumps(s.argv)}")
+        rt.log(decision="dry_run", **base)
+        return 0
+    run_prechecks(rt, a, pre)
+    rc = 0
+    for s in steps:
+        rc, _ = rt.execute(s)
+        if rc != 0:
+            break
+    rt.log(decision="approved" if approval else "allowed", rc=rc, **base)
+    return rc
+
+
+def cmd_request(rt, args: list, dry: bool) -> int:
+    reason = ""
+    if args[:1] == ["--reason"]:
+        if len(args) < 2:
+            raise Usage("--reason needs a text")
+        reason, args = args[1], args[2:]
+    elif args[:1] and args[0].startswith("--reason="):
+        reason, args = args[0].split("=", 1)[1], args[1:]
+    check_clean(reason)
+    reason = reason[:300]
+    a = parse(args)
+    if a.cls == READ:
+        raise Usage(f"{a.name} is a read action and needs no approval; run it directly")
+    reasons = decide(rt, a)  # forbidden hosts and unknown guests stop here
+    pre, steps = plan(rt, a)
+    cfg, now = rt.cfg, rt.now()
+    rid = secrets.token_hex(4)
+    expires = now + cfg["approval_ttl_minutes"] * 60
+    owner = cfg["owner"]
+    until = datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    why = "; ".join(reasons) or "Argus asks before acting"
+    lines = [f"{owner} Argus asks for approval {rid}",
+             f"Action: argus-act {shlex.join(a.argv)}"]
+    lines += [f"Runs: {s.display}" for s in pre + steps]
+    lines += [f"Why it needs you: {why}"]
+    if reason:
+        lines.append(f"Argus's note (unverified, may quote alert text): {reason}")
+    lines += [f"To approve, reply here exactly: approve {rid}",
+              f"Valid until {until}. Only {owner} can approve; ignore this to refuse."]
+    body = "\n".join(lines)
+    content = {"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html",
+               "formatted_body": "<br>".join(html.escape(x) for x in lines), "m.mentions": {"user_ids": [owner]}}
+    base = {"action": a.name, "class": a.cls, "target": target_of(a), "argv": a.argv, "request": rid}
+    if dry:
+        rt.say("would post to Homelab Urgent:\n" + body)
+        rt.log(decision="request_dry_run", **base)
+        return 0
+    with locked(rt):
+        reqs = load_state(rt, "requests.json", {})
+        recent = [r for r in reqs.values() if now - r["created"] < 3600]
+        if len(recent) >= cfg["limits"]["requests_per_hour"]:
+            raise Refused(f"{len(recent)} approval requests in the last hour; wait before asking again")
+    event_id = rt.matrix().send(cfg["urgent_room"], content)
+    if not event_id:
+        raise ActError("the homeserver returned no event id; nothing was recorded")
+    with locked(rt):
+        reqs = {k: v for k, v in load_state(rt, "requests.json", {}).items() if now - v["created"] < 7 * 86400}
+        reqs[rid] = {"id": rid, "argv": a.argv, "requester": rt.caller, "created": now, "expires": expires,
+                     "reasons": reasons, "event_id": event_id, "used": False}
+        save_state(rt, "requests.json", reqs)
+    rt.log(decision="requested", **base)
+    rt.say(rid)
+    return 0
+
+
+def cmd_approved(rt, args: list, dry: bool) -> int:
+    if len(args) != 1 or not REQ_ID_RE.fullmatch(args[0]):
+        raise Usage("approved takes one request id (8 hex characters)")
+    rid, cfg = args[0], rt.cfg
+
+    def current():
+        req = load_state(rt, "requests.json", {}).get(rid)
+        if not req:
+            raise NotApproved(f"no request {rid}")
+        if req.get("used"):
+            raise NotApproved(f"request {rid} was already used")
+        if rt.now() > req["expires"]:
+            raise NotApproved(f"request {rid} expired")
+        return req
+
+    with locked(rt):
+        req = current()
+    events = rt.matrix().messages_since(cfg["urgent_room"], int(req["created"] * 1000))
+    ok = [ev for ev in events if approval_matches(ev, req, cfg["owner"], cfg["urgent_room"])]
+    if not ok:
+        rt.log(decision="not_approved", action="approved", request=rid, argv=req["argv"])
+        raise NotApproved(f"no approval for {rid} from {cfg['owner']} yet")
+    a = parse(req["argv"])
+    if dry:
+        return execute_action(rt, a, True, approval=req)
+    with locked(rt):
+        req = current()
+        reqs = load_state(rt, "requests.json", {})
+        reqs[rid].update(used=True, used_at=rt.now(), approval_event=ok[0].get("event_id"))
+        save_state(rt, "requests.json", reqs)
+    return execute_action(rt, a, False, approval=req)
+
+
+def cmd_pending(rt) -> int:
+    reqs = load_state(rt, "requests.json", {})
+    now = rt.now()
+    open_ = [r for r in reqs.values() if not r.get("used") and now <= r["expires"]]
+    for r in sorted(open_, key=lambda r: r["created"]):
+        left = int((r["expires"] - now) // 60)
+        rt.say(f"{r['id']}  {left} min left  argus-act {shlex.join(r['argv'])}")
+    if not open_:
+        rt.say("no open requests")
+    return 0
+
+
+def dispatch(rt, argv: list) -> int:
+    args, dry = list(argv), False
+    while args and args[0].startswith("-"):
+        if args[0] == "--dry-run":
+            dry = True
+            args.pop(0)
+        elif args[0] in ("-h", "--help"):
+            rt.say(__doc__)
+            return 0
+        else:
+            raise Usage(f"unknown option {args[0]!r}; --dry-run goes before the action")
+    if not args:
+        raise Usage("no action given; see --help")
+    verb = args[0]
+    if verb == "request":
+        return cmd_request(rt, args[1:], dry)
+    if verb == "approved":
+        return cmd_approved(rt, args[1:], dry)
+    if verb == "pending":
+        if len(args) != 1:
+            raise Usage("pending takes no arguments")
+        return cmd_pending(rt)
+    return execute_action(rt, parse(args), dry)
+
+
+def guarded(rt, argv: list) -> int:
+    """dispatch() with every refusal logged and turned into its exit status."""
+    try:
+        return dispatch(rt, argv)
+    except ActError as e:
+        rt.log(decision=e.decision, argv=[a if isinstance(a, str) else "?" for a in argv][:MAX_WORDS],
+               reason=str(e)[:500], rc=e.code)
+        msg = str(e)
+        if isinstance(e, NeedsApproval):
+            msg += ". This needs the owner's approval: argus-act request <the same action>"
+        print(f"argus-act: {msg}", file=sys.stderr)
+        return e.code
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    try:
+        if os.geteuid() != 0:
+            raise Refused("argus-act runs as root: sudo /usr/local/sbin/argus-act ...")
+        cfg = load_config(CONFIG_PATH, strict=True)
+        caller = caller_of(os.geteuid(), os.environ, pwd.getpwnam, cfg["callers"])
+        check_private(cfg["state_dir"], "state directory")
+        rt = Runtime(cfg, caller)
+    except ActError as e:
+        try:
+            syslog_line(json.dumps({"decision": e.decision, "reason": str(e)[:500], "rc": e.code,
+                                    "sudo_user": os.environ.get("SUDO_USER")}, sort_keys=True))
+        except Exception:
+            pass
+        print(f"argus-act: {e}", file=sys.stderr)
+        return e.code
+    return guarded(rt, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,46 @@
+---
+# The program, its configuration (root only) and its state directory. The Matrix
+# token file is placed by hand; the role never writes it.
+
+- name: Create the configuration and state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - "{{ argus_guard_config_dir }}"
+    - "{{ argus_guard_state_dir }}"
+
+- name: Install argus-act
+  ansible.builtin.copy:
+    src: argus-act
+    dest: "{{ argus_guard_program }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the configuration
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ argus_guard_config_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: /usr/bin/python3 -I -m json.tool %s
+
+- name: Look for the Matrix token file
+  ansible.builtin.stat:
+    path: "{{ argus_guard_token_file }}"
+  register: argus_guard_token
+
+# Never templated from a secret: the file is a hand-made copy of @argus's access
+# token. Only its owner and mode are enforced, and only when it exists.
+- name: Keep the Matrix token file root-only
+  ansible.builtin.file:
+    path: "{{ argus_guard_token_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: argus_guard_token.stat.exists

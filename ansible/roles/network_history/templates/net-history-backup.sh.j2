@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# Managed by ansible/roles/network_history. Do not edit by hand.
+#
+# Nightly dump of the permanent network history (database {{ network_history_db_name }},
+# schema net) from the PostgreSQL host, copied to the cloud-services VM where the
+# s3-backup module picks it up (EXTRA_BACKUP_PATHS). Run by net-history-backup.service.
+#
+#   1. pg_dump -Fc --schema=net as the read-only role {{ network_history_db_reader }}, inside a
+#      pinned postgres image (the same one nethist uses). Nothing else is dumped.
+#   2. pg_restore --list and pg_restore -f /dev/null (which decodes every data block) on the
+#      finished file, in the same image.
+#   3. keep the newest N dumps locally.
+#   4. stream the dump to cloud-services over SSH with a key that is authorised there for
+#      one forced command, net-history-receive, and sends only "<name> <sha256>". The receiver
+#      writes a part file in a directory that s3-backup does not back up, checks the sha256,
+#      moves it into place and keeps the newest M. One SSH session, no sudo.
+#   5. write the net_history_backup_* metrics for Alloy's textfile collector.
+#
+# The password never reaches an argument list or the environment of any process:
+# it is read from a root-readable file by this shell, written to a 0400 pgpass file
+# in the unit's private runtime directory, and the container only gets that file
+# bind-mounted read-only (PGPASSFILE). Nothing in this script logs it.
+set -euo pipefail
+umask 077
+
+DB_HOST={{ network_history_db_address | quote }}
+DB_PORT={{ network_history_db_port | quote }}
+DB_NAME={{ network_history_db_name | quote }}
+DB_USER={{ network_history_db_reader | quote }}
+PASSWORD_FILE={{ network_history_backup_password_file | quote }}
+IMAGE={{ network_history_backup_image | quote }}
+# The reader role has a 30 s statement_timeout. A user may override their own
+# default for a session, and a startup option wins over the role default.
+STATEMENT_TIMEOUT={{ network_history_backup_statement_timeout | quote }}
+
+BACKUP_DIR={{ network_history_backup_dir | quote }}
+KEEP={{ network_history_backup_keep | quote }}
+TEXTFILE={{ network_history_backup_textfile | quote }}
+
+SSH_DEST={{ network_history_backup_ssh_dest | quote }}
+SSH_KEY={{ network_history_backup_ssh_key | quote }}
+SSH_PORT={{ network_history_backup_ssh_port | quote }}
+SSH_KNOWN_HOSTS={{ network_history_backup_config_dir }}/known_hosts
+REMOTE_DIR={{ network_history_backup_remote_dir | quote }}
+REMOTE_KEEP={{ network_history_backup_remote_keep | quote }}
+
+# Who the container runs as (nobody): it only needs to read the pgpass file, which
+# is chowned to it.
+CONTAINER_USER={{ network_history_backup_container_user | quote }}
+NAME_GLOB='net_history-????????T??????Z.dump'
+NAME_REGEX='^net_history-[0-9]{8}T[0-9]{6}Z\.dump$'
+
+log() { printf 'net-history-backup: %s\n' "$*" >&2; }
+
+# ---- state for the metrics, written by finish() on every exit ------------------
+DUMP_OK=0
+OFFSITE_OK=0
+SIZE=0
+FINAL=""
+TMP=""
+WORK=""
+
+previous_success() {
+  [[ -r "$TEXTFILE" ]] || return 0
+  sed -n 's/^net_history_backup_last_success_timestamp_seconds \([0-9][0-9]*\)$/\1/p' "$TEXTFILE" | head -n 1
+}
+
+write_metrics() {
+  local now="$1" ok="$2" last_success="$3" tmp
+  mkdir -p "$(dirname "$TEXTFILE")"
+  tmp="$(mktemp "$TEXTFILE.XXXXXX")"
+  {
+    echo '# HELP net_history_backup_last_run_timestamp_seconds Unix time the last backup run ended.'
+    echo '# TYPE net_history_backup_last_run_timestamp_seconds gauge'
+    echo "net_history_backup_last_run_timestamp_seconds $now"
+    echo '# HELP net_history_backup_last_run_success 1 when the last run dumped, verified and copied off-site, else 0.'
+    echo '# TYPE net_history_backup_last_run_success gauge'
+    echo "net_history_backup_last_run_success $ok"
+    if [[ -n "$last_success" ]]; then
+      echo '# HELP net_history_backup_last_success_timestamp_seconds Unix time of the last fully successful run (kept across failed runs).'
+      echo '# TYPE net_history_backup_last_success_timestamp_seconds gauge'
+      echo "net_history_backup_last_success_timestamp_seconds $last_success"
+    fi
+    echo '# HELP net_history_backup_size_bytes Size of the dump written by the last run (0 when the dump failed).'
+    echo '# TYPE net_history_backup_size_bytes gauge'
+    echo "net_history_backup_size_bytes $SIZE"
+    echo '# HELP net_history_backup_offsite_copy_success 1 when the last run copied the dump to cloud-services, else 0.'
+    echo '# TYPE net_history_backup_offsite_copy_success gauge'
+    echo "net_history_backup_offsite_copy_success $OFFSITE_OK"
+  } > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$TEXTFILE"
+}
+
+finish() {
+  local rc=$? now ok=0 last
+  now="$(date +%s)"
+  last="$(previous_success)"
+  if (( rc == 0 && DUMP_OK == 1 && OFFSITE_OK == 1 )); then
+    ok=1
+    last="$now"
+  fi
+  [[ -n "$TMP" ]] && rm -f -- "$TMP"
+  [[ -n "$WORK" ]] && rm -rf -- "$WORK"
+  write_metrics "$now" "$ok" "$last" || log "could not write $TEXTFILE"
+  (( rc == 0 )) || log "FAILED (exit $rc)"
+  exit "$rc"
+}
+
+# ---- local retention -------------------------------------------------------------
+# Newest KEEP dumps stay. Names carry a UTC timestamp, so the glob's sort order is
+# chronological. Anything else in the directory is left alone, except our own
+# leftover temporary files.
+{% raw %}
+prune_local() {
+  local dir="$1" keep="$2" files=() i
+  rm -f -- "$dir"/.net_history-*.tmp
+  shopt -s nullglob
+  # shellcheck disable=SC2206  # the glob is the point
+  files=("$dir"/$NAME_GLOB)
+  shopt -u nullglob
+  for (( i = 0; i < ${#files[@]} - keep; i++ )); do
+    rm -f -- "${files[$i]}"
+  done
+}
+{% endraw %}
+
+# ---- password: pgpass file, never argv ---------------------------------------------
+write_pgpass() {
+  local pw file="$1"
+  [[ -r "$PASSWORD_FILE" ]] || { log "cannot read $PASSWORD_FILE"; return 1; }
+  pw="$(< "$PASSWORD_FILE")"
+  [[ -n "$pw" ]] || { log "$PASSWORD_FILE is empty"; return 1; }
+  pw="${pw//\\/\\\\}"
+  pw="${pw//:/\\:}"
+  # printf is a builtin: the password is never in a process's argument list.
+  printf '%s:%s:%s:%s:%s\n' "$DB_HOST" "$DB_PORT" "$DB_NAME" "$DB_USER" "$pw" > "$file"
+  chown "$CONTAINER_USER" "$file"
+  chmod 0400 "$file"
+}
+
+# $1 is the docker network: host to reach the database, none for the offline check.
+container() {
+  local network="$1"; shift
+  docker run --rm --network "$network" --user "$CONTAINER_USER" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges "$@"
+}
+
+dump_database() {
+  local out="$1" pgpass="$2"
+  container host -v "$pgpass:/pgpass:ro" -e PGPASSFILE=/pgpass -e PGCONNECT_TIMEOUT=20 \
+    -e "PGOPTIONS=-c statement_timeout=$STATEMENT_TIMEOUT" "$IMAGE" \
+    pg_dump --format=custom --schema=net --no-password \
+    --host "$DB_HOST" --port "$DB_PORT" --username "$DB_USER" --dbname "$DB_NAME" > "$out"
+}
+
+verify_dump() {
+  local file="$1" list="$2"
+  [[ -s "$file" ]] || { log "dump is empty"; return 1; }
+  container none -i "$IMAGE" pg_restore --list < "$file" > "$list" \
+    || { log "pg_restore --list rejected the dump"; return 1; }
+  grep -q ' SCHEMA - net ' "$list" || { log "dump has no schema net"; return 1; }
+  grep -q ' TABLE DATA ' "$list" || { log "dump has no table data"; return 1; }
+  # --list only reads the table of contents. Decoding to /dev/null reads and
+  # decompresses every data block, so a truncated or damaged file fails here.
+  container none -i "$IMAGE" pg_restore -f /dev/null < "$file" \
+    || { log "pg_restore could not decode the dump"; return 1; }
+}
+
+# ---- off-site copy -------------------------------------------------------------------
+offsite_copy() {
+  local file="$1" name sum
+  name="$(basename "$file")"
+  sum="$(sha256sum "$file")"
+  sum="${sum%% *}"
+  # The remote command is only "<name> <sha256>" and the dump is stdin. The key is
+  # authorised on cloud-services with a forced command (net-history-receive), which
+  # ignores the command line except to read these two fields: it writes a part file
+  # outside every backed-up path, checks the sha256, moves it into place and prunes.
+  ssh -F /dev/null -i "$SSH_KEY" -p "$SSH_PORT" \
+    -o IdentitiesOnly=yes -o BatchMode=yes -o PasswordAuthentication=no \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$SSH_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null \
+    -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o LogLevel=ERROR \
+    "$SSH_DEST" "$name $sum" < "$file"
+}
+
+main() {
+  local stamp pgpass list
+  trap finish EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  mkdir -p "$BACKUP_DIR"
+  chmod 0700 "$BACKUP_DIR"
+
+  WORK="$(mktemp -d "${RUNTIME_DIRECTORY:-${TMPDIR:-/tmp}}/net-history-backup.XXXXXX")"
+  pgpass="$WORK/pgpass"
+  list="$WORK/toc.txt"
+  write_pgpass "$pgpass"
+
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  FINAL="$BACKUP_DIR/net_history-$stamp.dump"
+  TMP="$BACKUP_DIR/.net_history-$stamp.dump.tmp"
+
+  log "dumping schema net of $DB_NAME from $DB_HOST:$DB_PORT as $DB_USER"
+  dump_database "$TMP" "$pgpass"
+  verify_dump "$TMP" "$list"
+  SIZE="$(stat -c %s "$TMP")"
+  sync "$TMP"
+  mv -f "$TMP" "$FINAL"
+  TMP=""
+  DUMP_OK=1
+  log "wrote $FINAL ($SIZE bytes, $(grep -c ' TABLE DATA ' "$list") tables verified)"
+  prune_local "$BACKUP_DIR" "$KEEP"
+
+  log "copying to $SSH_DEST:$REMOTE_DIR"
+  offsite_copy "$FINAL"
+  OFFSITE_OK=1
+  log "off-site copy done, newest $REMOTE_KEEP kept there"
+}
+
+# Sourced by the tests, which call the functions directly.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

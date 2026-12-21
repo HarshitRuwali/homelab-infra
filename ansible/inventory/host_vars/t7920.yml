@@ -14,9 +14,17 @@ dell_fan_metrics_enabled: true
 # near 1000 RPM with the package at 65 to 71 C; see roles/dell_fan_boost.
 dell_fan_boost_enabled: true
 
+# Bound the journal on the hypervisor's 96 GB root. journald's default (10 %)
+# let it reach 636 MB; Alloy ships every line to Loki, so 500M is plenty.
+journald_system_max_use: 500M
+
 # What the datacenter firewall dropped, with the rule and the guest, in Loki.
 # Needs the alloy user in the adm group (it is: pve-firewall.log is root:adm 640).
 alloy_pve_firewall_log: true
+
+# CPU package and DRAM energy per socket (Intel RAPL) for the t7920 Power
+# dashboard: the alloy group may read the root-only energy counters.
+alloy_rapl_group_read: true
 
 # The thermal_zone collector fails on every scrape here ("collector failed ...
 # no data available", an error line every 15 s, 5,760 a day in the journal and

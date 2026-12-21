@@ -8,8 +8,21 @@ subnet, and keeps two things:
   * monotonic counters, written for node_exporter's textfile collector to
     /var/tmp/node_exporter/segflows.prom (Prometheus keeps them 7 days);
   * a permanent SQLite ledger in /var/db/segflows/ledger.sqlite: hourly bytes,
-    packets and flows per (src_segment, dst_segment), and per day the top 50
-    host pairs of each segment pair.
+    packets and flows per (src_segment, dst_segment), per day the top 50
+    host pairs of each segment pair, and hourly internet bytes and packets per
+    internal host and direction (table host_internet_hourly).
+
+Internet accounting per host: all homelab VMs reach the internet through the
+firewall's NAT, so downstream they look like one client. The NetFlow capture is
+on the internal interfaces, where records still carry the VM's private address,
+so a flow between an internal segment (LAN, TENANT, DMZ, LAB, LEASE) and INTERNET
+is also added to that internal host: upload when the host is the source,
+download when it is the destination. At most 512 distinct (segment, host) pairs
+are tracked; later ones are counted under the host "other" of their segment and
+opnsense_segflow_host_internet_capped turns 1. The host's name label comes from
+/conf/config.xml (dnsmasq host entries, Kea reservations, Unbound host
+overrides, ISC static maps), then from the dnsmasq lease file for hosts with a
+dynamic lease, read once per run; "" when the firewall knows none.
 
 Run by cron every 5 minutes as root (configd action "segflows run"). Uses only
 the python3 that ships with OPNsense and OPNsense's own flow parser
@@ -20,6 +33,7 @@ the python3 that ships with OPNsense and OPNsense's own flow parser
     segflows.py --report hosts [--days N] [--segment X]
     segflows.py --report hour  [--days N] [--segment X]
     segflows.py --report day   [--days N] [--segment X]
+    segflows.py --report internet-hosts [--days N] [--segment X]
 
 Reports read the ledger only, print local time (Asia/Kolkata) and change nothing.
 
@@ -32,6 +46,8 @@ Environment overrides (tests; leave unset on the firewall):
   SEGFLOWS_DIR           state and ledger directory   (default /var/db/segflows)
   SEGFLOWS_PROM_DIR      textfile directory           (default /var/tmp/node_exporter)
   SEGFLOWS_NETFLOW_DIR   OPNsense netflow scripts dir (default /usr/local/opnsense/scripts/netflow)
+  SEGFLOWS_CONFIG        firewall config for host names (default /conf/config.xml)
+  SEGFLOWS_LEASES        dnsmasq lease file, more names (default /var/db/dnsmasq.leases)
   SEGFLOWS_FLOWD_LOG     flowd log base name          (default /var/log/flowd.log)
   SEGFLOWS_NOW           fake "now" as epoch seconds
   SEGFLOWS_BACKFILL      seconds to look back on the very first run (default 86400)
@@ -50,6 +66,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 # cron and configd give a minimal PATH; ngctl and ifconfig live in /usr/sbin and /sbin
 os.environ["PATH"] = os.environ.get("PATH", "") + ":/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/bin:/usr/local/sbin"
@@ -60,6 +77,8 @@ NETFLOW_DIR = os.environ.get("SEGFLOWS_NETFLOW_DIR", "/usr/local/opnsense/script
 FLOWD_LOG = os.environ.get("SEGFLOWS_FLOWD_LOG", "/var/log/flowd.log")
 BACKFILL = int(os.environ.get("SEGFLOWS_BACKFILL", "86400"))
 MAX_RECORDS = int(os.environ.get("SEGFLOWS_MAX_RECORDS", "500000"))
+CONFIG_XML = os.environ.get("SEGFLOWS_CONFIG", "/conf/config.xml")
+LEASES = os.environ.get("SEGFLOWS_LEASES", "/var/db/dnsmasq.leases")
 
 STATE_FILE = "state.json"
 LEDGER_FILE = "ledger.sqlite"
@@ -86,6 +105,11 @@ TWIN_TOLERANCE = 2.5
 # is open (so a host that grows late is not evicted early), TOP_KEEP after.
 TOP_KEEP = 50
 TOP_WORK = 200
+# Internet accounting per internal host: segments whose hosts are accounted, the
+# most distinct (segment, host) pairs tracked, and the host that collects the rest.
+INTERNAL_SEGMENTS = frozenset(("LAN", "TENANT", "DMZ", "LAB", "LEASE"))
+HOST_CAP = 512
+HOST_OTHER = "other"
 
 # Subnets, first match wins. The six homelab segments are the firewall's own
 # interfaces (confirmed in /conf/config.xml, interfaces section).
@@ -172,7 +196,7 @@ def service_port(rec):
 
 # --- state and ledger -------------------------------------------------------------------------
 def load_state(path):
-    empty = {"version": 1, "last_recv": 0, "newest_recv": 0, "counters": {}, "pending": {}}
+    empty = {"version": 1, "last_recv": 0, "newest_recv": 0, "counters": {}, "pending": {}, "host_internet": {}}
     try:
         with open(path) as fh:
             state = json.load(fh)
@@ -212,6 +236,10 @@ def open_ledger(path):
             hour INTEGER NOT NULL, src_segment TEXT NOT NULL, dst_segment TEXT NOT NULL,
             bytes INTEGER NOT NULL, packets INTEGER NOT NULL, flows INTEGER NOT NULL,
             PRIMARY KEY (hour, src_segment, dst_segment));
+        CREATE TABLE IF NOT EXISTS host_internet_hourly (
+            hour INTEGER NOT NULL, segment TEXT NOT NULL, host TEXT NOT NULL, direction TEXT NOT NULL,
+            bytes INTEGER NOT NULL, packets INTEGER NOT NULL,
+            PRIMARY KEY (hour, segment, host, direction));
         CREATE TABLE IF NOT EXISTS hosts (
             day TEXT NOT NULL, src_segment TEXT NOT NULL, dst_segment TEXT NOT NULL,
             src_ip TEXT NOT NULL, dst_ip TEXT NOT NULL, port INTEGER NOT NULL, proto INTEGER NOT NULL,
@@ -257,6 +285,88 @@ def trim_hosts(db, today, days):
     )
 
 
+# --- host names -------------------------------------------------------------------------------
+def load_host_names(path):
+    """IPv4 address to host name from the firewall's own config, {} when it cannot be read.
+
+    Sources, first one wins per address: dnsmasq host entries (dnsmasq/hosts), Kea DHCPv4
+    reservations, Unbound host overrides, ISC DHCP static maps. A damaged or missing config
+    never raises: names are a label, not part of the accounting.
+    """
+    names = {}
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return names
+
+    def text(node, tag):
+        child = node.find(tag)
+        return (child.text or "").strip() if child is not None else ""
+
+    def add(addrs, name):
+        if not name:
+            return
+        for addr in addrs.split(","):
+            try:
+                ip = ipaddress.ip_address(addr.strip())
+            except ValueError:
+                continue
+            if ip.version == 4:
+                names.setdefault(str(ip), name)
+
+    sources = (
+        ("dnsmasq/hosts", "ip", "host"),
+        ("OPNsense/Kea/dhcp4/reservations/reservation", "ip_address", "hostname"),
+        ("OPNsense/unboundplus/hosts/host", "server", "hostname"),
+        ("dhcpd/*/staticmap", "ipaddr", "hostname"),
+    )
+    for path_, ip_tag, name_tag in sources:
+        try:
+            for node in root.findall(path_):
+                if text(node, "enabled") == "0":
+                    continue
+                add(text(node, ip_tag), text(node, name_tag))
+        except Exception as exc:  # one odd section must not cost the others
+            print(f"segflows: host names: skipped {path_}: {exc}", file=sys.stderr)
+    return names
+
+
+def load_lease_names(path):
+    """IPv4 address to host name from a dnsmasq lease file, {} when it cannot be read.
+
+    Each line is "expiry mac ip hostname client-id"; a hostname of "*" means the client sent none.
+    """
+    names = {}
+    try:
+        with open(path, errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return names
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 4 or parts[3] == "*":
+            continue
+        try:
+            ip = ipaddress.ip_address(parts[2])
+        except ValueError:
+            continue
+        if ip.version == 4:
+            names.setdefault(str(ip), parts[3])
+    return names
+
+
+def host_names():
+    """Names for the per-host series: the config first (reservations are deliberate), then leases."""
+    names = {}
+    for loader, path in ((load_host_names, CONFIG_XML), (load_lease_names, LEASES)):
+        try:
+            for ip, name in loader(path).items():
+                names.setdefault(ip, name)
+        except Exception as exc:  # names are a label: never let them break the accounting
+            print(f"segflows: host names from {path} unavailable: {exc}", file=sys.stderr)
+    return names
+
+
 # --- one run ----------------------------------------------------------------------------------
 def capture_interfaces():
     """Interfaces with a netgraph netflow node (what OPNsense's Reporting > NetFlow captures)."""
@@ -287,7 +397,8 @@ def esc(value):
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def render_prom(state, now, duration, lag, captured):
+def render_prom(state, now, duration, lag, captured, names=None):
+    names = names or {}
     lines = []
     for name, idx, help_ in (
         ("opnsense_segflow_bytes_total", 0, "Bytes of NetFlow traffic between two segments, counted once per flow."),
@@ -299,6 +410,29 @@ def render_prom(state, now, duration, lag, captured):
         for key in sorted(state["counters"]):
             src, dst = key.split("|")
             lines.append(f'{name}{{src_segment="{esc(src)}",dst_segment="{esc(dst)}"}} {state["counters"][key][idx]}')
+    host_inet = state.get("host_internet", {})
+    for name, idx, help_ in (
+        ("opnsense_segflow_host_internet_bytes_total", 0,
+         "Bytes between an internal host and the internet; upload when the host is the source."),
+        ("opnsense_segflow_host_internet_packets_total", 1,
+         "Packets between an internal host and the internet; upload when the host is the source."),
+    ):
+        lines.append(f"# HELP {name} {help_}")
+        lines.append(f"# TYPE {name} counter")
+        for key in sorted(host_inet):
+            seg, host, direction = key.split("|")
+            lines.append(f'{name}{{segment="{esc(seg)}",host="{esc(host)}",name="{esc(names.get(host, ""))}",'
+                         f'direction="{esc(direction)}"}} {host_inet[key][idx]}')
+    tracked = {tuple(k.split("|")[:2]) for k in host_inet if k.split("|")[1] != HOST_OTHER}
+    capped = any(k.split("|")[1] == HOST_OTHER for k in host_inet)
+    lines += [
+        "# HELP opnsense_segflow_host_internet_hosts Distinct internal hosts tracked for internet accounting (cap 512).",
+        "# TYPE opnsense_segflow_host_internet_hosts gauge",
+        f"opnsense_segflow_host_internet_hosts {len(tracked)}",
+        "# HELP opnsense_segflow_host_internet_capped 1 once hosts beyond the cap were counted under host other.",
+        "# TYPE opnsense_segflow_host_internet_capped gauge",
+        f"opnsense_segflow_host_internet_capped {1 if capped else 0}",
+    ]
     lines += [
         "# HELP opnsense_segflow_last_run_timestamp_seconds Unix time the last accounting run finished.",
         "# TYPE opnsense_segflow_last_run_timestamp_seconds gauge",
@@ -349,8 +483,11 @@ def scan_logs(last_recv, cutoff, FlowParser, interfaces, classifier, cap_set, st
 def _scan_once(files, last_recv, cutoff, FlowParser, interfaces, classifier, cap_set, state):
     counters = copy.deepcopy(state["counters"])
     pending = {k: [list(e) for e in v if isinstance(e, list)] for k, v in state["pending"].items()}
+    host_inet = {k: list(v) for k, v in state.get("host_internet", {}).items()}
+    tracked = {tuple(k.split("|")[:2]) for k in host_inet if k.split("|")[1] != HOST_OTHER}
     hourly = {}
     hosts = {}
+    host_hourly = {}
     done_to = cutoff
     newest = state["newest_recv"]
     n = 0
@@ -414,6 +551,24 @@ def _scan_once(files, last_recv, cutoff, FlowParser, interfaces, classifier, cap
                 h[0] += nbytes
                 h[1] += npackets
                 h[2] += flow_inc
+                if s_seg in INTERNAL_SEGMENTS and d_seg == "INTERNET":
+                    seg, addr, direction = s_seg, src, "upload"
+                elif d_seg in INTERNAL_SEGMENTS and s_seg == "INTERNET":
+                    seg, addr, direction = d_seg, dst, "download"
+                else:
+                    seg = None
+                if seg is not None:
+                    if (seg, addr) not in tracked:
+                        if len(tracked) < HOST_CAP:
+                            tracked.add((seg, addr))
+                        else:
+                            addr = HOST_OTHER
+                    hi = host_inet.setdefault(f"{seg}|{addr}|{direction}", [0, 0])
+                    hi[0] += nbytes
+                    hi[1] += npackets
+                    hh = host_hourly.setdefault((hour_start(sec), seg, addr, direction), [0, 0])
+                    hh[0] += nbytes
+                    hh[1] += npackets
                 xk = (ist_day(sec), s_seg, d_seg, src, dst, service_port(rec), rec["protocol"])
                 x = hosts.setdefault(xk, [0, 0, 0])
                 x[0] += nbytes
@@ -423,7 +578,7 @@ def _scan_once(files, last_recv, cutoff, FlowParser, interfaces, classifier, cap
             # a log rotated away between the listing and the open: the next run picks up
             print(f"segflows: skipped {filename}: {exc}", file=sys.stderr)
 
-    return counters, pending, hourly, hosts, n, newest, done_to, stop
+    return counters, pending, hourly, hosts, host_inet, host_hourly, n, newest, done_to, stop
 
 
 def run_once():
@@ -484,7 +639,7 @@ def _run_locked():
               "the next run starts from the same position", file=sys.stderr)
         db.close()
         return 1
-    counters, pending, hourly, hosts, n, newest, done_to, stop = scanned
+    counters, pending, hourly, hosts, host_inet, host_hourly, n, newest, done_to, stop = scanned
     if done_to is None:  # capped before the first record: nothing was processed
         done_to = last_recv
 
@@ -494,6 +649,12 @@ def _run_locked():
                 "INSERT INTO hourly VALUES (?,?,?,?,?,?) ON CONFLICT(hour, src_segment, dst_segment) DO UPDATE SET "
                 "bytes = bytes + excluded.bytes, packets = packets + excluded.packets, flows = flows + excluded.flows",
                 (hour, s, d, b, p, f),
+            )
+        for (hour, seg, host, direction), (b, p) in host_hourly.items():
+            db.execute(
+                "INSERT INTO host_internet_hourly VALUES (?,?,?,?,?,?) ON CONFLICT(hour, segment, host, direction) "
+                "DO UPDATE SET bytes = bytes + excluded.bytes, packets = packets + excluded.packets",
+                (hour, seg, host, direction, b, p),
             )
         for (day, s, d, sip, dip, port, proto), (b, p, f) in hosts.items():
             db.execute(
@@ -519,11 +680,12 @@ def _run_locked():
     # reached, not from the wall clock, because a run is 5 minutes after the last
     pending = {k: [e for e in v if e[0] > done_to - TWIN_WINDOW] for k, v in pending.items()}
     pending = {k: v for k, v in pending.items() if v}
-    state.update(last_recv=done_to, newest_recv=newest, counters=counters, pending=pending)
+    state.update(last_recv=done_to, newest_recv=newest, counters=counters, pending=pending, host_internet=host_inet)
     atomic_write(state_path, json.dumps(state, sort_keys=True), 0o640)
 
     lag = max(0, now - newest) if newest else 0
-    prom = render_prom(state, time.time(), time.time() - started, lag, captured or [])
+    names = host_names()
+    prom = render_prom(state, time.time(), time.time() - started, lag, captured or [], names)
     atomic_write(os.path.join(PROM_DIR, PROM_FILE), prom, 0o644)
     try:
         import syslog
@@ -576,6 +738,23 @@ def report(kind, days, segment):
         print(f"Bytes between segments, {scope}")
         print(table(["src", "dst", "bytes", "packets", "flows"],
                     [(s, d, human(b), p, f) for s, d, b, p, f in rows], right=(2, 3, 4)))
+    elif kind == "internet-hosts":
+        seg_sql2, seg_args2 = ("", ()) if not segment else (" AND segment = ?", (segment,))
+        try:
+            rows = db.execute(
+                "SELECT segment, host, SUM(CASE WHEN direction='upload' THEN bytes ELSE 0 END), "
+                "SUM(CASE WHEN direction='download' THEN bytes ELSE 0 END), SUM(bytes), SUM(packets) "
+                "FROM host_internet_hourly WHERE hour >= ?" + seg_sql2 + " GROUP BY 1, 2 ORDER BY 5 DESC, 1, 2",
+                (since_hour,) + seg_args2).fetchall()
+        except sqlite3.OperationalError:  # a ledger from before this table: the next run creates it
+            rows = []
+        names = host_names()
+        scope = f"last {days} day(s)" + (f", segment {segment}" if segment else "")
+        print(f"Internet bytes per internal host, largest first, {scope} "
+              f"(upload: the host is the source; hosts past the cap of {HOST_CAP} are 'other')")
+        print(table(["segment", "host", "name", "upload", "download", "total", "packets"],
+                    [(sg, h, names.get(h, ""), human(u), human(dn), human(t), pk) for sg, h, u, dn, t, pk in rows],
+                    right=(3, 4, 5, 6)))
     elif kind == "hosts":
         rows = db.execute("SELECT day, src_segment, dst_segment, src_ip, dst_ip, port, proto, bytes, flows FROM hosts "
                           "WHERE day >= ?" + seg_sql + " ORDER BY bytes DESC LIMIT ?",
@@ -609,9 +788,10 @@ def report(kind, days, segment):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Inter-segment traffic accounting from NetFlow (see the module docstring).")
-    ap.add_argument("--report", choices=["pairs", "hosts", "hour", "day"], help="print a table from the ledger instead of running")
+    ap.add_argument("--report", choices=["pairs", "hosts", "hour", "day", "internet-hosts"], help="print a table from the ledger instead of running")
     ap.add_argument("--days", type=int, default=7, help="report window in days (default 7)")
-    ap.add_argument("--segment", help="report only pairs where this segment is the source or the destination")
+    ap.add_argument("--segment", help="report only pairs where this segment is the source or the destination "
+                    "(internet-hosts: the segment of the host)")
     args = ap.parse_args(argv)
     if args.days < 1:
         ap.error("--days must be at least 1")

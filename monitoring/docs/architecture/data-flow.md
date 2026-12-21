@@ -78,6 +78,12 @@ data yet skips its table and the run still succeeds. The monthly views group the
 daily rows; availability is recomputed from the sums of seconds, never averaged.
 Run state is `net_history_run_success`, `net_history_last_run_timestamp_seconds` and
 `net_history_rows{table}` ([metrics](../reference/metrics.md#network-history)).
+The permanent database is backed up off-site every night: `net-history-backup.timer`
+on the workstation (off by default) dumps schema `net`, copies the dump to
+cloud-services, and `s3-backup` uploads it to S3 (`EXTRA_BACKUP_PATHS`). Its state is
+`net_history_backup_*` ([metrics](../reference/metrics.md#network-history-backup)) and the
+`fleet-net-history-backup-stale` alert fires after 50 hours without a verified copy (two failed nights). The
+restore is in [Retention](../operations/retention.md#restore-the-network-history).
 The setup and every setting are in the
 [`network_history` role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#network_history).
 

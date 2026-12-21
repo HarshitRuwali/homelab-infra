@@ -92,7 +92,47 @@ def build_vault(base):
     (vault / "leak.md").symlink_to(outside / "secret.md")
     (outside / "secret.zip").write_bytes(ZIP)
     (vault / "leak.zip").symlink_to(outside / "secret.zip")
+    (vault / "alias.md").symlink_to(vault / ".hidden" / "secret.md")  # inside the root, but hidden
+    (vault / "sub" / ".dot.md").write_text("# dot secret\n")
+    (vault / "alias2.md").symlink_to(vault / "sub" / ".dot.md")  # a hidden file in a visible folder
+    (vault / "loop.md").symlink_to("loop.md")  # a symlink loop
+    (vault / "inside.md").symlink_to(vault / "Other.md")  # an ordinary in-vault symlink
     return vault
+
+
+def t_canvas_edges():
+    print("parse_canvas edges")
+    import json as _j
+    for end in ([1], {"x": 1}, None, 3, ["a"]):
+        text = _j.dumps({"nodes": [{"id": "a", "type": "text", "text": "findme"}, {"id": "b"}],
+                         "edges": [{"id": "e", "fromNode": end, "toNode": "a"}, {"id": "f", "fromNode": "a", "toNode": end},
+                                   {"id": "g", "fromNode": "a", "toNode": "b"}]})
+        try:
+            nodes, edges = A.parse_canvas(text)
+            ok = [e["id"] for e in edges] == ["g"]
+        except Exception as e:  # noqa: BLE001
+            ok = e
+        check(ok is True, f"an edge whose end is {end!r} is dropped, the valid one kept ({ok!r})")
+        try:
+            got = A.canvas_search_text(text)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(isinstance(got, str) and "findme" in got, f"search still reads a canvas with a {type(end).__name__} edge end")
+    import tempfile as _t
+    with _t.TemporaryDirectory() as d:
+        v = pathlib.Path(d).resolve() / "vault"
+        v.mkdir()
+        lib = A.Library([v])
+        for side in ([], {}, None, 3, "nowhere"):
+            p = v / "c.canvas"
+            p.write_text(_j.dumps({"nodes": [{"id": "a", "type": "text", "text": "x"}, {"id": "b", "type": "text", "text": "y"}],
+                                   "edges": [{"id": "e", "fromNode": "a", "toNode": "b", "fromSide": side, "toSide": side}]}))
+            try:
+                page = A.render_canvas(lib, p, "vault/c.canvas")
+                ok = '<g class="edge"' in page
+            except Exception as e:  # noqa: BLE001
+                ok = e
+            check(ok is True, f"an edge with fromSide/toSide {side!r} renders with automatic sides ({ok!r})")
 
 
 def t_resolve(lib):
@@ -112,6 +152,34 @@ def t_resolve(lib):
     check(lib.resolve("other/Note.md") is None, "unknown root name -> None")
     check(lib.resolve("vault") is None and lib.resolve("vault/") is None, "root itself -> None")
     check(lib.resolve("vault/missing.md") is None, "missing file -> None")
+    check(lib.resolve("vault/alias.md") is None, "symlink to a hidden file inside the root -> None")
+    check(lib.resolve("vault/alias2.md") is None, "symlink to a hidden file in a visible folder -> None")
+    for bad, why in (("vault/loop.md", "a symlink loop"), ("vault/" + "a" * 300 + ".md", "a path part over 255 bytes")):
+        try:
+            got = lib.resolve(bad)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(got is None, f"{why} -> None, not an exception ({got!r})")
+    check(lib.resolve("vault/inside.md") == lib.roots[0] / "Other.md", "symlink to a visible file inside the root resolves")
+    for bad in ("vault/Note.md\0", "vault/\0", "vault/sub\0/pic2.png", "vault/\ud800.md"):
+        try:
+            got = lib.resolve(bad)
+        except Exception as e:  # noqa: BLE001
+            got = e
+        check(got is None, f"a NUL byte or invalid UTF-8 in the id -> None, not an exception ({bad!r}: {got!r})")
+    listed = {i["id"] for i in lib.scan()}
+    check(not {"vault/leak.png", "vault/leak.md", "vault/leak.zip", "vault/alias.md"} & listed,
+          "scan lists no symlink that resolve() refuses")
+    check("vault/inside.md" in listed, "scan lists a symlink that resolves")
+    fifo = lib.roots[0] / "pipe.md"
+    os.mkfifo(fifo)
+    try:
+        lib._snap = None  # rescan now, not after the TTL
+        check("vault/pipe.md" not in {i["id"] for i in lib.scan()}, "scan does not list a FIFO named like a note")
+    finally:
+        fifo.unlink()
+        lib._snap = None
+    check(all(lib.resolve(i["id"]) is not None for i in lib.scan()), "every item the scan lists resolves")
 
 
 def render(lib, name, pdf):
@@ -147,8 +215,8 @@ def t_render(lib):
     check(not raised, f"pdf: symlinked outside image does not raise ({raised or 'ok'})")
     secret = base64.b64encode(b"\x89PNG-outside-secret").decode()
     check(secret not in leak, "pdf: symlinked outside image is not inlined")
-    check('alt="leak.png"' in leak and re.search(r'src="" alt="leak.png"', leak) is not None,
-          "pdf: symlinked outside image has an empty src")
+    check('<a class="internal unresolved" title="not in the vault">leak.png</a>' in leak,
+          "pdf: a symlinked outside image is not listed, so its embed renders as not in the vault")
 
     inline = render(lib, "Inline.md", pdf=True)
     check('<img src="" alt="x">' in inline, 'pdf: <img src="Other.md"> (a note) is not inlined, src is empty')
@@ -166,6 +234,28 @@ def t_render(lib):
           and 'e.source !== $("frame").contentWindow' in A.PAGE,
           "viewer: copies only text, bounded, and only for its own frame")
     check(".copy { display: none; }" in A.NOTE_CSS, "print: copy buttons hidden")
+
+    print("wide layout")
+    head = viewer[:viewer.index("</head>")]
+    check("classList.add('wide')" in head and "/[?&]w=1(&|$)/" in head,
+          "note: ?w=1 sets the wide class in <head>, before the first paint")
+    check("html.wide main { max-width: none; }" in A.NOTE_CSS, "note: wide drops the 860 px column cap")
+    check("function bleed()" in A.NOTE_JS and ":scope > table, :scope > pre, :scope > .codewrap" in A.NOTE_JS,
+          "note: only top-level tables, code blocks and diagrams can break out of the column")
+    check("if (need <= el.clientWidth + 1) return;" in A.NOTE_JS,
+          "note: a block that fits the column is left alone")
+    check("e.source !== parent || !e.data || e.data.type !== 'vault-layout'" in A.NOTE_JS
+          and "e.data.wide === true" in A.NOTE_JS,
+          "note: only its parent can switch the layout, and only to a strict boolean")
+    check("bleed" not in pdf and "w=1" not in pdf, "pdf: no wide layout or breakout")
+    check('id="wide"' in A.PAGE and 'aria-pressed="false"' in A.PAGE, "viewer: Wide button in the bar")
+    check('local.get("vault-wide") === "on"' in A.PAGE and 'const w = wideOn() ? "&w=1" : "";' in A.PAGE
+          and "base + y + w +" in A.PAGE,
+          "viewer: Wide is remembered per device and carried to the frame in the URL")
+    check('postMessage({ type: "vault-layout", wide: wideOn() }' in A.PAGE,
+          "viewer: toggling Wide tells the open note without reloading it")
+    check('e.key === "w" && !e.ctrlKey' in A.PAGE, "viewer: w toggles Wide")
+    check(".bar .meta, #reload, #wide { display:none; }" in A.PAGE, "phone: no Wide button (the screen is the column)")
 
     print("viewer page states (driven in a browser by tests/e2e.sh)")
     check('id="emptymsg">Loading the file list' in A.PAGE, "viewer: the stage says it is loading until the tree arrives")
@@ -254,6 +344,15 @@ def t_http(lib):
         check(c.get("/pdf/vault/leak.md")[0] == 404, "/pdf/ symlink outside the vault -> 404")
         check(c.get("/raw/vault/leak.png")[0] == 404, "/raw/ symlink outside the vault -> 404")
         check(c.get("/raw/vault/leak.zip")[0] == 404, "/raw/ zip symlink outside the vault -> 404")
+        for path, why in (("/raw/vault/alias.md", "a symlink to a hidden file"), ("/raw/vault/alias2.md", "a symlink to a hidden file in a visible folder"),
+                          ("/raw/vault/Note.md%00", "a NUL byte"), ("/raw/vault/loop.md", "a symlink loop"),
+                          ("/raw/vault/" + "a" * 300 + ".md", "a path part over 255 bytes"),
+                          ("/view/vault/" + "a" * 300 + ".md", "a long name on /view/"), ("/pdf/vault/" + "a" * 300 + ".md", "a long name on /pdf/")):
+            try:
+                st = c.get(path)[0]
+            except Exception as e:  # noqa: BLE001  (a dropped connection)
+                st = repr(e)
+            check(st == 404, f"{why} -> 404, the connection stays answered ({path[:40]}: {st})")
         check(c.get("/pdf/" + urllib.parse.quote("vault/Ünï export.zip"))[0] == 404, "/pdf/<zip> -> 404")
 
         st, _, body = c.get(note)
@@ -405,6 +504,96 @@ def t_perf(base):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def reference_backlinks(lib, ident):
+    """The pre-index per-view computation, kept as the oracle: every note in the scan is
+    resolved and its [[links]] matched against ident."""
+    items = lib.scan()
+    items_by_id = {i["id"]: i for i in items}
+    by_name = lib.index(items)
+    back = []
+    for it in items:
+        if it["kind"] != "note" or it["id"] == ident:
+            continue
+        p = lib.resolve(it["id"])
+        if p and any(lib.link(t, by_name, items_by_id) == ident for t in lib.outgoing(p)):
+            back.append(it["id"])
+    return back
+
+
+def shown_backlinks(page):
+    m = re.search(r'<div class="backlinks">.*?</ul></div>', page, re.S)
+    return re.findall(r'data-id="([^"]+)"', m.group(0)) if m else []
+
+
+def t_backlinks(base):
+    print("backlinks: one index per scan")
+    vault = base / "blvault"
+    (vault / "sub").mkdir(parents=True)
+    (vault / ".hid").mkdir()
+    (vault / "a.md").write_text("# a\n\n[[b]] [[sub/c|alias]] [[b#h]] `[[code]]`\n")
+    (vault / "b.md").write_text("# b\n\n[[a]] [[a]] [[missing]]\n")
+    (vault / "sub" / "c.md").write_text("# c\n\n[[a]] [[b]]\n\n```\n[[code]]\n```\n")
+    (vault / "code.md").write_text("# code\n")
+    (vault / ".hid" / "h.md").write_text("[[a]]\n")
+    (base / "bl-outside.md").write_text("[[a]]\n")
+    (vault / "leak.md").symlink_to(base / "bl-outside.md")
+    lib = A.Library([vault], ttl=3600)
+    notes = [i["id"] for i in lib.scan() if i["kind"] == "note" and lib.resolve(i["id"])]
+    same = True
+    for ident in notes:
+        page = A.render_note(lib, lib.resolve(ident), ident)
+        same = same and shown_backlinks(page) == reference_backlinks(lib, ident)
+    check(same, "backlinks equal the per-view computation for every note")
+    check(shown_backlinks(A.render_note(lib, lib.resolve("blvault/a.md"), "blvault/a.md"))
+          == ["blvault/b.md", "blvault/sub/c.md"], "a note's backlinks are listed in scan order, hidden and symlinked sources left out")
+    (vault / "code.md").write_text("# code\n\n[[a]]\n")
+    page = lambda n: A.render_note(lib, lib.resolve("blvault/" + n), "blvault/" + n)  # noqa: E731
+    lib.ttl = 0
+    check("blvault/code.md" in shown_backlinks(page("a.md")), "a new link appears once the TTL has passed")
+    (vault / "new.md").write_text("[[a]]\n")
+    check("blvault/new.md" in shown_backlinks(page("a.md")), "a new note's link appears once the TTL has passed")
+    (vault / "b.md").unlink()
+    check("blvault/b.md" not in shown_backlinks(page("a.md")), "a deleted source disappears")
+    ok = all(shown_backlinks(page(i.split("/", 1)[1])) == reference_backlinks(lib, i)
+             for i in [x["id"] for x in lib.scan() if x["kind"] == "note" and lib.resolve(x["id"])])
+    check(ok, "backlinks still equal the per-view computation after the edits")
+
+    # Cost must not scale with the vault: a view resolves a handful of paths, not every note.
+    big = base / "blbig"
+    big.mkdir()
+    n = 2000
+    for i in range(n):
+        (big / f"n{i}.md").write_text(f"# n{i}\n\n[[n{(i + 1) % n}]] [[n{(i * 7) % n}]] [[hub]]\n")
+    (big / "hub.md").write_text("# hub\n")
+    lib = A.Library([big], ttl=3600)
+    A.render_note(lib, lib.resolve("blbig/n0.md"), "blbig/n0.md")  # builds the index
+    calls = []
+    real = lib.resolve
+    lib.resolve = lambda ident: (calls.append(ident), real(ident))[1]
+    t0 = time.perf_counter()
+    for i in range(1, 21):
+        A.render_note(lib, real(f"blbig/n{i}.md"), f"blbig/n{i}.md")
+    per = (time.perf_counter() - t0) / 20
+    check(not calls, f"a view resolves no other notes ({len(calls)} resolve calls in 20 views of a {n}-note vault)")
+    check(per < 0.05, f"a view of a {n}-note vault stays fast ({per * 1000:.1f} ms, bound 50 ms)")
+    hub = A.render_note(lib, real("blbig/hub.md"), "blbig/hub.md")
+    check(len(shown_backlinks(hub)) == n, "the hub lists all 2,000 sources")
+
+    # Concurrent first views build the index consistently.
+    lib = A.Library([big], ttl=3600)
+    outs, errs = [], []
+
+    def view():
+        try:
+            outs.append(A.render_note(lib, lib.resolve("blbig/hub.md"), "blbig/hub.md"))
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+    ts = [threading.Thread(target=view) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    check(not errs and len(outs) == 8 and len(set(outs)) == 1, "8 concurrent first views agree")
 
 
 def NO_SANDBOX(render):
@@ -1598,10 +1787,12 @@ def main():
         vault = build_vault(pathlib.Path(tmp).resolve())
         lib = A.Library([vault])
         t_resolve(lib)
+        t_canvas_edges()
         t_render(lib)
         t_mermaid(lib)
         t_http(lib)
         t_perf(pathlib.Path(tmp).resolve())
+        t_backlinks(pathlib.Path(tmp).resolve())
         t_obsidian(pathlib.Path(tmp).resolve())
         t_pdf_runtime()
     print()

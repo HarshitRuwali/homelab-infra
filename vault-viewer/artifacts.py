@@ -174,6 +174,8 @@ class Library:
         self.lock = threading.Lock()
         self._scan_lock = threading.Lock()
         self._snap, self._snap_at = None, 0.0
+        self._bl = None  # (scan ETag, {target id: {source ids}}), see backlink_index
+        self._bl_lock = threading.Lock()
         self._texts = collections.OrderedDict()  # id -> (mtime, size, text, lowered), for search
         self._texts_chars = 0
         self._texts_lock = threading.Lock()
@@ -227,6 +229,34 @@ class Library:
                 self._snap, self._snap_at = (items, body, etag), now
             return self._snap
 
+    def backlink_index(self, snap=None):
+        """{target id: set of ids of the notes linking to it}, so a note view is a dict lookup.
+        Built again only when the scan's ETag changes: it covers every item's path, mtime and
+        size, so any edit, new or deleted file rebuilds it, while a rescan that finds nothing
+        changed (every SCAN_TTL) reuses it. Only notes listed by the scan count as sources,
+        and each is resolved (hidden, symlink and root rules) as before."""
+        snap = snap or self.snapshot()
+        with self._bl_lock:
+            hit = self._bl
+            if hit and hit[0] == snap[2]:
+                return hit[1]
+            items = snap[0]
+            items_by_id = {i["id"]: i for i in items}
+            by_name = self.index(items)
+            idx = {}
+            for it in items:
+                if it["kind"] != "note":
+                    continue
+                p = self.resolve(it["id"])
+                if not p:
+                    continue
+                for t in set(self.outgoing(p)):
+                    tid = self.link(t, by_name, items_by_id)
+                    if tid:
+                        idx.setdefault(tid, set()).add(it["id"])
+            self._bl = (snap[2], idx)
+            return idx
+
     def _walk(self):
         items = []
         for root in self.roots:
@@ -253,6 +283,11 @@ class Library:
                             kind = KINDS.get(os.path.splitext(name)[1].lower())
                             if kind in (None, "asset"):
                                 continue
+                            if not e.is_file():  # a FIFO, socket or device named like a note
+                                continue
+                            # List a symlink only when resolve() would open it.
+                            if e.is_symlink() and self.resolve(prefix + rel + name) is None:
+                                continue
                             st = e.stat()
                         except OSError:
                             continue
@@ -267,10 +302,18 @@ class Library:
         for root in self.roots:
             if root.name != root_name or not rel:
                 continue
-            if any(part.startswith(".") or part == ".." for part in Path(rel).parts):
+            if "\0" in rel or any(part.startswith(".") or part == ".." for part in Path(rel).parts):
                 return None
-            p = (root / rel).resolve()
-            if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+            try:
+                p = (root / rel).resolve()
+                if root not in p.parents or not p.is_file() or p.suffix.lower() not in KINDS:
+                    return None
+            # OSError covers a path part over the file system's name limit, ValueError a name that is
+            # not valid UTF-8, RuntimeError a symlink loop (Python 3.12 and older raise it).
+            except (OSError, ValueError, RuntimeError):
+                return None
+            # The target, not only the name asked for: a symlink must not lead to a hidden file.
+            if any(part.startswith(".") for part in p.relative_to(root).parts):
                 return None
             return p
         return None
@@ -384,6 +427,11 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin:0; background:var(--bg); color:var(--text);
   font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 36px 40px 80px; overflow-wrap: break-word; }
+/* "Wide" in the viewer's bar: the column takes the whole frame. */
+html.wide main { max-width: none; }
+/* A top-level table, code block or diagram wider than the column breaks out of it,
+   centred on the column; bleed() in NOTE_JS sets the width only when it overflows. */
+.bleed { max-width: none; position: relative; }
 h1,h2,h3,h4,h5,h6 { line-height:1.3; margin: 1.6em 0 .5em; font-weight:650; }
 h1 { font-size: 2em; margin-top: .2em; } h2 { font-size: 1.5em; border-bottom:1px solid var(--line); padding-bottom:.2em; }
 h3 { font-size: 1.22em; } h4 { font-size: 1.05em; }
@@ -498,6 +546,41 @@ pre.mermaid svg { max-width: 100%; height: auto; }
 """
 
 NOTE_JS = """
+// Break wide blocks out of the reading column. Only top-level tables, code blocks
+// and diagrams that really overflow it get wider, up to 1400 px or the frame
+// less a 24 px margin each side, centred on the column. Re-run when the layout
+// changes: Mermaid draws late, the frame resizes, and "Wide" toggles the column.
+const BLEED_MAX = 1400, BLEED_GUTTER = 48;
+function bleed() {
+  const main = document.querySelector('main');
+  if (!main) return;
+  const els = main.querySelectorAll(':scope > table, :scope > pre, :scope > .codewrap');
+  els.forEach((el) => { el.classList.remove('bleed'); el.style.width = ''; el.style.marginLeft = ''; });
+  const cs = getComputedStyle(main);
+  const col = main.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const max = Math.min(BLEED_MAX, innerWidth - BLEED_GUTTER);
+  if (max <= col) return;
+  els.forEach((el) => {
+    // highlight.js makes <code> a scroller of its own, so the overflow can sit
+    // a level or two down: in .codewrap > pre > code, not on the wrapper.
+    const inner = el.querySelectorAll(':scope > pre, :scope > code, :scope > pre > code');
+    const need = Math.max(el.scrollWidth, ...[...inner].map((c) => c.scrollWidth));
+    if (need <= el.clientWidth + 1) return;
+    const w = Math.min(need + 2, max);
+    el.classList.add('bleed');
+    el.style.width = w + 'px';
+    el.style.marginLeft = -((w - col) / 2) + 'px';
+  });
+}
+let bleedTimer = null;
+const bleedSoon = () => { clearTimeout(bleedTimer); bleedTimer = setTimeout(bleed, 120); };
+addEventListener('resize', bleedSoon);
+addEventListener('load', () => { bleed(); setTimeout(bleed, 800); setTimeout(bleed, 2500); });
+addEventListener('message', (e) => {
+  if (e.source !== parent || !e.data || e.data.type !== 'vault-layout') return;
+  document.documentElement.classList.toggle('wide', e.data.wide === true);
+  bleed();
+});
 document.addEventListener('click', (e) => {
   const a = e.target.closest('[data-id]');
   if (!a) return;
@@ -637,6 +720,7 @@ document.querySelectorAll('pre code:not(.language-mermaid)').forEach((b) => {{ t
 </script></body></html>"""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>
+<script>if (/[?&]w=1(&|$)/.test(location.search)) document.documentElement.classList.add('wide');</script>
 <link rel="stylesheet" href="{HLJS}/styles/github-dark.min.css">
 <style>{NOTE_CSS}</style>{extra_head}</head>
 <body><main>{body}</main>
@@ -767,7 +851,8 @@ def render_markdown(lib, body, ident, items_by_id, by_name, pdf=False, inline=No
 def render_note(lib, path, ident, pdf=False):
     """A note as a viewer page, or with pdf=True as the page a PDF prints: light,
     images inlined, vault links as plain text, no properties or backlinks."""
-    items = lib.scan()
+    snap = lib.snapshot()
+    items = snap[0]
     items_by_id = {i["id"]: i for i in items}
     by_name = lib.index(items)
     text = path.read_text(errors="replace")
@@ -786,13 +871,8 @@ def render_note(lib, path, ident, pdf=False):
         props = f'<div class="props">{"".join(rows)}</div>' if rows else ""
 
     # Backlinks: notes whose [[links]] resolve to this file.
-    back = []
-    for it in items:
-        if it["kind"] != "note" or it["id"] == ident:
-            continue
-        p = lib.resolve(it["id"])
-        if p and any(lib.link(t, by_name, items_by_id) == ident for t in lib.outgoing(p)):
-            back.append(it)
+    srcs = lib.backlink_index(snap).get(ident, ())
+    back = [it for it in items if it["id"] in srcs and it["id"] != ident]
     bl = ""
     if back:
         links = "".join(f'<li><a class="internal" href="#{html.escape(b["id"])}" data-id="{html.escape(b["id"])}">'
@@ -1215,7 +1295,9 @@ def parse_canvas(text):
         ids.add(n["id"])
     edges = []
     for e in (data.get("edges") if isinstance(data.get("edges"), list) else [])[:CANVAS_MAX_EDGES]:
-        if isinstance(e, dict) and e.get("fromNode") in ids and e.get("toNode") in ids:
+        # Only string ends: an unhashable one (a list or an object) must drop the edge, not raise.
+        if isinstance(e, dict) and isinstance(e.get("fromNode"), str) and isinstance(e.get("toNode"), str) \
+                and e["fromNode"] in ids and e["toNode"] in ids:
             edges.append(e)
     return nodes, edges
 
@@ -1260,8 +1342,8 @@ def canvas_edge(e, by_id, ox, oy):
     """(svg markup, label markup) for one edge, in board coordinates."""
     a, b = by_id[e["fromNode"]], by_id[e["toNode"]]
     auto_a, auto_b = _auto_sides(a, b)
-    sa = e.get("fromSide") if e.get("fromSide") in SIDE_VEC else auto_a
-    sb = e.get("toSide") if e.get("toSide") in SIDE_VEC else auto_b
+    sa = e.get("fromSide") if isinstance(e.get("fromSide"), str) and e["fromSide"] in SIDE_VEC else auto_a
+    sb = e.get("toSide") if isinstance(e.get("toSide"), str) and e["toSide"] in SIDE_VEC else auto_b
     (x1, y1), (x2, y2) = _anchor(a, sa), _anchor(b, sb)
     x1, y1, x2, y2 = x1 + ox, y1 + oy, x2 + ox, y2 + oy
     k = max(40.0, min(300.0, 0.4 * ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5))
@@ -2486,6 +2568,7 @@ PAGE = r"""<!doctype html>
   #obsbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:7px 14px; border-bottom:1px solid var(--line); background:#28233a; font-size:13px; }
   #obsbar span { flex:1; min-width:220px; }
   #obs .app { display:none; }
+  #wide[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
   aside footer { border-top:1px solid var(--line); padding:8px 14px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; color:var(--dim); font-size:12px; }
   aside footer span { flex:1; }
   aside footer button { font-size:12px; padding:3px 8px; }
@@ -2502,7 +2585,7 @@ PAGE = r"""<!doctype html>
     .row { padding-top:9px; padding-bottom:9px; font-size:15px; }
     .sec { margin-top:16px; }
     .bar { gap:6px; padding:6px 8px; min-height:52px; }
-    .bar .meta, #reload { display:none; }
+    .bar .meta, #reload, #wide { display:none; }
     button, a.btn { padding:8px 11px; font-size:14px; min-width:38px; }
     #obs .long { display:none; } #obs .app { display:inline; }
   }
@@ -2531,6 +2614,7 @@ PAGE = r"""<!doctype html>
         <button id="zfit" title="Fit (0)">Fit</button>
         <button id="zin" title="Zoom in (+)">+</button>
       </span>
+      <button id="wide" title="Full-width notes on this device (w)" aria-pressed="false">Wide</button>
       <button id="reload" title="Reload (r)">Reload</button>
       <button id="pdf" class="hidden" title="Download as PDF (p)">PDF</button>
       <a class="btn hidden" id="obs" title="Open in the Obsidian app (o)"><span class="long">Obsidian</span><span class="app">App</span> &#8599;</a>
@@ -2735,9 +2819,12 @@ function show(it, opts = {}) {
     if (opts.restore && frameDoc === base && !opts.anchor) return;
     frameDoc = base;
     const y = opts.keep && scrolls[it.id] ? "&y=" + scrolls[it.id] : "";
+    // The sandboxed frame cannot read this page's storage, so "Wide" travels in
+    // the URL; the note's head script applies it before the first paint.
+    const w = wideOn() ? "&w=1" : "";
     // replace(), not src =: a frame navigation would add a browser history
     // entry of its own, and back would step through the frame instead of files.
-    f.contentWindow.location.replace(base + y + (opts.anchor ? "#" + encodeURIComponent(opts.anchor) : ""));
+    f.contentWindow.location.replace(base + y + w + (opts.anchor ? "#" + encodeURIComponent(opts.anchor) : ""));
   }
 }
 
@@ -2774,6 +2861,17 @@ const store = (s) => ({
   set(k, v) { try { v === null ? s.removeItem(k) : s.setItem(k, v); } catch (e) { /* private mode */ } },
 });
 const local = store(localStorage), session = store(sessionStorage);
+// "Wide": full-width notes, remembered per device. The open note is told
+// directly, so toggling keeps its scroll position instead of reloading it.
+const wideOn = () => local.get("vault-wide") === "on";
+function paintWide() { $("wide").setAttribute("aria-pressed", wideOn() ? "true" : "false"); }
+$("wide").addEventListener("click", () => {
+  local.set("vault-wide", wideOn() ? null : "on");
+  paintWide();
+  const f = $("frame");
+  if (f.contentWindow) f.contentWindow.postMessage({ type: "vault-layout", wide: wideOn() }, "*");
+});
+paintWide();
 const obsMode = () => local.get("vault-obsidian");  // "on", "off", or null: not asked yet
 function obsNames() {
   try { const n = JSON.parse(local.get("vault-obsidian-names") || "{}"); return n && typeof n === "object" ? n : {}; }
@@ -3022,6 +3120,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "/") { e.preventDefault(); if (phone.matches) toggleSidebar(true); $("q").focus(); }
   else if (e.key === "[") toggleSidebar();
   else if (e.key === "r") current && show(current, { keep: true });
+  else if (e.key === "w" && !e.ctrlKey && !e.metaKey && !e.altKey && !phone.matches) $("wide").click();
   else if (e.key === "p" && !e.ctrlKey && !e.metaKey && !e.altKey) downloadPdf();
   else if (e.key === "o" && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!$("obs").classList.contains("hidden")) $("obs").click(); }
   else if (e.altKey && e.key === "ArrowLeft") $("back").click();

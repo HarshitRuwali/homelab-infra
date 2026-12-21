@@ -1,0 +1,57 @@
+---
+# Which hosts the admin jump host (the bastion) reaches, and how they are
+# grouped. Derived from the inventory, never listed here: the groups are the
+# `admin_keys_*` ones in hosts.local.yml (see hosts.example.yml).
+#
+#   admin_keys_targets   parent group; its hosts are every host the bastion
+#                        reaches, whose address the firewall allows on tcp/22
+#   admin_keys_<name>    one child group per key; the bastion has one key per
+#                        group (~/.ssh/fleet-<name>) and authorizes it only on
+#                        that group's hosts. A host belongs to exactly one.
+#
+# The address the bastion uses for a host is its hostvar `bastion_ssh_address`
+# when set (a host that has a better path from the bastion than the one the
+# controller uses, for example a guest on two networks), else its ansible_host.
+# It must be an IPv4 literal: the firewall cannot follow a name.
+#
+# Used by roles/bastion (firewall allowlist, ssh config) and roles/admin_keys.
+
+fleet_access_targets: "{{ groups['admin_keys_targets'] | default([]) | sort | list }}"
+
+# The key groups: every inventory group named admin_keys_<name>, minus the
+# parent, as <name>.
+fleet_access_groups: >-
+  {{ groups | select('match', '^admin_keys_.+') | reject('equalto', 'admin_keys_targets')
+     | map('regex_replace', '^admin_keys_', '') | sort | list }}
+
+# Groups that must never hold a key group's host. OPNsense keeps its keys in its
+# config.xml, and the work VMs are not the bastion's to manage. Empty groups of
+# these names are in hosts.example.yml so the exclusion is visible.
+fleet_access_excluded_groups: [opnsense, work_vms]
+
+fleet_access_ipv4_regex: "^\\d{1,3}(\\.\\d{1,3}){3}$"
+# 100.64.0.0/10, the Tailscale (CGNAT) range: 100.64.0.0 to 100.127.255.255.
+fleet_access_tailnet_regex: "^100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3}$"
+
+# Each target's address as the bastion uses it (override, else ansible_host).
+fleet_access_hostvars: "{{ fleet_access_targets | map('extract', hostvars) | list }}"
+fleet_access_addresses: >-
+  {{ ((fleet_access_hostvars | selectattr('bastion_ssh_address', 'defined') | map(attribute='bastion_ssh_address') | list)
+      + (fleet_access_hostvars | rejectattr('bastion_ssh_address', 'defined') | map(attribute='ansible_host', default='') | list))
+     | unique | sort | list }}
+fleet_access_bad_addresses: "{{ fleet_access_addresses | reject('match', fleet_access_ipv4_regex) | list }}"
+
+# Every membership of a key group, with repeats: a host in two groups appears
+# twice and would get two ssh config blocks.
+fleet_access_memberships: >-
+  {{ fleet_access_groups | map('regex_replace', '^', 'admin_keys_') | map('extract', groups) | flatten | sort | list }}
+fleet_access_duplicates_json: >-
+  {%- set ns = namespace(dup=[]) -%}
+  {%- for host in fleet_access_memberships | unique -%}
+  {%- if fleet_access_memberships.count(host) > 1 -%}{%- set ns.dup = ns.dup + [host] -%}{%- endif -%}
+  {%- endfor -%}
+  {{ ns.dup | to_json }}
+fleet_access_duplicates: "{{ fleet_access_duplicates_json | from_json }}"
+# Hosts of the excluded groups that are in a key group.
+fleet_access_excluded_hosts: >-
+  {{ fleet_access_excluded_groups | select('in', groups) | map('extract', groups) | flatten | intersect(fleet_access_targets) | unique | list }}

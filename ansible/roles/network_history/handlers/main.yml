@@ -15,7 +15,10 @@
     daemon_reload: true
   when: not ansible_check_mode
 
+# Notified from the client and backup plays, which run without become (only their
+# system tasks escalate); a handler does not inherit a task's become, so it asks itself.
 - name: Reload systemd for net-history
   ansible.builtin.systemd:
     daemon_reload: true
+  become: true
   when: not ansible_check_mode

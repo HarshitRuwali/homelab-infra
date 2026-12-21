@@ -13,7 +13,9 @@
 # masked, and changes nothing. It restarts Grafana when the datasource file
 # changes. Play 2 installs `nethist` and the skill where
 # network_history_client_enabled is set in the host's inventory entry.
-# Passwords are generated on the central host (roles/network_history/defaults/main.yml)
+# Play 3 installs the nightly dump of the history database, copied to cloud-services for
+# the s3-backup module, where network_history_backup_enabled is set (off by default; needs
+# the client). Passwords are generated on the central host (roles/network_history/defaults/main.yml)
 # and never in git. Docs: monitoring/docs/architecture/data-flow.md.
 
 - name: Deploy the network history tiers on the central host
@@ -32,3 +34,13 @@
       ansible.builtin.import_role:
         name: network_history
         tasks_from: client.yml
+
+- name: Back up the history database off-site
+  hosts: monitored
+  become: false
+  gather_facts: false
+  tasks:
+    - name: Install the nightly dump where it is enabled
+      ansible.builtin.import_role:
+        name: network_history
+        tasks_from: backup.yml
