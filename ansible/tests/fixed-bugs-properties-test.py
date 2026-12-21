@@ -721,7 +721,11 @@ def check_template_vars(files):
                 continue
             guarded = {n.node.name for n in tree.find_all(jinja2.nodes.Filter)
                        if n.name == "default" and isinstance(n.node, jinja2.nodes.Name)}
-            for name in jinja2.meta.find_undeclared_variables(tree):
+            # meta also lists names a `{% set %}` inside an `if` only binds (`{% set _ = x.append(y) %}`),
+            # so keep those the template really reads; NSRef is `{% set ns.attr = v %}` reading `ns`
+            read_names = {n.name for n in tree.find_all(jinja2.nodes.Name) if n.ctx == "load"}
+            read_names |= {n.name for n in tree.find_all(jinja2.nodes.NSRef)}
+            for name in jinja2.meta.find_undeclared_variables(tree) & read_names:
                 if name in MAGIC or name.startswith("ansible_"):
                     continue
                 # a name some playbook happens to set is not defined for every role; reading it
@@ -900,6 +904,15 @@ def selftest():
         fail("selftest: when_holds is wrong")
     if not when_holds({}) or when_holds({"when": False}) or when_holds({"when": ["c", "not c"]}, c=True):
         fail("selftest: when_holds is wrong for absent, false and list conditions")
+    bound = ("{% for a, (b, c) in [] %}{% if a %}{% set _ = b ~ c %}{% endif %}{% endfor %}"
+             "{% if true %}{% set u, v = 1, 2 %}{% endif %}{% macro m(p) %}{{ p }}{% endmacro %}"
+             "{% with w = 1 %}{{ w }}{% endwith %}")
+    unbound = "{% if true %}{% set x = 1 %}{% endif %}{{ nope }}{% set ns.attr = 1 %}"
+    for tpl, want in ((bound, []), (unbound, ["nope", "ns"])):
+        files = {"inventory_vars": {}, "roles": {"r": {"vars": [], "tasks": [], "templates": {"t": tpl}}}}
+        got = sorted(e.split()[2].rstrip(",") for e in check_template_vars(files) if "defined nowhere" in e)
+        if got != want:
+            fail("selftest: check_template_vars(%r) flags %r, want %r" % (tpl, got, want))
 
 
 def main():
