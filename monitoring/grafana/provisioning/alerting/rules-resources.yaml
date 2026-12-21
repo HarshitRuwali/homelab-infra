@@ -338,9 +338,12 @@ groups:
               editorMode: code
               instant: true
               range: false
+              # nullfs is FreeBSD's bind mount: OPNsense mounts /lib and Python into
+              # Unbound's chroot (/var/unbound/...) read-only on purpose, so a
+              # read-only nullfs is configuration, never an I/O-error remount.
               expr: |
                 max by (host, device, mountpoint) (
-                  node_filesystem_readonly{fstype!~"tmpfs|overlay|squashfs|ramfs|autofs|nsfs|fuse\\.lxcfs",mountpoint!~"/(run|dev|sys|proc|var/lib/lxcfs|etc/pve)($|/).*"}
+                  node_filesystem_readonly{fstype!~"tmpfs|overlay|squashfs|ramfs|autofs|nsfs|nullfs|fuse\\.lxcfs",mountpoint!~"/(run|dev|sys|proc|var/lib/lxcfs|etc/pve)($|/).*"}
                 )
           - refId: B
             datasourceUid: __expr__

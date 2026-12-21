@@ -12,14 +12,16 @@
       ansible.builtin.assert:
         that:
           - internet_probe_site is regex('^[a-z0-9-]+$')
-          - internet_probe_lan_targets | select('match', '^[a-z0-9-]+=\\S+:[0-9]+$') | list | length == internet_probe_lan_targets | length
+          - internet_probe_gap_threshold | float > 45
+          - internet_probe_lan_targets | select('match', '^[a-z0-9-]+=((tcp|dns):)?[^\\s:]+:[0-9]+$') | list | length == internet_probe_lan_targets | length
           - internet_probe_lan_targets | map('regex_replace', '=.*$', '') | unique | list | length == internet_probe_lan_targets | length
           - internet_probe_paths | select('match', '^[a-z0-9-]+=(tcp|dns):[^\\s,]+:[0-9]+(,(tcp|dns):[^\\s,]+:[0-9]+)*$') | list | length == internet_probe_paths | length
           - internet_probe_paths | map('regex_replace', '=.*$', '') | unique | list | length == internet_probe_paths | length
         fail_msg: >-
           {{ inventory_hostname }} enables internet_probe but needs internet_probe_site
-          (lowercase letters, digits, dashes) in its inventory entry, and every
-          internet_probe_lan_targets entry as NAME=HOST:PORT with a unique NAME
+          (lowercase letters, digits, dashes) in its inventory entry, internet_probe_gap_threshold
+          above 45 (the 30 s heartbeat spacing plus 15 s), and every
+          internet_probe_lan_targets entry as NAME=[KIND:]HOST:PORT (KIND tcp or dns) with a unique NAME
           of lowercase letters, digits and dashes, and every internet_probe_paths
           entry as NAME=KIND:HOST:PORT[,KIND:HOST:PORT...] (KIND tcp or dns) with a unique NAME.
 

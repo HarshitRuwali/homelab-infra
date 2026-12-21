@@ -206,7 +206,10 @@ fm = yaml.safe_load(skill.split("---")[1])
 check(fm["name"] == "network-history" and "outage" in fm["description"], "SKILL.md frontmatter has the name and when-to-use description")
 for needle in ("nethist catalog", "nethist month", "nethist outages", "nethist sql", "Prometheus", "prometheus-network", "PostgreSQL", "wan <> 'total'"):
     check(needle in skill, "SKILL.md lacks " + needle)
-check(len(re.findall(r"^\d\. \"", skill, re.M)) == 6, "SKILL.md has six example questions")
+check(len(re.findall(r"^\d\. \"", skill, re.M)) == 7, "SKILL.md has seven example questions")
+check("net.power_events" in skill and "power" in skill.lower() and "router reboot" in skill and "ISP or the line" in skill, "SKILL.md explains how to tell a power cut from an ISP outage")
+check("probe_gap" in nethist.build_query(nethist.parser().parse_args(["outages", "--all"])) and "probe_gap" not in nethist.build_query(nethist.parser().parse_args(["outages"])),
+      "nethist outages --all includes probe_gap and router_reboot, the default does not")
 for cmd in re.findall(r"`(nethist [^`]+)`", skill):
     word = shlex.split(cmd)
     sub = [w for w in word[1:] if not w.startswith("--")][0]
@@ -312,7 +315,7 @@ for sel in SELECTORS:
 
 # ------------------------------------------------------------- 3. dashboards ---
 SCHEMA_OBJECTS = {t for t, *_ in agg.DAILY} | {v for v, *_ in agg.MONTHLY} | {
-    "outage_events", "meta", "schema_version", "coverage", "catalog", "catalog_columns"}
+    "outage_events", "power_events", "meta", "schema_version", "coverage", "catalog", "catalog_columns"}
 for name in DASHBOARDS:
     d = dash(name)
     ps = panels_of(d)
@@ -429,6 +432,19 @@ e2 = agg.parse_outage_line('lan_up site=blr name=er605 target=10.0.0.1:80 start=
 check(e2 and e2["kind"] == "lan" and e2["name"] == "er605" and e2["target"] == "10.0.0.1:80" and e2["closed_by"] == "restart", "lan_up line parses")
 e3 = agg.parse_outage_line('path_up site=home name=wan2 start=2026-11-27T01:00:00Z end=2026-11-27T01:05:00Z duration_seconds=300 closed_by=probe')
 check(e3 and e3["kind"] == "path" and e3["name"] == "wan2", "path_up line parses")
+g1 = agg.parse_outage_line('probe_gap site=home hostname=rpi5 start=2026-11-27T01:00:00Z end=2026-11-27T01:05:10Z seconds=310 cause=host_boot boot_time=2026-11-27T01:04:00Z')
+check(g1 and g1["kind"] == "probe_gap" and g1["site"] == "home" and g1["name"] == "rpi5" and g1["duration_seconds"] == 310 and g1["cause"] == "host_boot"
+      and g1["boot_time"] == dt.datetime(2026, 11, 27, 1, 4, tzinfo=dt.timezone.utc) and g1["started_at"] == dt.datetime(2026, 11, 27, 1, 0, tzinfo=dt.timezone.utc)
+      and g1["ended_at"] == dt.datetime(2026, 11, 27, 1, 5, 10, tzinfo=dt.timezone.utc), "probe_gap line parses")
+g2 = agg.parse_outage_line('probe_gap site=home start=2026-11-27T01:00:00Z end=2026-11-27T01:05:10Z seconds=310 cause=probe_restart')
+check(g2 and g2["name"] == "probe" and g2["boot_time"] is None and g2["cause"] == "probe_restart", "probe_gap without hostname or boot time parses")
+check(agg.parse_outage_line("probe_gap site=home start=bad end=2026-11-27T01:05:10Z") is None and agg.parse_outage_line("probe_gap site=home") is None, "a malformed probe_gap line is ignored")
+r1 = agg.parse_outage_line('router_reboot at=2026-11-27T01:04:00Z detected_at=2026-11-27T01:04:30Z uptime_before_seconds=1000 previous_poll=2026-11-27T01:00:00Z')
+check(r1 and r1["kind"] == "router_reboot" and r1["name"] == "er605" and r1["site"] == "home" and r1["started_at"] == r1["ended_at"] == r1["boot_time"]
+      == dt.datetime(2026, 11, 27, 1, 4, tzinfo=dt.timezone.utc) and r1["duration_seconds"] == 0, "router_reboot line parses: start = end = boot time")
+check(agg.parse_outage_line("router_reboot detected_at=2026-11-27T01:04:30Z") is None, "a router_reboot without at is ignored")
+NS = type("A", (), {"er605_selector": '{host="x"}'})()
+check("probe_gap" in agg.loki_queries(NS)[0] and "router_reboot" in agg.loki_queries(NS)[1], "the Loki queries select probe_gap and router_reboot")
 e4 = agg.parse_outage_line('wan_up at=2026-11-27T02:00:00Z wan=wan2 duration_seconds=120')
 check(e4 and e4["kind"] == "wan" and e4["started_at"] == dt.datetime(2026, 11, 27, 1, 58, tzinfo=dt.timezone.utc) and e4["site"] == "home", "wan_up line parses (start = at - duration)")
 check(agg.parse_outage_line("outage_start site=home start=2026-11-27T01:00:00Z") is None and agg.parse_outage_line("lan_up site=x") is None, "other and malformed lines are ignored")
@@ -881,6 +897,60 @@ if DB_OK:
         run_agg(agg_args(pgdb, prom, loki, tmpdir / "w.pw", "--now", NOW))
         row = q1(w, "SELECT duration_seconds, cause, closed_by FROM net.outage_events WHERE kind='internet'")
         check(count("outage_events") == 4 and row == [(1200.0, "upstream", "restart")], "an outage event upserts: %s" % (row,))
+        # power events: probe_gap and router_reboot ingest, and the power_events view
+        T = lambda hh, mm, ss=0: "2026-11-27T%02d:%02d:%02dZ" % (hh, mm, ss)
+        loki.loki_lines["internet-probe"] += [
+            (base + 10, "probe_gap site=home hostname=rpi5 start=%s end=%s seconds=330 cause=host_boot boot_time=%s" % (T(6, 0, 10), T(6, 5, 40), T(6, 4, 0))),
+            (base + 11, "probe_gap site=home hostname=t7920 start=%s end=%s seconds=480 cause=host_boot boot_time=%s" % (T(6, 0, 5), T(6, 8, 5), T(6, 7, 0))),
+            (base + 12, "probe_gap site=home hostname=svc-only start=%s end=%s seconds=900 cause=probe_restart boot_time=%s" % (T(3, 0), T(3, 15), T(6, 3, 0))),
+            (base + 13, "probe_gap site=home hostname=rpi5 start=%s end=%s seconds=300 cause=host_boot boot_time=%s" % (T(7, 30), T(7, 35), T(7, 33))),
+            (base + 14, "probe_gap site=blr hostname=skullsaints start=%s end=%s seconds=300 cause=host_boot boot_time=%s" % (T(6, 0, 20), T(6, 5, 20), T(6, 4, 30))),
+        ]
+        loki.loki_lines["er605-poll"] += [
+            (base + 15, "router_reboot at=%s detected_at=%s uptime_before_seconds=5000 previous_poll=%s" % (T(6, 3, 30), T(6, 4, 0), T(6, 0, 0))),
+            (base + 16, "router_reboot at=%s detected_at=%s" % (T(4, 0), T(4, 0, 30))),
+            (base + 17, "router_reboot at=%s detected_at=%s" % (T(7, 50), T(7, 50, 30))),
+            (base + 18, "router_reboot at=%s detected_at=%s" % (T(6, 8, 30), T(6, 9, 0))),  # a power flap: the router reboots again 5 min later
+        ]
+        loki.loki_lines["internet-probe"].append(
+            (base + 19, "outage_end site=home start=%s end=%s duration_seconds=20 cause=upstream closed_by=gap" % (T(5, 0), T(5, 0, 20))))
+        rc, out = run_agg(agg_args(pgdb, prom, loki, tmpdir / "w.pw", "--now", NOW))
+        check(rc == 0, "a run with probe_gap and router_reboot lines succeeds: %s" % out)
+        kinds = q1(w, "SELECT kind, count(*) FROM net.outage_events GROUP BY kind ORDER BY kind")
+        check(kinds == [("internet", 2), ("lan", 1), ("path", 1), ("probe_gap", 5), ("router_reboot", 4), ("wan", 1)], "both new kinds are stored: %s" % (kinds,))
+        gap = q1(w, "SELECT started_at, ended_at, duration_seconds, cause, boot_time, closed_by FROM net.outage_events WHERE kind='probe_gap' AND name='rpi5' AND cause='host_boot' AND site='home' ORDER BY started_at LIMIT 1")[0]
+        check((gap[1] - gap[0]).total_seconds() == 330 and gap[2] == 330 and gap[3] == "host_boot" and gap[4].isoformat().startswith("2026-11-27T06:04:00") and gap[5] is None,
+              "a probe_gap row keeps its span, cause and host boot time: %s" % (gap,))
+        rb_row = q1(w, "SELECT started_at = ended_at, started_at = boot_time, duration_seconds, name, site FROM net.outage_events WHERE kind='router_reboot' AND started_at = '2026-11-27T06:03:30Z'")
+        check(rb_row == [(True, True, 0.0, "er605", "home")], "a router_reboot row has start = end = boot time and no duration: %s" % (rb_row,))
+        check(q1(w, "SELECT closed_by, duration_seconds FROM net.outage_events WHERE kind='internet' AND started_at = '2026-11-27T05:00:00Z'") == [("gap", 20.0)],
+              "an outage closed_by=gap is ingested as it is")
+        pe = q1(w, "SELECT site, started_at, ended_at, duration_seconds, router_booted_at, hosts, host_count FROM net.power_events ORDER BY started_at")
+        check(len(pe) == 1, "exactly one power event: two router reboots 5 min apart (a power flap) with two hosts that booted within 10 minutes of them is ONE row; a reboot alone, "
+              "a host boot far from it, a probe_restart and another site's gap are not power cuts: %s" % (pe,))
+        check(pe[0][0] == "home" and pe[0][1].isoformat().startswith("2026-11-27T06:00:05") and pe[0][2].isoformat().startswith("2026-11-27T06:08:30")
+              and pe[0][3] == 505.0 and pe[0][4].isoformat().startswith("2026-11-27T06:03:30") and pe[0][5] == "rpi5, t7920" and pe[0][6] == 2,
+              "power_events: start = earliest last heartbeat, end = latest boot, hosts listed: %s" % (pe,))
+        before_rows = count("outage_events")
+        run_agg(agg_args(pgdb, prom, loki, tmpdir / "w.pw", "--now", NOW))
+        check(count("outage_events") == before_rows and len(q1(w, "SELECT 1 FROM net.power_events")) == 1, "a second run neither duplicates the new kinds nor the power event")
+        try:
+            cur = w.cursor()
+            cur.execute("INSERT INTO net.outage_events (site, kind, name, started_at) VALUES ('home', 'bogus', 'x', now())")
+            check(False, "the kind check must reject an unknown kind")
+        except Exception:
+            w.rollback()
+        rdp = connect(pgdb, "net_history_reader", "rpw-test")
+        check(q1(rdp, "SELECT count(*) FROM net.power_events")[0][0] == 1, "the reader can select from power_events")
+        rdp.close()
+        check(q1(w, "SELECT count(*) FROM net.catalog WHERE object_name = 'power_events' AND example_query IS NOT NULL AND description IS NOT NULL")[0][0] == 1,
+              "power_events is in the catalog with an example")
+        # put the fixtures back so the counts below stay what they were
+        loki.loki_lines["internet-probe"][:] = [x for x in loki.loki_lines["internet-probe"] if not x[1].startswith("probe_gap ") and "closed_by=gap" not in x[1]]
+        loki.loki_lines["er605-poll"][:] = [x for x in loki.loki_lines["er605-poll"] if not x[1].startswith("router_reboot ")]
+        cur = w.cursor()
+        cur.execute("DELETE FROM net.outage_events WHERE kind IN ('probe_gap', 'router_reboot') OR closed_by = 'gap'")
+        w.commit()
         # monthly math
         mi = q1(w, "SELECT days, window_seconds, down_seconds, outages, availability FROM net.monthly_internet WHERE site='home' AND month='2026-11-01'")[0]
         exp = 1 - mi[2] / mi[1]
@@ -1097,13 +1167,16 @@ if DB_OK:
         w = connect(pgdb, "net_history_writer", "wpw-test")
         check(agg.migrate(w, upto=1) == [1], "E: schema 1 applied alone")
         cur = w.cursor()
+        cur.execute("INSERT INTO net.outage_events (site, kind, name, started_at, ended_at, duration_seconds, cause) VALUES ('home', 'internet', 'internet', '2026-11-20T01:00:00Z', '2026-11-20T01:10:00Z', 600, 'upstream')")
         cur.execute("INSERT INTO net.wan_daily (day, wan, download_bytes, upload_bytes, source) VALUES ('2026-11-26', 'wan1', 4242, 1, 'import'), ('2026-11-25', 'wan1', 1, 1, 'prometheus'), ('2026-11-27', 'wan1', 3, 3, 'prometheus')")
         cur.execute("INSERT INTO net.internet_daily (day, site, window_seconds, down_seconds, outages, availability) VALUES ('2026-11-26', 'home', 86400, 0, 0, 1)")
         w.commit()
         check([r[0] for r in q1(w, "SELECT column_name FROM information_schema.columns WHERE table_schema='net' AND table_name='wan_daily' AND column_name='coverage'")] == [], "E: schema 1 has no coverage column")
         rc, out = cov_run("--backfill", "7")
-        check(rc == 0 and "migrated=2" in out, "E: the next run applies migration 2: %s" % out)
-        check(q1(w, "SELECT max(version) FROM net.schema_version")[0][0] == 2, "E: schema_version is 2")
+        check(rc == 0 and "migrated=2,3" in out, "E: the next run applies migrations 2 and 3: %s" % out)
+        check(q1(w, "SELECT max(version) FROM net.schema_version")[0][0] == 3, "E: schema_version is 3")
+        check(q1(w, "SELECT kind, duration_seconds, boot_time FROM net.outage_events WHERE name = 'internet' AND started_at = '2026-11-20T01:00:00Z'") == [("internet", 600.0, None)],
+              "E: an outage event written before migration 3 survives it, with a NULL boot_time")
         check(wan(w, "2026-11-26") == [("wan1", 4242, 1, "er605-ledger"), ("wan2", 400, 1, "prometheus")], "E: an old import row becomes er605-ledger with coverage 1 and is kept: %s" % (wan(w, "2026-11-26"),))
         check(wan(w, "2026-11-25")[0][2] == 1, "E: an old Prometheus row gets recomputed coverage")
         check(q1(w, "SELECT count(*) FROM net.wan_daily WHERE coverage IS NULL")[0][0] == 0 and q1(w, "SELECT count(*) FROM net.internet_daily WHERE coverage IS NULL")[0][0] == 0, "E: no row is left without coverage")

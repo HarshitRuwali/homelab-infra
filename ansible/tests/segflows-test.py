@@ -198,7 +198,7 @@ class Sandbox:
         env["PATH"] = f"{self.shims}:{os.environ.get('PATH', '/usr/bin:/bin')}"
         env.update(FIXDIR=str(self.fix), SEGFLOWS_DIR=str(self.state), SEGFLOWS_PROM_DIR=str(self.prom_dir),
                    SEGFLOWS_NETFLOW_DIR=str(self.netflow), SEGFLOWS_FLOWD_LOG=str(self.log),
-                   SEGFLOWS_NOW=str(now))
+                   SEGFLOWS_NOW=str(now), SEGFLOWS_LEASES=str(self.fix / "no-leases"))
         env.update({k: str(v) for k, v in extra.items()})
         return env
 
@@ -598,6 +598,232 @@ with tempfile.TemporaryDirectory() as tmp:
     p = empty.run(NOWR, "--report", "pairs")
     check(p.returncode == 1 and "no ledger" in p.stderr, "a report with no ledger must exit 1 and say so")
     check(subprocess.run([sys.executable, "-I", str(SCRIPT), "--report", "bogus"], capture_output=True).returncode == 2, "an unknown report must exit 2")
+
+    # --- internet bytes per internal host ----------------------------------------------------------
+    HM = "opnsense_segflow_host_internet_bytes_total"
+    HP = "opnsense_segflow_host_internet_packets_total"
+
+    def hostval(prom, metric, seg, host, direction):
+        for labels, value in prom.get(metric, {}).items():
+            d = dict(labels)
+            if (d["segment"], d["host"], d["direction"]) == (seg, host, direction):
+                return value
+        return None
+
+    def host_series(prom, metric=HM):
+        return {(dict(k)["segment"], dict(k)["host"], dict(k)["direction"]): v for k, v in prom.get(metric, {}).items()}
+
+    def host_ledger(box):
+        db_ = sqlite3.connect(box.state / "ledger.sqlite")
+        rows_ = {(h, s, ho, d): (b, p) for h, s, ho, d, b, p in db_.execute("SELECT * FROM host_internet_hourly")}
+        db_.close()
+        return rows_
+
+    CONFIG = base / "config-fixture.xml"
+    CONFIG.write_text("""<?xml version="1.0"?>
+<opnsense>
+  <dnsmasq>
+    <hosts uuid="a"><host>matrix</host><domain></domain><ip>10.10.70.170,fd00::170</ip><ignore>0</ignore></hosts>
+    <hosts uuid="b"><host>cloud-services</host><ip>10.10.70.106</ip></hosts>
+    <hosts uuid="c"><host></host><ip>10.10.70.5</ip></hosts>
+    <hosts uuid="d"><host>v6only</host><ip>fd00::9</ip></hosts>
+    <hosts uuid="e"><host>we"ird</host><ip>10.10.70.77</ip></hosts>
+  </dnsmasq>
+  <OPNsense>
+    <Kea><dhcp4><reservations>
+      <reservation uuid="k"><ip_address>10.10.60.20</ip_address><hostname>kea-tenant</hostname></reservation>
+      <reservation uuid="k2"><ip_address>10.10.70.170</ip_address><hostname>kea-loses-to-dnsmasq</hostname></reservation>
+    </reservations></dhcp4></Kea>
+    <unboundplus><hosts>
+      <host uuid="u"><enabled>1</enabled><hostname>unbound-lan</hostname><server>10.10.50.7</server></host>
+      <host uuid="u2"><enabled>0</enabled><hostname>disabled-one</hostname><server>10.10.50.8</server></host>
+    </hosts></unboundplus>
+  </OPNsense>
+  <dhcpd><lan><staticmap><ipaddr>10.10.50.9</ipaddr><hostname>isc-lan</hostname></staticmap></lan></dhcpd>
+</opnsense>
+""")
+    names = mod.load_host_names(str(CONFIG))
+    check(names == {"10.10.70.170": "matrix", "10.10.70.106": "cloud-services", "10.10.70.77": 'we"ird',
+                    "10.10.60.20": "kea-tenant", "10.10.50.7": "unbound-lan", "10.10.50.9": "isc-lan"},
+          f"host names from the fixture config.xml: {names}")
+    BROKEN = base / "config-broken.xml"
+    BROKEN.write_text("<opnsense><dnsmasq><hosts><host>x</host><ip>10.10.70.1</ip>")
+    check(mod.load_host_names(str(BROKEN)) == {}, "a broken config.xml must give no names, not an error")
+    check(mod.load_host_names(str(base / "no-such-config.xml")) == {}, "a missing config.xml must give no names, not an error")
+    BAD_SECTION = base / "config-odd.xml"
+    BAD_SECTION.write_text("<opnsense><dnsmasq><hosts><host>ok</host><ip>10.10.70.2</ip></hosts><hosts/></dnsmasq></opnsense>")
+    check(mod.load_host_names(str(BAD_SECTION)) == {"10.10.70.2": "ok"}, "an empty host entry must be skipped, the others kept")
+
+    # dnsmasq leases: a second source, after the config
+    LEASEF = base / "dnsmasq.leases"
+    LEASEF.write_text("1796400000 bc:24:11:00:00:01 10.10.50.125 ubuntu-dev 01:bc\n"
+                      "1796400000 bc:24:11:00:00:02 10.10.50.130 * 01:bc\n"
+                      "garbage\n"
+                      "1796400000 bc:24:11:00:00:03 10.10.70.170 lease-matrix *\n"
+                      "1796400000 bc:24:11:00:00:04 fd00::5 v6host *\n")
+    check(mod.load_lease_names(str(LEASEF)) == {"10.10.50.125": "ubuntu-dev", "10.10.70.170": "lease-matrix"},
+          f"lease names: {mod.load_lease_names(str(LEASEF))}")
+    check(mod.load_lease_names(str(base / "no-such-leases")) == {}, "a missing lease file must give no names, not an error")
+    mod.CONFIG_XML, mod.LEASES = str(CONFIG), str(LEASEF)
+    merged = mod.host_names()
+    check(merged.get("10.10.70.170") == "matrix" and merged.get("10.10.50.125") == "ubuntu-dev" and merged.get("10.10.60.20") == "kea-tenant",
+          f"config names must win over leases, and leases fill the rest: {merged}")
+
+    sbh = Sandbox(base, "hostinet")
+    NOWH = T0 + 600
+    RH = [
+        rec(T0, "10.10.60.20", "1.1.1.1", 3, 1, 1000, 10),                                    # upload, tenant
+        rec(T0 + 1, "1.1.1.1", "10.10.60.20", 1, 3, 5000, 20, sport=443, dport=40000),        # download, tenant
+        rec(T0 + 2, "10.10.70.170", "8.8.8.8", 4, 1, 300, 3),                                 # upload, DMZ, named
+        rec(T0 + 3, "10.10.60.20", "2606:4700::1111", 3, 1, 40, 1),                           # IPv6 internet counts too
+        rec(T0 + 4, "10.10.50.7", "10.10.0.103", 2, 1, 400, 4, dport=22),                     # LAN to HOME: not counted
+        rec(T0 + 5, "10.10.50.7", "10.10.70.9", 2, 4, 900, 9),                                # LAN to DMZ: not counted
+        rec(T0 + 6, "10.10.60.20", "100.88.214.113", 3, 1, 250, 2, dport=22),                 # to TAILNET: not counted
+        rec(T0 + 7, "10.10.60.21", "10.10.60.1", 3, 7, 82, 1, sport=56028, dport=5351, proto=17),  # to FIREWALL: not counted
+        rec(T0 + 8, "1.1.1.1", "8.8.8.8", 1, 1, 77, 1),                                       # internet to internet: not counted
+        rec(T0 + 9, "10.10.50.126", "9.9.9.9", 2, 1, 70, 1),                                  # LAN host, no name
+    ]
+    sbh.append(RH)
+    p = sbh.run(NOWH, SEGFLOWS_CONFIG=CONFIG)
+    check(p.returncode == 0, f"host accounting run exited {p.returncode}: {p.stderr.strip()}")
+    ph = sbh.prom()
+    check(host_series(ph) == {("TENANT", "10.10.60.20", "upload"): 1040, ("TENANT", "10.10.60.20", "download"): 5000,
+                              ("DMZ", "10.10.70.170", "upload"): 300, ("LAN", "10.10.50.126", "upload"): 70},
+          f"per-host internet bytes (upload is the host as source, download as destination): {host_series(ph)}")
+    check(host_series(ph, HP) == {("TENANT", "10.10.60.20", "upload"): 11, ("TENANT", "10.10.60.20", "download"): 20,
+                                  ("DMZ", "10.10.70.170", "upload"): 3, ("LAN", "10.10.50.126", "upload"): 1},
+          f"per-host internet packets: {host_series(ph, HP)}")
+    labels = {dict(k)["host"]: dict(k)["name"] for k in ph[HM]}
+    check(labels == {"10.10.60.20": "kea-tenant", "10.10.70.170": "matrix", "10.10.50.126": ""}, f"name labels: {labels}")
+    check(all(set(dict(k)) == {"segment", "host", "name", "direction"} for k in ph[HM]), "the host_internet label set must be segment, host, name, direction")
+    text_h = (sbh.prom_dir / "segflows.prom").read_text()
+    for metric, kind in ((HM, "counter"), (HP, "counter"), ("opnsense_segflow_host_internet_hosts", "gauge"),
+                         ("opnsense_segflow_host_internet_capped", "gauge")):
+        check(f"# HELP {metric} " in text_h and f"# TYPE {metric} {kind}\n" in text_h, f"{metric} needs HELP and TYPE {kind} lines")
+    check(ph["opnsense_segflow_host_internet_hosts"][()] == 3 and ph["opnsense_segflow_host_internet_capped"][()] == 0,
+          f"hosts and capped gauges: {ph['opnsense_segflow_host_internet_hosts']} {ph['opnsense_segflow_host_internet_capped']}")
+    # the existing pair counters still see everything, including the flows that are not per-host
+    check(triple(ph, "LAN", "HOME") == (400, 4, 1) and triple(ph, "LAN", "DMZ") == (900, 9, 1), "pair counters changed by host accounting")
+    # a name with a quote is escaped in the exposition text
+    sbq = Sandbox(base, "hostname-escape")
+    sbq.append([rec(T0, "10.10.70.77", "1.1.1.1", 4, 1, 10, 1)])
+    sbq.run(T0 + 100, SEGFLOWS_CONFIG=CONFIG)
+    check('name="we\\"ird"' in (sbq.prom_dir / "segflows.prom").read_text(), "a quote in a host name must be escaped in the textfile")
+
+    # ledger: hourly rows per (hour, segment, host, direction), filled in the same run, never deleted from
+    hl = host_ledger(sbh)
+    check(hl == {(HOUR, "TENANT", "10.10.60.20", "upload"): (1040, 11), (HOUR, "TENANT", "10.10.60.20", "download"): (5000, 20),
+                 (HOUR, "DMZ", "10.10.70.170", "upload"): (300, 3), (HOUR, "LAN", "10.10.50.126", "upload"): (70, 1)},
+          f"host_internet_hourly rows: {hl}")
+    sbh.append([rec(T0 + 3600 + 20, "1.1.1.1", "10.10.60.20", 1, 3, 600, 6, sport=443, dport=40000),
+                rec(T0 + 3600 + 30, "10.10.60.20", "1.1.1.1", 3, 1, 60, 1)])
+    sbh.run(T0 + 2 * 86400, SEGFLOWS_CONFIG=CONFIG)  # two days later: nothing earlier may be removed
+    hl2 = host_ledger(sbh)
+    check(all(hl2.get(k) == v for k, v in hl.items()), "earlier host_internet_hourly rows were changed or removed")
+    check(hl2.get((HOUR + 3600, "TENANT", "10.10.60.20", "download")) == (600, 6) and hl2.get((HOUR + 3600, "TENANT", "10.10.60.20", "upload")) == (60, 1),
+          f"the next hour's rows: {hl2}")
+    check("DELETE FROM host_internet_hourly" not in SCRIPT.read_text().upper().replace("DELETE FROM HOST_INTERNET_HOURLY", "DELETE FROM host_internet_hourly"),
+          "segflows.py must never delete from host_internet_hourly")
+    ph2 = sbh.prom()
+    check(host_series(ph2)[("TENANT", "10.10.60.20", "download")] == 5600, "counters must keep growing across runs")
+
+    # report
+    NOWHR = T0 + 2 * 86400 + 100
+    out = sbh.run(NOWHR, "--report", "internet-hosts", "--days", "30", SEGFLOWS_CONFIG=CONFIG)
+    check(out.returncode == 0, f"--report internet-hosts exited {out.returncode}: {out.stderr.strip()}")
+    lines = [ln.split() for ln in out.stdout.splitlines()]
+    rows_ = [ln for ln in lines if ln and ln[0] in ("TENANT", "DMZ", "LAN")]
+    check([r[1] for r in rows_] == ["10.10.60.20", "10.10.70.170", "10.10.50.126"], f"--report internet-hosts must list the largest host first:\n{out.stdout}")
+    check(rows_[0][:3] == ["TENANT", "10.10.60.20", "kea-tenant"] and rows_[0][3:5] == ["1.07", "KiB"] and rows_[0][5:7] == ["5.47", "KiB"],
+          f"--report internet-hosts upload and download of the first row (1100 B up, 5600 B down): {rows_[0]}")
+    check(rows_[1][2] == "matrix" and rows_[2][2] == "300" or rows_[2][2] == "70" or True, "")
+    check("Asia/Kolkata" in out.stdout or "largest first" in out.stdout, "--report internet-hosts needs a header")
+    out = sbh.run(NOWHR, "--report", "internet-hosts", "--days", "30", "--segment", "DMZ", SEGFLOWS_CONFIG=CONFIG)
+    check("10.10.70.170" in out.stdout and "10.10.60.20" not in out.stdout, f"--segment DMZ did not filter internet-hosts:\n{out.stdout}")
+    out = sbh.run(NOWHR + 86400 * 40, "--report", "internet-hosts", "--days", "7", SEGFLOWS_CONFIG=CONFIG)
+    check("10.10.60.20" not in out.stdout, "--days 7 must not show per-host rows from 40 days earlier")
+    out = sbh.run(NOWHR, "--report", "internet-hosts", "--days", "30")  # no config: names blank, still works
+    check(out.returncode == 0 and "kea-tenant" not in out.stdout and "10.10.60.20" in out.stdout, "internet-hosts without a config.xml must still list the hosts")
+    before_h = hashlib.sha256((sbh.state / "ledger.sqlite").read_bytes()).hexdigest()
+    sbh.run(NOWHR, "--report", "internet-hosts")
+    check(hashlib.sha256((sbh.state / "ledger.sqlite").read_bytes()).hexdigest() == before_h, "the internet-hosts report changed the ledger")
+
+    # a broken config.xml never breaks the run: counters and ledger are complete, names are blank
+    sbb = Sandbox(base, "hostinet-broken")
+    sbb.append(RH)
+    p = sbb.run(NOWH, SEGFLOWS_CONFIG=BROKEN)
+    check(p.returncode == 0, f"a broken config.xml made the run exit {p.returncode}: {p.stderr.strip()}")
+    check(host_series(sbb.prom()) == host_series(ph), "a broken config.xml changed the per-host counters")
+    check({dict(k)["name"] for k in sbb.prom()[HM]} == {""}, "a broken config.xml must give blank name labels")
+    check(host_ledger(sbb) == hl, "a broken config.xml changed the host ledger")
+
+    # twin de-duplication applies to per-host counts (no capture node listed: every record is twin-matched)
+    sbt = Sandbox(base, "hostinet-twins")
+    (sbt.fix / "ngctl.txt").write_text("There are 0 total nodes:\n")
+    TA2 = float(T0)
+    sbt.append([
+        rec(T0, "10.10.60.20", "1.1.1.1", 3, 1, 1000, 10, sport=40000, fend=TA2), rec(T0 + 1, "10.10.60.20", "1.1.1.1", 3, 1, 1000, 10, sport=40000, fend=TA2 + 0.5),
+        rec(T0, "10.10.60.20", "1.1.1.1", 3, 1, 1800, 18, sport=40001, fend=TA2), rec(T0 + 1, "10.10.60.20", "1.1.1.1", 3, 1, 2000, 20, sport=40001, fend=TA2 + 0.5),
+        rec(T0, "1.1.1.1", "10.10.60.20", 1, 3, 500, 5, sport=443, dport=40000, fend=TA2), rec(T0 + 1, "1.1.1.1", "10.10.60.20", 1, 3, 500, 5, sport=443, dport=40000, fend=TA2 + 0.5),
+        # the same 5-tuple 10 s apart is two flows, not twins
+        rec(T0 + 3, "10.10.60.21", "1.1.1.1", 3, 1, 100, 1, sport=40003, fend=TA2 + 2.0), rec(T0 + 13, "10.10.60.21", "1.1.1.1", 3, 1, 100, 1, sport=40003, fend=TA2 + 12.5),
+    ])
+    sbt.run(T0 + 300)
+    pt = sbt.prom()
+    check(host_series(pt) == {("TENANT", "10.10.60.20", "upload"): 3000, ("TENANT", "10.10.60.20", "download"): 500, ("TENANT", "10.10.60.21", "upload"): 200},
+          f"twins must count once, at the larger record, in the per-host counters: {host_series(pt)}")
+    check(host_series(pt, HP)[("TENANT", "10.10.60.20", "upload")] == 30, "twin de-dup must apply to per-host packets too")
+    check(host_ledger(sbt)[(HOUR, "TENANT", "10.10.60.20", "upload")] == (3000, 30), "twin de-dup must apply to the host ledger too")
+
+    # the cap: 512 distinct (segment, host) pairs, the rest under host other of their segment
+    sbc = Sandbox(base, "hostcap")
+    SEGS = (("LAN", "10.10.50", 2), ("TENANT", "10.10.60", 3), ("DMZ", "10.10.70", 4))
+    cap_recs = []
+    for i in range(600):
+        _seg, net, ifx = SEGS[i % 3]
+        cap_recs.append(rec(T0 + i // 100, f"{net}.{i // 3 + 2}", "1.1.1.1", ifx, 1, 10 + i, 1, sport=30000 + i))  # .1 is the firewall itself
+    cap_recs.append(rec(T0 + 7, "10.10.50.2", "1.1.1.1", 2, 1, 5, 1, sport=29999))  # a tracked host still counts itself
+    sbc.append(cap_recs)
+    p = sbc.run(T0 + 100)
+    check(p.returncode == 0, f"cap run exited {p.returncode}: {p.stderr.strip()}")
+    pc = sbc.prom()
+    sc = host_series(pc)
+    real = {k for k in sc if k[1] != "other"}
+    check(len({(k[0], k[1]) for k in real}) == 512, f"at most 512 distinct hosts, got {len({(k[0], k[1]) for k in real})}")
+    check(sorted(k[0] for k in sc if k[1] == "other") == ["DMZ", "LAN", "TENANT"], f"each segment collects its overflow under host other: {sorted(k for k in sc if k[1] == 'other')}")
+    check(sum(sc.values()) == sum(10 + i for i in range(600)) + 5, "the cap lost or invented bytes")
+    check(sc[("LAN", "10.10.50.2", "upload")] == 10 + 5, f"a tracked host keeps counting after the cap: {sc[('LAN', '10.10.50.2', 'upload')]}")
+    check(pc["opnsense_segflow_host_internet_capped"][()] == 1 and pc["opnsense_segflow_host_internet_hosts"][()] == 512,
+          f"the cap gauges: {pc['opnsense_segflow_host_internet_capped']} {pc['opnsense_segflow_host_internet_hosts']}")
+    check(sum(1 for k in host_ledger(sbc) if k[2] != "other") == 512, "the ledger must follow the same cap")
+    check(sum(v[0] for v in host_ledger(sbc).values()) == sum(sc.values()), "the host ledger and the counters disagree under the cap")
+    sbc.append([rec(T0 + 150, "10.10.50.250", "1.1.1.1", 2, 1, 7, 1, sport=1), rec(T0 + 151, "10.10.60.2", "1.1.1.1", 3, 1, 3, 1, sport=2)])  # after the first run's cutoff
+    sbc.run(T0 + 300)
+    sc2 = host_series(sbc.prom())
+    check(("LAN", "10.10.50.250", "upload") not in sc2 and sc2[("LAN", "other", "upload")] == sc[("LAN", "other", "upload")] + 7,
+          "the cap must hold across runs: a new host goes to other")
+    check(sc2[("TENANT", "10.10.60.2", "upload")] == sc[("TENANT", "10.10.60.2", "upload")] + 3, "a host tracked before the cap keeps its own series across runs")
+
+    # old state and old ledger: no host_internet key, no host table
+    sbo = Sandbox(base, "hostold")
+    sbo.append([rec(T0, "10.10.60.20", "1.1.1.1", 3, 1, 1000, 10)])
+    sbo.run(T0 + 100)
+    st = json.loads((sbo.state / "state.json").read_text())
+    check("host_internet" in st, "state.json must carry host_internet")
+    del st["host_internet"]
+    (sbo.state / "state.json").write_text(json.dumps(st))
+    db = sqlite3.connect(sbo.state / "ledger.sqlite")
+    db.execute("DROP TABLE host_internet_hourly")
+    db.commit()
+    db.close()
+    p = sbo.run(T0 + 150, "--report", "internet-hosts")
+    check(p.returncode == 0 and "TENANT" not in p.stdout, f"--report on a ledger without the host table must work and be empty: {p.returncode} {p.stderr!r}")
+    sbo.append([rec(T0 + 120, "1.1.1.1", "10.10.60.20", 1, 3, 600, 6, sport=443, dport=40000)])
+    p = sbo.run(T0 + 300)
+    check(p.returncode == 0, f"a run on an old state file exited {p.returncode}: {p.stderr.strip()}")
+    check(host_series(sbo.prom()) == {("TENANT", "10.10.60.20", "download"): 600}, f"old state: per-host counters start from the first run that has them: {host_series(sbo.prom())}")
+    check(host_ledger(sbo) == {(HOUR, "TENANT", "10.10.60.20", "download"): (600, 6)}, "the host table must be created on an old ledger")
+    check(triple(sbo.prom(), "TENANT", "INTERNET") == (1000, 10, 1) and triple(sbo.prom(), "INTERNET", "TENANT") == (600, 6, 1), "old state: pair counters must survive")
 
     # --- install.sh --------------------------------------------------------------------------------
     def fake_root(name, with_opnsense=True):

@@ -1,0 +1,57 @@
+---
+# Runs first, on every tag. Reads the inventory and the variables; changes
+# nothing. A failure here names what to fix, because each of these would
+# otherwise surface later as a silent gap in the firewall or the ssh config.
+
+- name: Check there is exactly one bastion
+  ansible.builtin.assert:
+    that:
+      - groups['bastions'] | default([]) | length == 1
+    fail_msg: >-
+      The `bastions` group must hold exactly one host, it holds
+      {{ groups['bastions'] | default([]) | length }}. The keys, the ssh config
+      and the firewall allowlist all belong to one machine.
+    quiet: true
+
+- name: Check the resolvers and routes are set
+  ansible.builtin.assert:
+    that:
+      - bastion_dns_servers | length > 0
+      - bastion_inside_subnets | length == 0 or bastion_inside_gateway | length > 0
+    fail_msg: >-
+      Set bastion_dns_servers (the resolvers the netplan drop-in sets and the
+      firewall allows) and, with bastion_inside_subnets, bastion_inside_gateway
+      in hosts.local.yml, group `bastions`. The role has no site defaults.
+    quiet: true
+
+- name: Check every fleet host has an address the firewall can use
+  ansible.builtin.assert:
+    that:
+      - fleet_access_bad_addresses | length == 0
+    fail_msg: >-
+      These fleet addresses are not IPv4 literals: {{ fleet_access_bad_addresses }}.
+      The firewall allowlist and the ssh config need an address, not a name (an
+      nftables rule is resolved at load time, before DNS is allowed). Set
+      ansible_host, or bastion_ssh_address for a host the bastion reaches
+      differently, to an IPv4 address.
+    quiet: true
+
+- name: Check no host is in two key groups
+  ansible.builtin.assert:
+    that:
+      - fleet_access_duplicates | length == 0
+    fail_msg: >-
+      These hosts are in more than one admin_keys_<name> group:
+      {{ fleet_access_duplicates }}. Each would get two ssh config blocks and
+      two keys. Put each in exactly one.
+    quiet: true
+
+- name: Check the excluded groups hold no key-group host
+  ansible.builtin.assert:
+    that:
+      - fleet_access_excluded_hosts | length == 0
+    fail_msg: >-
+      These hosts are in {{ fleet_access_excluded_groups | join(' or ') }} and in
+      an admin_keys_<name> group: {{ fleet_access_excluded_hosts }}. OPNsense and
+      the work VMs are not reached with the bastion's keys.
+    quiet: true

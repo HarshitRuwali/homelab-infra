@@ -1,0 +1,43 @@
+{#- Managed by Ansible: role argus_guard, templates/config.json.j2. Read by
+    /usr/local/sbin/argus-act only (root, 0600). JSON has no comments, so the
+    note travels in the _comment key. -#}
+{{ {
+  "_comment": "Managed by Ansible (role argus_guard). Read by /usr/local/sbin/argus-act. No secrets: the Matrix token is in token_file.",
+  "callers": argus_guard_callers,
+  "fleet_user": argus_guard_fleet_user,
+  "ssh_config": argus_guard_ssh_config,
+  "deploy_repo": argus_guard_deploy_repo,
+  "deploy_branch": argus_guard_deploy_branch,
+  "deploy_upstream": argus_guard_deploy_upstream,
+  "deploy_live": argus_guard_deploy_live,
+  "central": argus_guard_central,
+  "ansible_playbook": argus_guard_ansible_playbook,
+  "extra_vars": argus_guard_extra_vars,
+  "owner": argus_guard_owner,
+  "urgent_room": argus_guard_urgent_room,
+  "homeserver": argus_guard_homeserver,
+  "token_file": argus_guard_token_file,
+  "state_dir": argus_guard_state_dir,
+  "local_host": inventory_hostname,
+  "hypervisor": argus_guard_hypervisor,
+  "monitor_ct": argus_guard_monitor_ct | int,
+  "hosts": {
+    "mutate": argus_guard_mutate,
+    "read_only": argus_guard_read_only,
+    "forbidden": argus_guard_forbidden
+  },
+  "guests": argus_guard_guests,
+  "protected_guests": argus_guard_protected,
+  "unit_denylist": argus_guard_unit_denylist,
+  "playbooks": argus_guard_playbooks,
+  "check_playbooks": argus_guard_check_playbooks,
+  "limits": {
+    "same_action_per_hour": argus_guard_same_action_per_hour | int,
+    "mutations_per_hour": argus_guard_mutations_per_hour | int,
+    "requests_per_hour": argus_guard_requests_per_hour | int
+  },
+  "approval_ttl_minutes": argus_guard_approval_ttl_minutes | int,
+  "silence_max_hours": argus_guard_silence_max_hours | float,
+  "silence_host_label": argus_guard_silence_host_label,
+  "journal_vacuum_size": argus_guard_journal_vacuum_size
+} | to_nice_json(indent=2, sort_keys=true) }}

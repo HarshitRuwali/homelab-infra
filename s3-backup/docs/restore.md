@@ -119,9 +119,9 @@ sudo s3-backup-restore db nextcloud
 ```
 
 This restores the newest dump (`.sql`, or `.sql.gz` from snapshots taken
-before dumps went uncompressed), verifies it (the completion trailer, which is
-what catches a dump truncated mid-write, plus gzip integrity for a legacy
-`.sql.gz`), and prints the exact load commands for your containers and file paths.
+before dumps went uncompressed), verifies it (the dump tool's own completion
+marker, which is what catches a dump truncated mid-write, plus gzip integrity
+for a legacy `.sql.gz`), and prints the exact load commands for your containers and file paths.
 
 **Loading is deliberately not automated.** For Immich it requires destroying
 the Postgres volume first, and a script that gets that wrong is unrecoverable.
@@ -177,6 +177,22 @@ sudo s3-backup preflight
      generate a new one.
 4. Write `/etc/s3-backup/backup.env` with the same bucket, region and paths.
 5. Follow C1–C5.
+
+## E. A file from an extra path
+
+Whatever `EXTRA_BACKUP_PATHS` points at is in the same restic snapshots, at its
+own absolute path. Restore it with `files`, giving that path as the pattern:
+
+```bash
+s3-backup-restore list
+s3-backup-restore files --include '/var/lib/s3-backup/extra/net-history/*'
+```
+
+It lands under `/var/lib/s3-backup/restore/<timestamp>-files/` with its full
+path preserved. For the network history that directory holds up to 14 nightly
+`net_history-<UTC timestamp>.dump` files; the newest name sorts last. Loading a
+dump back into PostgreSQL is described in the monitoring documentation (the
+retention page, "Restore the network history").
 
 ## What this does not cover
 

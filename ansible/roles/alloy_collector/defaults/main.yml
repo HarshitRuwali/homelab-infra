@@ -57,6 +57,34 @@ alloy_enable_docker: auto
 # debugging. See security/docs/wiring/index.md.
 alloy_syslog_listener_port: ""
 
+# UDP syslog from a home router that cannot run Alloy (the TP-Link ER605). A
+# separate listener from the firewall's TCP one above, off by default for the
+# same reason: only the central node wants it. Empty port disables it.
+#
+# The address is the one IP to bind and MUST be set when the port is: the role
+# refuses an empty address and refuses 0.0.0.0, :: and [::]. The central node
+# has a leg on the sandbox segment as well as on the home LAN, and a wildcard
+# bind would answer on both. UDP has no handshake, so nothing stops a host on
+# the other leg from writing log lines into Loki under the router's labels.
+# See monitoring/docs/monitoring/routers.md.
+alloy_router_syslog_port: ""
+alloy_router_syslog_address: ""
+
+# How the listener parses a datagram: rfc3164 (BSD syslog, the router's
+# documented format), rfc5424, or raw. A datagram that does not parse in the
+# chosen format is DROPPED and only counted in
+# loki_source_syslog_parsing_errors_total. `raw` keeps every line unparsed and
+# still sets `level` from the <PRI> header; it is an experimental Alloy feature,
+# so the role then starts Alloy with --stability.level=experimental.
+# Switch to it if the router's lines turn out not to be valid RFC 3164.
+alloy_router_syslog_format: rfc3164
+
+# Derived, not a setting: true when the router listener is on and its port is
+# below 1024, which needs the CAP_NET_BIND_SERVICE drop-in (tasks/main.yml).
+alloy_router_syslog_low_port: >-
+  {{ (alloy_router_syslog_port | default('', true) | string | length) > 0
+     and (alloy_router_syslog_port | int) < 1024 }}
+
 # Rule labels (field 4 of a filterlog line) whose lines are dropped on arrival
 # at the syslog listener. For volume that carries no decision, such as the
 # firewall's own outbound traffic. Empty keeps everything. Set it in
@@ -135,8 +163,9 @@ alloy_memory_high_percent: 150
 # already exports. thermal_zone also fails with "no data available" on every
 # scrape in a guest. Dashboards and alert rules read node_hwmon_* only for
 # role="hypervisor" and role="pi" hosts and node_disk_* only on the hypervisor
-# dashboard; nothing reads zfs, softnet, schedstat, cpufreq, edac, xfs, nvme,
-# powersupplyclass or rapl series at all.
+# dashboard; nothing reads zfs, softnet, schedstat, cpufreq, edac, xfs, nvme or
+# powersupplyclass series at all, and rapl only on the hypervisor's t7920 Power
+# dashboard (see alloy_rapl_group_read).
 #
 # Membership of the `lxc` inventory group is what selects a guest. Override
 # per host or group (for example `[]` to export everything again).
@@ -155,6 +184,16 @@ alloy_lxc_disabled_collectors:
   - rapl
 alloy_unix_disable_collectors: "{{ alloy_lxc_disabled_collectors if 'lxc' in group_names else [] }}"
 
+# Let the alloy group read the Intel RAPL energy counters (CPU package and DRAM
+# energy per socket), so the rapl collector reports node_rapl_*_joules_total.
+# The kernel makes /sys/class/powercap/intel-rapl:*/energy_uj root-only (0400)
+# since the PLATYPUS side channel (CVE-2020-8694), and Alloy runs as the alloy
+# user, so without this the collector reads nothing and exports no rapl series.
+# On: a udev rule sets those files to root:alloy 0440 at every add/change event,
+# and the role triggers it once. Off: the rule is removed and the files go back
+# to root:root 0400. host_vars/t7920.yml turns it on for the t7920 Power dashboard.
+alloy_rapl_group_read: false
+
 # Metric names to drop from the host-unix job after collection (RE2, matched
 # against the whole name). The cpu collector, which dashboards need for
 # node_cpu_seconds_total, also emits the hypervisor's thermal-throttle
@@ -164,12 +203,13 @@ alloy_unix_drop_metrics_regex: "{{ 'node_cpu_(core|package)_throttles_total' if 
 
 # Alloy's own metrics (job="alloy"). Empty keeps everything. The default keeps
 # `up`, scrape bookkeeping, build and config status, Go runtime memory and
-# goroutines, process_*, loki_write_* (log delivery and drops) and
+# goroutines, process_*, loki_write_* (log delivery and drops),
+# loki_source_syslog_* (syslog entries and parse errors) and
 # prometheus_remote_storage_* (the remote-write health alert reads
 # prometheus_remote_storage_samples_failed_total), and drops every histogram
 # bucket. That is ~90 of ~550 series per host.
 alloy_self_metrics_keep_regex: >-
-  up|scrape_.+|alloy_build_info|alloy_config_.+|alloy_resources_.+|go_goroutines|go_threads|go_info|go_gc_gomemlimit_bytes|go_gc_gogc_percent|go_memstats_(alloc_bytes|alloc_bytes_total|heap_alloc_bytes|heap_inuse_bytes|heap_sys_bytes|sys_bytes|next_gc_bytes)|process_.+|loki_write_.+|prometheus_remote_storage_.+
+  up|scrape_.+|alloy_build_info|alloy_config_.+|alloy_resources_.+|go_goroutines|go_threads|go_info|go_gc_gomemlimit_bytes|go_gc_gogc_percent|go_memstats_(alloc_bytes|alloc_bytes_total|heap_alloc_bytes|heap_inuse_bytes|heap_sys_bytes|sys_bytes|next_gc_bytes)|process_.+|loki_write_.+|loki_source_syslog_.+|prometheus_remote_storage_.+
 
 # cAdvisor (Docker hosts only). `disabled_metrics` REPLACES Alloy's default
 # list, so the defaults (percpu, sched, tcp, udp, advtcp, process, hugetlb,

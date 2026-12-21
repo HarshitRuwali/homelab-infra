@@ -1,0 +1,14 @@
+[Unit]
+Description=Fetch Spotify playlists from Soulseek and rebuild the Walkman folder (music-sync)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=MEDIA_DIR=/opt/media
+ExecStart=/opt/media/music-sync
+# Soulseek searches are rate limited (34 per 220 s), so a full upgrade pass is slow.
+TimeoutStartSec=4h
+Nice=10
+IOSchedulingClass=idle

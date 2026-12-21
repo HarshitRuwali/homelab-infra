@@ -1,0 +1,32 @@
+---
+- name: Create the admin user's .ssh directory
+  ansible.builtin.file:
+    path: "{{ bastion_ssh_config | dirname }}"
+    state: directory
+    owner: "{{ bastion_admin_user }}"
+    group: "{{ bastion_admin_user }}"
+    mode: "0700"
+
+- name: Refuse an extra ssh host that is incomplete or not allowed out
+  ansible.builtin.assert:
+    that:
+      - item.name is defined and item.address is defined and item.user is defined and item.key is defined
+      - item.key is match('^[A-Za-z0-9._-]+$')
+      - bastion_extra_egress | selectattr('address', 'equalto', item.address)
+          | selectattr('port', 'equalto', 22) | list | length > 0
+    fail_msg: >-
+      bastion_ssh_extra_hosts entry {{ item.name | default('?') }} needs name, address, user and
+      key (a file name under ~/.ssh, no path), and its address needs a bastion_extra_egress
+      entry for port 22, or the firewall drops the connection.
+    quiet: true
+  loop: "{{ bastion_ssh_extra_hosts }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: Write the ssh config
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: "{{ bastion_ssh_config }}"
+    owner: "{{ bastion_admin_user }}"
+    group: "{{ bastion_admin_user }}"
+    mode: "0600"
