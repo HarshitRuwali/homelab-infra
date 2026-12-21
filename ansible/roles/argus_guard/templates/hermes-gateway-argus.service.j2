@@ -1,0 +1,43 @@
+# Managed by Ansible: role argus_guard, templates/hermes-gateway-argus.service.j2.
+# Installed only when argus_guard_gateway_unit is true; enabled and started by
+# hand during the cutover (docs/fleet/argus-guard.md).
+#
+# The Hermes gateway of the infra agent (Argus), as the `argus` user instead of
+# the owner's login user. argus has no sudo group and no fleet key: it acts on
+# the fleet through `sudo /usr/local/sbin/argus-act` only.
+#
+# No NoNewPrivileges, ProtectSystem, ProtectHome or PrivateTmp here on purpose:
+# each puts the service (and everything it starts, sudo and argus-act included)
+# in a mount namespace or forbids setuid, so argus-act could not write its state
+# under /var/lib/argus-act or sudo could not run at all.
+[Unit]
+Description=Hermes Agent Gateway for Argus, as {{ argus_guard_user }}
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={{ argus_guard_user }}
+Group={{ argus_guard_user }}
+WorkingDirectory={{ argus_guard_gateway_hermes_home }}
+Environment="PATH={{ argus_guard_gateway_path }}"
+Environment="HERMES_HOME={{ argus_guard_gateway_hermes_home }}"
+Environment="HERMES_SUPERVISED_CHILD=1"
+ExecStart="{{ argus_guard_gateway_exec }}" "gateway" "run"
+ExecReload=/bin/kill -USR1 $MAINPID
+ExecStop=-"{{ argus_guard_gateway_exec }}" "--run-module" "gateway.systemd_stop_mark"
+ExecStopPost=-"{{ argus_guard_gateway_exec }}" "--run-module" "gateway.cgroup_cleanup"
+Restart=always
+RestartSec=5
+RestartForceExitStatus=75
+SuccessExitStatus=75
+RestartPreventExitStatus=78
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=70
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

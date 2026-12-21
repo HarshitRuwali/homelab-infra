@@ -346,8 +346,8 @@ With the producer gone, `Firewall Stats Stopped` fires after about 10 minutes.
 ### segflows
 
 A second firewall cron script, `security/opnsense/segflows/`, counts the
-traffic between network segments from the NetFlow records `flowd` already
-keeps. It does not use syslog: it writes Prometheus counters to the
+traffic between network segments, and the internet traffic of each internal
+host before NAT, from the NetFlow records `flowd` already keeps. It does not use syslog: it writes Prometheus counters to the
 node_exporter textfile directory and a permanent ledger to `/var/db/segflows`.
 First capture every internal interface with `netflow-capture.php` (dry run, then `--apply`;
 `--revert` puts the list back to `opt1,opt4`), then install it the same way as `pfstats`

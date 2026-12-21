@@ -1,0 +1,37 @@
+---
+# The login user. The cloud image brings its own (`admin` on Debian); a different
+# bastion_admin_user is created here with the same rights, so the owner logs in
+# under their own name. The image's user is not removed by the role (see the guide,
+# "The login user"): removing a user is a one-off, done once the new one works.
+
+- name: Create the login user
+  ansible.builtin.user:
+    name: "{{ bastion_admin_user }}"
+    shell: /bin/bash
+    groups: "{{ bastion_admin_groups }}"
+    append: true
+    create_home: true
+
+# Passwordless, as the image's user has: the account has no password at all
+# (keys only), so a sudo password prompt could never be answered.
+- name: Let the login user use sudo
+  ansible.builtin.copy:
+    content: "{{ bastion_admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: /etc/sudoers.d/90-bastion-admin
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+
+# Built once from the cloud image, then managed here. Left on, a change to the
+# VM's cloud-init settings in Proxmox gives it a new instance id, and on the next
+# boot cloud-init provisions it again: the image's user comes back and new SSH
+# host keys are generated.
+- name: Stop cloud-init from provisioning the VM again
+  ansible.builtin.copy:
+    content: "Disabled by the bastion role: the VM is managed by Ansible after its first boot.\n"
+    dest: /etc/cloud/cloud-init.disabled
+    owner: root
+    group: root
+    mode: "0644"
+  when: bastion_disable_cloud_init | bool

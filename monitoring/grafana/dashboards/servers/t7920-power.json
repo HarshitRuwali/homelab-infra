@@ -1,0 +1,641 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Power and energy of t7920, the Proxmox hypervisor (Dell Precision 7920 Tower): both CPU sockets and their DRAM from Intel RAPL, and the passed-through RTX A5000 from nvidia-smi.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "title": "t7920",
+      "type": "link",
+      "url": "/d/host-t7920",
+      "icon": "dashboard"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Both Xeon Gold 6138 sockets together: Intel RAPL package energy (cores, uncore, caches, memory controller), averaged over 2 minutes.",
+      "id": 1,
+      "type": "stat",
+      "title": "CPU Packages Now",
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 200
+              },
+              {
+                "color": "red",
+                "value": 250
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(node_rapl_package_joules_total{host=\"t7920\"}[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "The RTX A5000 is passed through to ubuntu-ai (VM 202); nvidia-smi there reports its board power.",
+      "id": 2,
+      "type": "stat",
+      "title": "GPU Now (RTX A5000)",
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(nvidia_smi_power_draw_watts{host=\"ubuntu-ai\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "CPU packages + DRAM (RAPL) + GPU (nvidia-smi). Not the wall draw: disks, fans, motherboard, NICs and the PSU's own loss are not measured, see the note at the bottom.",
+      "id": 3,
+      "type": "stat",
+      "title": "Measured Now",
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 250
+              },
+              {
+                "color": "red",
+                "value": 350
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(node_rapl_package_joules_total{host=\"t7920\"}[2m])) + (sum(rate(node_rapl_dram_joules_total{host=\"t7920\"}[2m])) or vector(0)) + (sum(nvidia_smi_power_draw_watts{host=\"ubuntu-ai\"}) or vector(0))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Measured energy (CPU packages, DRAM, GPU) over the last 24 hours, in kWh.",
+      "id": 4,
+      "type": "stat",
+      "title": "Energy, Last 24 h",
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(node_rapl_package_joules_total{host=\"t7920\"}[24h])) + (sum(increase(node_rapl_dram_joules_total{host=\"t7920\"}[24h])) or vector(0))) / 3.6e6 + (sum(avg_over_time(nvidia_smi_power_draw_watts{host=\"ubuntu-ai\"}[24h])) * 24 / 1000 or vector(0))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Measured energy over the time picker's range, in kWh.",
+      "id": 5,
+      "type": "stat",
+      "title": "Energy, Selected Range",
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(node_rapl_package_joules_total{host=\"t7920\"}[$__range])) + (sum(increase(node_rapl_dram_joules_total{host=\"t7920\"}[$__range])) or vector(0))) / 3.6e6 + (sum(avg_over_time(nvidia_smi_power_draw_watts{host=\"ubuntu-ai\"}[$__range])) * ($__range_s / 3600) / 1000 or vector(0))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Share of the 80 hardware threads not idle, 2-minute average: what the package power follows.",
+      "id": 6,
+      "type": "stat",
+      "title": "CPU Busy",
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{host=\"t7920\",mode=\"idle\"}[2m])))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 7,
+      "type": "timeseries",
+      "title": "Power by Component",
+      "description": "Stacked: each CPU socket's package, each socket's DRAM and the GPU. The top of the stack is the measured total.",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "custom": {
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "fillOpacity": 35,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (socket) (label_replace(rate(node_rapl_package_joules_total{host=\"t7920\"}[2m]), \"socket\", \"$1\", \"path\", \".*intel-rapl:([0-9]+).*\"))",
+          "refId": "A",
+          "legendFormat": "CPU {{socket}} package"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (socket) (label_replace(rate(node_rapl_dram_joules_total{host=\"t7920\"}[2m]), \"socket\", \"$1\", \"path\", \".*intel-rapl:([0-9]+).*\"))",
+          "refId": "B",
+          "legendFormat": "CPU {{socket}} DRAM"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(nvidia_smi_power_draw_watts{host=\"ubuntu-ai\"})",
+          "refId": "C",
+          "legendFormat": "GPU (RTX A5000)"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 8,
+      "type": "timeseries",
+      "title": "CPU Power vs CPU Busy",
+      "description": "Package power of both sockets against the share of threads busy. The gap between them at low load is the idle floor.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU busy"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(node_rapl_package_joules_total{host=\"t7920\"}[2m]))",
+          "refId": "A",
+          "legendFormat": "CPU packages"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{host=\"t7920\",mode=\"idle\"}[2m])))",
+          "refId": "B",
+          "legendFormat": "CPU busy"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 9,
+      "type": "timeseries",
+      "title": "Energy per Day",
+      "description": "Measured kWh per calendar day (UTC): CPU packages plus DRAM, and the GPU.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "interval": "1d",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(node_rapl_package_joules_total{host=\"t7920\"}[1d])) + (sum(increase(node_rapl_dram_joules_total{host=\"t7920\"}[1d])) or vector(0))) / 3.6e6",
+          "refId": "A",
+          "legendFormat": "CPU and DRAM",
+          "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(avg_over_time(nvidia_smi_power_draw_watts{host=\"ubuntu-ai\"}[1d])) * 24 / 1000",
+          "refId": "B",
+          "legendFormat": "GPU",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "text",
+      "title": "What This Measures",
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Measured:** CPU package and DRAM energy per socket from Intel RAPL (`node_rapl_*_joules_total`, read by Alloy on t7920 through the root-only counters that `alloy_rapl_group_read` opens to the alloy group), and the RTX A5000's board power from nvidia-smi inside ubuntu-ai.\n\n**Not measured:** the disks, chassis fans, motherboard, NICs and the power supply's own loss. The wall draw is higher than *Measured Now*; only a metering plug or a UPS with a power reading would show it.\n\n**DRAM caveat:** on this Skylake-SP machine the RAPL DRAM counters read 1 to 2 W per socket for 256 GB of RAM, which is implausibly low. Treat the DRAM lines as a lower bound.\n\nEnergy panels use counter increases, so a counter wrap (RAPL package counters wrap about hourly at 75 W) costs at most one scrape interval."
+      }
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "hardware",
+    "host",
+    "hypervisor",
+    "power",
+    "server"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "t7920 Power",
+  "uid": "host-t7920-power",
+  "version": 1,
+  "weekStart": ""
+}

@@ -18,7 +18,7 @@ services:
       - monitoring
 
   loki:
-    image: grafana/loki:3.7.10
+    image: grafana/loki:3.7.11
     container_name: loki-monitoring
     command:
       - -config.file=/etc/loki/local-config.yml
@@ -32,7 +32,7 @@ services:
       - monitoring
 
   grafana:
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.4.0
     container_name: grafana-monitoring
     ports:
       - "${GRAFANA_HTTP_BIND:-127.0.0.1}:3000:3000"
@@ -62,7 +62,7 @@ services:
       - monitoring
 
   collector:
-    image: grafana/alloy:v1.22.0
+    image: grafana/alloy:v1.23.0
     container_name: monitoring-collector
     privileged: true
     pid: host

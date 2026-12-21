@@ -1,0 +1,7 @@
+# Managed by Ansible: role argus_guard, templates/sudoers.j2. Do not edit here.
+#
+# The infra agent's only privilege: run argus-act as root, with any arguments
+# (argus-act validates them and refuses what the policy keeps for the owner).
+# Nothing else, no shell, no other user. sudo's env_reset (the Debian default)
+# clears the caller's environment; argus-act reads only SUDO_USER and SUDO_UID.
+{{ argus_guard_user }} ALL=(root) NOPASSWD: {{ argus_guard_program }}

@@ -1,0 +1,23 @@
+---
+# Internal values, derived. Not settings: override defaults/main.yml instead.
+# Used on a target host.
+
+# The key group this host is in: the suffix of its admin_keys_<name> group.
+admin_keys_host_groups: >-
+  {{ group_names | select('match', '^admin_keys_.+') | reject('equalto', 'admin_keys_targets')
+     | map('regex_replace', '^admin_keys_', '') | sort | list }}
+admin_keys_group: "{{ admin_keys_host_groups | first | default('') }}"
+
+# The bastion's addresses, from its inventory entry.
+admin_keys_bastion_lan_address: "{{ hostvars[admin_keys_bastion]['ansible_host'] }}"
+admin_keys_bastion_tailnet: "{{ hostvars[admin_keys_bastion]['admin_keys_bastion_tailnet_address'] | default('') }}"
+
+# The address the bastion uses for this target, and so what the target sees.
+admin_keys_target_address: "{{ bastion_ssh_address | default(ansible_host | default(''), true) }}"
+admin_keys_source: "{{ 'tailnet' if admin_keys_target_address is match(fleet_access_tailnet_regex) else 'lan' }}"
+admin_keys_from_addresses: >-
+  {{ admin_keys_from
+     | default([admin_keys_bastion_lan_address] if admin_keys_source == 'lan' else [admin_keys_bastion_tailnet]) }}
+
+# The public key the bastion made for the group, read by the generate part.
+admin_keys_public_key: "{{ (hostvars[admin_keys_bastion]['admin_keys_public'] | default({}))[admin_keys_group] | default('') }}"

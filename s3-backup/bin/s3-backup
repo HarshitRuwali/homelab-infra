@@ -82,6 +82,11 @@ do_run() {
     RESTIC_MOUNTS+=(-v "${NEXTCLOUD_DATA_DIR}:${NEXTCLOUD_DATA_DIR}:ro")
     [[ -d "${NEXTCLOUD_CONFIG_DIR:-}" ]] && RESTIC_MOUNTS+=(-v "${NEXTCLOUD_CONFIG_DIR}:${NEXTCLOUD_CONFIG_DIR}:ro")
   fi
+  # EXTRA_PATHS_OK was resolved by preflight; each is bind-mounted at the same path.
+  local extra
+  for extra in "${EXTRA_PATHS_OK[@]}"; do
+    RESTIC_MOUNTS+=(-v "${extra}:${extra}:ro")
+  done
   IMMICH_MOUNTS=()
   [[ "$IMMICH_ENABLED" == "1" ]] \
     && IMMICH_MOUNTS=(-v "${IMMICH_UPLOAD_LOCATION}:${IMMICH_UPLOAD_LOCATION}:ro")

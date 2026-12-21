@@ -1,0 +1,23 @@
+---
+# Argus's action limits, on the admin jump host: the `argus` user (no sudo
+# group, no fleet key), /usr/local/sbin/argus-act and its root-only
+# configuration, the sudoers drop-in that allows argus-act and nothing else, and
+# (only when argus_guard_gateway_unit is true) the system unit for the Hermes
+# gateway as argus, installed but not started.
+#
+#   ansible-playbook playbooks/argus-guard.yml -e @extra-vars/from-bastion.yml --check --diff
+#   ansible-playbook playbooks/argus-guard.yml -e @extra-vars/from-bastion.yml
+#
+# Tags, one per concern: user, program, sudoers, gateway.
+#
+# SCOPE is the `bastions` group. NOT in site.yml: it changes who may act on the
+# fleet, so it is run on purpose. Applying it moves nothing: the gateway keeps
+# running as the owner's login user until the cutover runbook in
+# docs/fleet/argus-guard.md is followed by hand. The @argus Matrix token file
+# (/etc/argus-act/matrix.env) is placed by hand; the role only keeps it root-only.
+
+- name: Limit what Argus can do
+  hosts: bastions
+  become: true
+  roles:
+    - argus_guard
