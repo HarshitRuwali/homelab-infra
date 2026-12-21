@@ -552,6 +552,31 @@ REWRITE_EXAMPLES = [
 ]
 
 
+def with_part(**part):
+    return st.builds(lambda body, extra: dict(body, **extra), TOOLED, st.fixed_dictionaries(part))
+
+
+def case(body, effort_top=EFFORT_TOP, path=st.sampled_from(REWRITTEN)):
+    return st.tuples(body, effort_top, path, st.sampled_from(FORMATS))
+
+
+# (strategy, examples) over a case (body, effort_top, path, format). The first leaves every part free.
+# The others each pin what one class needs, so that class is reached by construction and not by
+# several independent choices lining up; each gets its own run, so no branch can starve another.
+REWRITE_RUNS = (
+    (case(TOOLED, path=st.sampled_from(PATHS[:5] + ["/v1/embeddings"] * 2)), 150),
+    # translated and tools cleaned
+    (case(with_part(reasoning=st.sampled_from(OFF_SWITCHES), tools=st.just([HOSTILE_TOOL])), st.none()), 20),
+    # the embeddings path with the off-switch on and no explicit reasoning_effort
+    (case(with_part(reasoning=st.sampled_from(OFF_SWITCHES)), st.none(), st.just("/v1/embeddings")), 20),
+    # KNOWN_VIOLATIONS "tools-not-a-list"
+    (case(with_part(tools=st.integers(1, 5) | st.just(True))), 20),
+    # KNOWN_VIOLATIONS "anyof-not-a-list"
+    (case(with_part(tools=st.builds(lambda k, v: [tool({"type": "object", "properties": {"a": {k: v}}})],
+                                    st.sampled_from(LIST), NONITER))), 20),
+)
+
+
 def t_rewrite():
     got = {}
     cover = Cover("rewrite", 8, REWRITE_EXAMPLES)
@@ -561,10 +586,8 @@ def t_rewrite():
         return web.Response(body=b"ok")
 
     with Stack(up) as s:
-        @settings(max_examples=150, **SLOW)
-        @given(TOOLED, EFFORT_TOP, st.sampled_from(PATHS[:5] + ["/v1/embeddings"] * 2), st.sampled_from(FORMATS))
-        def run(body, effort_top, path, fmt):
-            args = (body, effort_top, path, fmt)
+        def run(args):
+            body, effort_top, path, fmt = args
             if effort_top:
                 body = dict(body, reasoning_effort=effort_top)
             raw = json.dumps(body, **fmt).encode()
@@ -605,7 +628,11 @@ def t_rewrite():
             assert proxy.STATS["reasoning_off_forwarded"] - stats["reasoning_off_forwarded"] == int(forwarded)
             settle(s)
             assert idle(), vars(proxy.GATE)
-        with_examples(run, REWRITE_EXAMPLES)()
+        for i, (strategy, examples) in enumerate(REWRITE_RUNS):
+            test = settings(max_examples=examples, **SLOW)(given(strategy)(run))
+            if i == 0:
+                test = with_examples(test, [(e,) for e in REWRITE_EXAMPLES])
+            test()
     cover.check(["translated", "embeddings-with-off-switch", "tools-cleaned", "known-tools-not-a-list", "known-anyof-not-a-list"])
 
 
@@ -977,11 +1004,26 @@ def percent_shows(url, r, text):
     return bool(q) and q[1].count("%") == url.count("%")  # none doubled to "%%"
 
 
+# The tail of an upstream URL. One branch per recorded violation guarantees its character is present
+# ("#" hides the others, so only its own branch and the mixed one contain it).
+URL_CHARS = "abc09&|\\/:.?=-_~+,;@"
+PLAIN_TAIL = st.text(alphabet=URL_CHARS, min_size=1, max_size=14)
+
+
+def tail_with(char):
+    part = st.text(alphabet=URL_CHARS + "% ", max_size=6)
+    return st.builds(lambda a, b: a + char + b, part, part)
+
+
+URL_TAIL = st.one_of(st.text(alphabet=URL_CHARS + "% #", min_size=1, max_size=14), PLAIN_TAIL,
+                     tail_with("#"), tail_with(" "), tail_with("%"))
+
+
 def t_install_upstream():
     cover = Cover("install_upstream", 3, [("http://h:1/a#frag",), ("http://h:1/a b",), ("http://h:1/x%2Fy",)])
 
-    @settings(max_examples=40, **SLOW)
-    @given(st.text(alphabet="abc09&|\\/:.?=-_~%+,;@ #", min_size=1, max_size=14))
+    @settings(max_examples=60, **SLOW)
+    @given(URL_TAIL)
     def run(tail):
         url = "http://h:1/" + tail
         with tempfile.TemporaryDirectory() as t:
