@@ -65,6 +65,7 @@ check "getting-started has no install.md anchors" lacks 'install\.md#' docs/gett
 # has it) or else from the Prometheus image the Compose file pins, when docker
 # has it; skipped when neither is available.
 prom_image="$(sed -n 's/^ *image: *\(prom\/prometheus:[^ ]*\).*/\1/p' docker-compose.yml | head -n 1)"
+check "Compose names a pinned prom/prometheus image" test -n "$prom_image"
 promtool_check() { # promtool_check <dir holding prometheus.yml>
   if command -v promtool >/dev/null 2>&1; then
     promtool check config "$1/prometheus.yml"
@@ -83,7 +84,7 @@ if command -v promtool >/dev/null 2>&1 \
   check "promtool accepts the installer's prometheus.yml" promtool_check "$promdir"
   rm -rf "$promdir"
 else
-  echo "skip promtool check (no promtool on PATH and docker image ${prom_image:-prom/prometheus} not present)"
+  echo "skip promtool check (no promtool on PATH and docker image $prom_image not present)"
 fi
 
 if [[ "$fails" -ne 0 ]]; then
