@@ -35,6 +35,15 @@ ansible/tests/segflows-test.py	ansible	fast	none	python3 -I ansible/tests/segflo
 ansible/tests/tailscale-node-docs-test.py	ansible	fast	none	python3 -I ansible/tests/tailscale-node-docs-test.py
 ansible/tests/tenant-monitoring-test.py	ansible	fast	none	python3 -I ansible/tests/tenant-monitoring-test.py
 ansible/tests/tplink-router-poll-test.py	ansible	fast	none	python3 -I ansible/tests/tplink-router-poll-test.py
+ansible/tests/alloy-router-syslog-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-router-syslog-test.py
+ansible/tests/argus-act-test.py	ansible	fast	none	python3 -I ansible/tests/argus-act-test.py
+ansible/tests/argus-guard-test.py	ansible	fast	none	python3 -I ansible/tests/argus-guard-test.py
+ansible/tests/bastion-docs-test.py	ansible	fast	none	python3 -I ansible/tests/bastion-docs-test.py
+ansible/tests/bastion-test.py	ansible	fast	none	python3 -I ansible/tests/bastion-test.py
+ansible/tests/central-url-test.py	ansible	fast	none	python3 -I ansible/tests/central-url-test.py
+ansible/tests/net-history-backup-test.py	ansible	fast	none	python3 -I ansible/tests/net-history-backup-test.py
+ansible/tests/fixed-bugs-properties-test.py	ansible	fast	none	python3 -I ansible/tests/fixed-bugs-properties-test.py
+ansible/tests/fix-properties-hypothesis-test.py	ansible	fast	none	python3 ansible/tests/fix-properties-hypothesis-test.py
 aibox-model-queue/tests/test_disconnect.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_disconnect.py
 aibox-model-queue/tests/test_docs.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_docs.py
 aibox-model-queue/tests/test_gate.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_gate.py
@@ -43,6 +52,7 @@ aibox-model-queue/tests/test_limits.py	aibox-model-queue	fast	none	cd aibox-mode
 aibox-model-queue/tests/test_reasoning.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_reasoning.py
 aibox-model-queue/tests/test_release_cancel.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_release_cancel.py
 aibox-model-queue/tests/test_schema.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_schema.py
+aibox-model-queue/tests/test_properties.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_properties.py
 ingress/tests/docs-consistency-test.sh	ingress	fast	none	cd ingress/tests && ./docs-consistency-test.sh
 ingress/tests/install-test.sh	ingress	fast	none	cd ingress/tests && ./install-test.sh
 ingress/tests/render-test.sh	ingress	fast	none	cd ingress/tests && ./render-test.sh
@@ -51,7 +61,10 @@ ingress/tests/verify-target-test.sh	ingress	fast	none	cd ingress/tests && ./veri
 media/tests/compose-test.sh	media	fast	none	cd media/tests && ./compose-test.sh
 media/tests/docs-consistency-test.sh	media	fast	none	cd media/tests && ./docs-consistency-test.sh
 media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh
+media/tests/properties-test.py	media	fast	none	cd media/tests && python3 -I ./properties-test.py
+media/tests/walkman-test.sh	media	nightly	docker	cd media/tests && ./walkman-test.sh
 monitoring/tests/config-consistency-test.sh	monitoring	fast	none	bash monitoring/tests/config-consistency-test.sh
+monitoring/tests/alert-rules-test.py	monitoring	fast	none	python3 -I monitoring/tests/alert-rules-test.py
 proxmox/tests/docs-consistency-test.sh	proxmox	fast	none	bash proxmox/tests/docs-consistency-test.sh
 proxmox/tests/pve-guest-test.sh	proxmox	fast	none	bash proxmox/tests/pve-guest-test.sh
 proxmox/tests/test_pve_guest.sh	proxmox	fast	root	bash proxmox/tests/test_pve_guest.sh
@@ -64,9 +77,13 @@ s3-backup/tests/docs-consistency-test.sh	s3-backup	fast	none	bash s3-backup/test
 s3-backup/tests/smoke-test.sh	s3-backup	fast	root	REPO=$PWD/s3-backup bash s3-backup/tests/smoke-test.sh
 s3-backup/tests/deploy-test-inner.sh	s3-backup	fast	root	rm -rf /src && cp -r $PWD/s3-backup /src && bash s3-backup/tests/deploy-test-inner.sh
 s3-backup/tests/secret-parse-test.sh	s3-backup	nightly	docker	s3-backup/docker/build.sh >/dev/null && s3-backup/tests/secret-parse-test.sh
+s3-backup/tests/properties-test.py	s3-backup	fast	none	python3 -I s3-backup/tests/properties-test.py
 .github/scripts/conventional-commits-test.sh	repo	fast	none	bash .github/scripts/conventional-commits-test.sh
 .github/scripts/release-config-gate-test.sh	repo	fast	none	bash .github/scripts/release-config-gate-test.sh
 .github/scripts/release-config-test.sh	repo	fast	none	bash .github/scripts/release-config-test.sh
 .github/scripts/versioning-impact-test.sh	repo	fast	none	bash .github/scripts/versioning-impact-test.sh
 tests/homelab-sh-test.sh	repo	fast	none	bash tests/homelab-sh-test.sh
 tests/test_security_automation.py	repo	fast	none	python3 -m unittest discover -s tests -p test_security_automation.py
+tests/docs-landing-test.py	repo	fast	none	python3 -I tests/docs-landing-test.py
+security/tests/config-test.py	security	fast	none	python3 -I security/tests/config-test.py
+security/tests/properties-test.py	security	fast	none	python3 security/tests/properties-test.py

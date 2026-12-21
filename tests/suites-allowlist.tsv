@@ -9,3 +9,5 @@ vault-viewer/tests/cdp.py	helper: the DevTools pipe client imported by e2e_page.
 vault-viewer/tests/e2e_page.py	helper: the page checks driven by e2e.sh, not run on its own
 vault-viewer/tests/e2e.sh	browser e2e left out of CI: it failed 2 of 4 consecutive runs on an idle host (the "note is back where it was left" check), so it would gate pull requests on a flake; run it by hand from vault-viewer/ until it is de-flaked, then give it a nightly row
 tests/run.sh	the runner itself: it executes the table, it is not a suite
+security/tests/run.sh	aggregator: runs the security suites, which have a row each
+security/tests/properties-test.sh	wrapper: runs properties-test.py, in a throwaway container when hypothesis is missing; the table runs the Python file directly in the test image
