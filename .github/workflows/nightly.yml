@@ -1,0 +1,31 @@
+name: Nightly
+
+# The whole table in tests/suites.tsv every night, with a docker daemon: the
+# fast suites again (their docker-backed checks, such as ingress running Caddy
+# and dnsmasq in containers, only run here) plus the nightly tier. The pull
+# request workflow (checks.yml) runs the fast tier without docker.
+#
+# Not run: the vault-viewer browser e2e and the PDF export checks, which need a
+# Chromium runtime the image does not carry (see tests/suites-allowlist.tsv).
+#
+# Schedule runs use the default branch. Start it by hand from the Actions tab
+# (workflow_dispatch) to try a branch.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    name: Every suite, with docker
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/test-suites.yml
+    with:
+      tier: all
+      docker: true

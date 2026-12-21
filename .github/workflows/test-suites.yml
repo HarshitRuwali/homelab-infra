@@ -1,0 +1,90 @@
+name: Test suites
+
+# Runs the module test suites listed in tests/suites.tsv through tests/run.sh, in
+# the shared test image (tests/image/), as two lanes that run in parallel:
+#
+#   user   the suites that need nothing special, as the runner's own uid with the
+#          checkout mounted read-only (one suite skips a check as root). With
+#          `docker: true` it also runs the suites that need a docker daemon, with
+#          the runner's socket and host networking.
+#   root   the suites that insist on uid 0 (proxmox test_pve_guest.sh, s3-backup
+#          smoke-test.sh and deploy-test-inner.sh). They use stubs and a throwaway
+#          container, never the host.
+#
+# Called by checks.yml (tier fast, every pull request and push to master) and by
+# nightly.yml (tier all, docker on). It has no trigger of its own.
+#
+# Nothing here uses a repository secret beyond the job's GITHUB_TOKEN, which
+# pulls the image. The image comes from test-image.yml; if it cannot be pulled
+# (a fork pull request, or the first run before it is published) the lane builds
+# tests/image itself.
+
+on:
+  workflow_call:
+    inputs:
+      tier:
+        description: Which tier tests/run.sh runs, fast or all.
+        type: string
+        default: fast
+      docker:
+        description: Also run the suites that need a docker daemon.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Test image
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/test-image.yml
+
+  suites:
+    name: Suites (${{ matrix.lane }})
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [user, root]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Run the suites
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          LANE: ${{ matrix.lane }}
+          TIER: ${{ inputs.tier }}
+          WITH_DOCKER: ${{ inputs.docker }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin || true
+          docker pull "$IMAGE" || docker build -t "$IMAGE" tests/image
+
+          args=(--rm -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*'
+                -v "$PWD:$PWD:ro" -w "$PWD")
+          if [[ "$LANE" == root ]]; then
+            args+=(--user 0:0)
+            needs=root
+          else
+            args+=(--user "$(id -u):$(id -g)")
+            needs=none
+            if [[ "$WITH_DOCKER" == true ]]; then
+              # The suites start sibling containers through the host daemon and
+              # bind-mount paths under /tmp and the checkout, so those paths
+              # must mean the same thing inside this container.
+              args+=(--network host --group-add "$(stat -c %g /var/run/docker.sock)"
+                     -v /var/run/docker.sock:/var/run/docker.sock -v /tmp:/tmp)
+              needs=none,docker
+            fi
+          fi
+          docker run "${args[@]}" "$IMAGE" ./tests/run.sh --tier "$TIER" --needs "$needs"

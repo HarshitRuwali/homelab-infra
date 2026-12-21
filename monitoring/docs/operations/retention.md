@@ -12,6 +12,7 @@ How long data is kept, and the disk arithmetic that decided it.
 | systemd journal (local) | `SystemMaxUse`, uncapped by default | `journald_system_max_use` per group |
 | Prometheus, network tier | `--storage.tsdb.retention.time=90d` and `--storage.tsdb.retention.size=4GB`, set by the `network_history` role | `prometheus-network.service` on the central host, federated from the main Prometheus; see [Data flow](../architecture/data-flow.md#long-term-network-history) |
 | PostgreSQL `net_history` | none: daily rows are never deleted | the memory LXC; hourly `net-history.timer` |
+| PostgreSQL `net_history`, off-site copy | newest 30 dumps on the workstation (`/var/backups/net-history`), newest 14 on cloud-services, then the S3 backup's own retention | nightly `net-history-backup.timer`; see [Restore the network history](#restore-the-network-history) |
 
 Prometheus was shortened from 30 days to 7. That was not a preference; it was
 arithmetic. Loki stays at 30 days because it is small: the live store holds
@@ -168,3 +169,63 @@ consumers caused real incidents here:
 
 See [Package patching](https://harshitruwali.github.io/homelab-infra/ansible/fleet/patching/#cache-growth) and
 [Container updates](https://harshitruwali.github.io/homelab-infra/ansible/fleet/container-updates/#pruning-is-dangling-only).
+
+## Restore the network history
+
+The permanent history (PostgreSQL database `net_history`, schema `net`) is dumped
+every night by `net-history-backup.timer` on the workstation that has the `nethist`
+client (the `network_history` role, `network_history_backup_enabled`). Each dump is
+`pg_dump -Fc --schema=net` of that one database as the read-only role
+`net_history_reader`, checked with `pg_restore --list` and a full decode (`pg_restore -f /dev/null`), kept locally (newest 30),
+copied to `/var/lib/s3-backup/extra/net-history` on cloud-services (newest 14) and
+from there into the S3 backup. **The dump is of schema `net` only**: the roles, the
+database itself and every other database on that PostgreSQL server (the memory
+store's included) are not in it. The roles and the empty database come from
+`playbooks/network-history.yml`, which must have run on the target first.
+
+Get a dump, newest name last:
+
+| Where it is | How to get it |
+|---|---|
+| the workstation | `sudo ls /var/backups/net-history/` |
+| cloud-services | `ls /var/lib/s3-backup/extra/net-history/` |
+| S3 only | on cloud-services, `sudo s3-backup-restore files --include '/var/lib/s3-backup/extra/net-history/*'` (it prints the directory it restored into; `--snapshot ID` reads an older snapshot), then copy the newest file over |
+
+Check what a file holds before loading it (read-only, nothing is connected):
+
+```bash
+docker run --rm -i postgres:16-alpine pg_restore --list < net_history-YYYYMMDDTHHMMSSZ.dump | head
+```
+
+**Into a new database, to look at it** (touches nothing live). Run both on the
+PostgreSQL host (the memory LXC) with the dump file in the current directory; the
+superuser is `jarvis` and `-d` must always name the database explicitly:
+
+```bash
+docker exec postgres createdb -U jarvis net_history_restore
+docker exec -i postgres pg_restore -U jarvis -d net_history_restore --no-owner --no-privileges --single-transaction < net_history-YYYYMMDDTHHMMSSZ.dump
+docker exec -it postgres psql -U jarvis -d net_history_restore -c 'SELECT count(*) FROM net.internet_daily'
+docker exec postgres dropdb -U jarvis net_history_restore      # when done
+```
+
+**Over `net_history`, after data loss.** Stop the aggregator first so nothing writes
+during the restore (`sudo systemctl stop net-history.timer net-history.service` on
+the central host), then:
+
+```bash
+docker exec -i postgres pg_restore -U jarvis -d net_history --clean --if-exists --single-transaction < net_history-YYYYMMDDTHHMMSSZ.dump
+```
+
+`--single-transaction` makes the restore all or nothing: if any statement fails, `net_history` is left exactly as it was. `--clean --if-exists` drops each object in the dump and recreates it, including
+its owner (`net_history_writer`) and the reader's `SELECT` grants, so Grafana and
+`nethist` work again straight away. It cannot drop schema `net` while the schema
+holds an object the dump does not contain (a table added after the dump was
+taken); in that case run `docker exec postgres psql -U jarvis -d net_history -c
+'DROP SCHEMA net CASCADE'` first and restore without `--clean`. Then start the
+timer again (`sudo systemctl start net-history.timer`); the aggregator's next run
+recomputes the last three days, and `--backfill N` (see the
+[role documentation](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#network_history))
+recomputes more from the Prometheus tiers where they still cover the gap.
+
+Parallel restore (`-j`) is not available for these commands: it needs the dump as a file argument, and these read it from standard input. The dumps are small, so a single-threaded restore is fine. The dump depends on the server major version: restore into the same PostgreSQL
+major version as the `postgres:16-alpine` image that took it, or newer (the server is 16.16).

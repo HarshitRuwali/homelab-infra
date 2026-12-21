@@ -18,7 +18,7 @@ A reference list. For what a playbook or a role *is*, see
 | `mirror-usage.yml` | `monitored` | `mirror-usage`, if its script or unit changed | home internet usage per device from the ER605 port mirror (capture, ledger, metrics); inert except where `mirror_usage_enabled` is set |
 | `opnsense-exporter.yml` | `monitored` | the `opnsense-exporter` container, when its compose file changed | OPNsense API metrics; inert except where `opnsense_exporter_enabled` is set |
 | `er605-snmp.yml` | `monitored` | the `er605-snmp` and `er605-poll` containers, when the compose file changed (the poller also when its script changed) | household ISP monitoring from the ER605 over SNMPv3; inert except where `er605_snmp_enabled` is set |
-| `network-history.yml` | `central`, then `monitored` for the client | `prometheus-network` and `grafana-server` (when its datasource file changed) | the 90-day network metrics tier, the permanent PostgreSQL history and its Grafana datasources; `nethist` and the agent skill where `network_history_client_enabled` is set |
+| `network-history.yml` | `central`, then `monitored` for the client | `prometheus-network` and `grafana-server` (when its datasource file changed) | the 90-day network metrics tier, the permanent PostgreSQL history and its Grafana datasources; `nethist` and the agent skill where `network_history_client_enabled` is set; the nightly off-site dump where `network_history_backup_enabled` is set |
 | `dashboards.yml` | `central` | only if the provider config changed | Grafana dashboards; prunes ones deleted from git |
 | `central-alerting.yml` | `central` | **`grafana-server`** | alert rules, Matrix relay |
 | `unattended-upgrades.yml` | `autoupdate` | nothing | patching policy |
@@ -27,6 +27,10 @@ A reference list. For what a playbook or a role *is*, see
 | `desk-appliance.yml` | `desk_appliances` | `docker` (started on first install, reloaded for `live-restore`); udev rules reloaded; `systemd-logind` told to re-read its config; `btusb` reloaded when its DKMS build changes (Bluetooth connections drop and return); never a running session | an always-on X11 desk appliance; not part of `site.yml` |
 | `tailscale-node.yml` | `tailscale_nodes` | nothing: `tailscaled` is never restarted by this role unless `tailscale_node_manage_upgrades` is true | a host on the tailnet under a tag, with services published by `tailscale serve`; not part of `site.yml` |
 | `image-registry.yml` | `image_registries` | the registry container, only when its configuration changed; during a garbage collection | the private container image registry; not part of `site.yml` |
+| `bastion.yml` | `bastions` | nothing on a rerun; a firewall change is loaded with a timed auto-revert, and `netplan apply` on a route change | the admin jump host, step by step in [the bastion guide](../fleet/bastion.md); not part of `site.yml` |
+| `argus-guard.yml` | `bastions` | nothing | the `argus` user, `/usr/local/sbin/argus-act` and its policy, the sudoers entry for it; the gateway unit only when asked for, never started; see [Argus's action limits](../fleet/argus-guard.md); not part of `site.yml` |
+| `ssh-hardening.yml` | `ssh_hardened`, one host at a time | `sshd` (reload, only after `sshd -t` and `sshd -T` pass) | keys only, no passwords, no agent forwarding; not fleet-wide, not part of `site.yml` |
+| `admin-keys.yml` | `bastions`, then `admin_keys_targets` | nothing | per-group keys made on the bastion and authorized on the fleet next to the existing keys; `-e admin_keys_state=absent` removes them; not part of `site.yml` |
 | `force-updates.yml` | `monitored`, except `desk_appliances` | **services, via apt** | installing pending updates NOW; never reboots |
 
 ### Common invocations
@@ -172,17 +176,59 @@ name `network_history_db_host`, which must be in the inventory).
 | Installs the aggregator | `/opt/net-history/net-history.py` and a virtualenv holding the pure-python `pg8000` (pinned); `net-history.service` runs hourly from `net-history.timer` and two minutes after boot. It upserts today and the two days before on every run. The role does not back-fill 90 days: it runs the aggregator once with `--backfill 7` (the central Prometheus keeps 7 days, and the 90-day store starts empty), which also records that a back-fill happened, so the timer's runs stay at three days. To recompute more, run the aggregator by hand with `--backfill N`; each day is taken from the store that covers it best |
 | Writes metrics | `net_history_last_run_timestamp_seconds`, `net_history_run_success` and `net_history_rows{table}` to the textfile directory |
 | Installs `nethist` and the skill | where `network_history_client_enabled` is set: `~/.local/bin/nethist`, the reader password in `~/.config/net-history/reader.password` (copied from the central host, or placed by hand), and `SKILL.md` in `~/.claude/skills/network-history/`, `~/.agents/skills/network-history/` and, when `~/.hermes/skills` exists, `~/.hermes/skills/network-history/` |
+| Backs up the database off-site | where `network_history_backup_enabled` is set (off by default; needs the client): `net-history-backup.timer` runs at 00:30 UTC (up to 15 minutes of jitter, `Persistent=true`), before `s3-backup.timer` on cloud-services starts at 01:30. `/usr/local/sbin/net-history-backup` runs `pg_dump -Fc --schema=net` of `net_history` as `net_history_reader` in a locked-down `postgres:16-alpine` container (the password reaches it only as a 0400 pgpass file in the unit's private runtime directory, never in an argument or the environment; `statement_timeout` is lifted for that session only), verifies the file with `pg_restore --list` and a full decode (`pg_restore -f /dev/null`), moves it into `/var/backups/net-history` atomically, keeps the newest 30, streams it to a part file in `network_history_backup_remote_incoming_dir` (outside every backed-up path, so an interrupted copy is never uploaded; part files older than a day are removed) on cloud-services over SSH (the dedicated key `network_history_backup_ssh_key`, which cloud-services only lets run the receiver; `BatchMode`, `IdentitiesOnly`, strict host-key checking against `/etc/net-history-backup/known_hosts`), has the receiver check its sha256 there, move it into `network_history_backup_remote_dir` and keep the newest 14. The deploy pins that host key: `ssh-keyscan` fetches it and it is written only when its fingerprint equals `network_history_backup_ssh_host_fingerprint`. The deploy generates `network_history_backup_ssh_key` when it is missing, installs the receiver on cloud-services and authorises the key there (`network_history_backup_ssh_from` is required). It seeds `net-history-backup.prom` with the deploy time on a host that has no such file (so the stale alert counts from the day the backup was enabled), and where the client is enabled but the backup is not it removes the units, the script and that file. It also creates the destination and incoming directories on cloud-services (owned by the SSH user) and warns when `/etc/s3-backup/backup.env` there does not list it in `EXTRA_BACKUP_PATHS`. State is in `net_history_backup_*` metrics and the `fleet-net-history-backup-stale` alert; the restore is in [Retention](https://harshitruwali.github.io/homelab-infra/monitoring/operations/retention/#restore-the-network-history) |
 
 Tables in schema `net` (all documented with `COMMENT`; `SELECT * FROM net.catalog` lists them with an example query each):
 `internet_daily`, `lan_daily`, `path_daily`, `wan_daily` (one row per WAN), `segment_daily`, `segflow_daily`, `client_daily` (Wi-Fi clients of a TP-Link router, and home devices from the port mirror with `router = 'er605-mirror'`; the mirror rows take their `coverage` from the first sample of `mirror_usage_bytes_total`, not from the router metric),
-`guest_daily`, `tailnet_daily`, `outage_events` (kinds `internet`, `lan`, `path`, `wan`), and the views `monthly_*`
-(`monthly_wan` has a `wan = 'total'` row), `coverage`, `catalog`, `catalog_columns`.
+`guest_daily`, `tailnet_daily`, `outage_events` (kinds `internet`, `lan`, `path`, `wan`, and two that are not outages: `probe_gap`, a silent stretch of the internet probe, and `router_reboot`, an ER605 boot), and the views `monthly_*`
+(`monthly_wan` has a `wan = 'total'` row), `power_events` (a router reboot plus a home probe host boot within 10 minutes: a house power cut), `coverage`, `catalog`, `catalog_columns`.
 
 Enable the client in the workstation's inventory entry (Docker is needed there; `nethist` runs `psql` from `postgres:16-alpine`):
 
 ```yaml
 network_history_client_enabled: true
 ```
+
+Enable the off-site backup on the same host, in the gitignored `inventory/hosts.local.yml` (the fingerprint comes from
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` run on cloud-services; the SSH port and the destination directories have defaults in the [variable reference](variables.md)):
+
+```yaml
+network_history_backup_enabled: true
+network_history_backup_ssh_dest: <user>@<cloud-services address>
+network_history_backup_ssh_host_fingerprint: SHA256:<fingerprint>
+network_history_backup_ssh_from: [<the workstation address cloud-services sees>]
+```
+
+One-time on cloud-services, from the checkout of `s3-backup/`: re-run `install.sh` with the flags you originally installed with, then add
+`EXTRA_BACKUP_PATHS="/var/lib/s3-backup/extra/net-history"` to `/etc/s3-backup/backup.env` and check `sudo s3-backup preflight`
+([s3-backup operations](https://harshitruwali.github.io/homelab-infra/s3-backup/operations/#extra-paths)). Run the playbook, then
+`sudo systemctl start net-history-backup.service` once and check `journalctl -u net-history-backup.service`.
+
+The copy uses a key of its own, `network_history_backup_ssh_key` (`/etc/net-history-backup/id_ed25519`), generated by the role on the
+workstation when it is missing and never replaced. It can do one thing on cloud-services: deliver a dump. The role installs the
+receiver `/usr/local/libexec/net-history-receive` there (root:root 0755) and adds the key's `.pub` to the SSH user's
+`authorized_keys` (never replacing the other lines) as
+
+```text
+restrict,from="<network_history_backup_ssh_from>",command="/usr/local/libexec/net-history-receive" ssh-ed25519 AAAA... net-history-backup@<workstation>
+```
+
+`restrict` turns off port, agent and X11 forwarding, the pty and `~/.ssh/rc`; `from` limits the source to the addresses in
+`network_history_backup_ssh_from` (required, IPv4 addresses or CIDRs, never `/0`); `command` makes sshd run the receiver whatever
+the client asks for. The client sends only `<dump name> <sha256>` as the command and the dump on standard input. The receiver
+refuses anything but exactly those two fields (a name like `net_history-YYYYMMDDTHHMMSSZ.dump`, 64 lowercase hex digits), writes the
+part file in `network_history_backup_remote_incoming_dir`, checks the sha256, moves it into `network_history_backup_remote_dir`, removes part
+files older than a day and keeps the newest `network_history_backup_remote_keep`. It runs as the SSH user and needs no sudo. Only the public key
+is read from the workstation; the private key never leaves it.
+
+```yaml
+network_history_backup_ssh_from: [<the workstation address cloud-services sees>]
+```
+
+To roll back, delete the line that ends in `net-history-backup@<workstation>` from the SSH user's `~/.ssh/authorized_keys` on
+cloud-services (the key then stops working at once), and either set `network_history_backup_enabled: false` or point
+`network_history_backup_ssh_key` at another key. The receiver is harmless without a key and may stay. With a key you made yourself,
+set `network_history_backup_ssh_key` to its private file; the role still authorises its `.pub`, with the same restrictions.
 
 Coverage: neither Prometheus store reaches back past its first sample, so for every table and day `net-history` computes the value
 from the store that covers most of that day (the 90-day store wins ties; `--central-prometheus` is the other one) and stores the
@@ -221,12 +267,13 @@ dashboard reads what it writes.
 | Probes in rounds | three `tcp` connects, two raw `dns` queries and one `http` check, all in parallel, each bounded by `internet_probe_timeout`; a round reaches the internet when any `tcp` or `dns` target succeeds, `http` never decides |
 | Probes the gateway | the default route's gateway, port 80, unless `internet_probe_gateway` is set; a refused connection counts as up |
 | Confirms an outage after `internet_probe_confirm_rounds` failed rounds | its start is the first failed round and its end the first good round; fewer failed rounds are a blip, counted and logged but not stored |
-| Probes LAN targets | `internet_probe_lan_targets` (`NAME=HOST:PORT`), every round, up when a connect succeeds or is refused; each has its own outage ledger table `lan_outages` and the journal lines `lan_down`, `lan_up`, `lan_blip`; they never change `internet_probe_up` |
+| Probes LAN targets | `internet_probe_lan_targets` (`NAME=[KIND:]HOST:PORT`), every round; `tcp` (the default) is up when a connect succeeds or is refused, `dns` when a UDP A query for `internet_probe_dns_name` to that server returns NOERROR with an answer; each has its own outage ledger table `lan_outages` and the journal lines `lan_down`, `lan_up`, `lan_blip`; they never change `internet_probe_up` |
 | Probes named paths | `internet_probe_paths` (`NAME=KIND:HOST:PORT,...`): a path is up in a round when any of its `tcp` or `dns` targets answers; each has its own outage ledger table `path_outages` and the journal lines `path_down`, `path_up`, `path_blip`; they never change `internet_probe_up` |
 | Names the cause | `local` if the gateway did not answer, `upstream` if the router answered and the internet did not |
-| Keeps a ledger, `outages.db`, forever | SQLite in `/var/lib/internet-probe`, written only when an outage starts or ends; an outage still open when the process restarts is closed with `closed_by=restart` |
+| Keeps a ledger, `outages.db`, forever | SQLite in `/var/lib/internet-probe`, written when an outage starts or ends and by a heartbeat (the wall time of the last round, at most every 30 s); an outage still open when the process restarts is closed with `closed_by=restart` |
+| Records gaps | at start-up, a heartbeat older than `internet_probe_gap_threshold` (or a changed kernel boot id) is a gap from the heartbeat to now, with cause `host_boot` (the host booted after the heartbeat: a reboot or power cut) or `probe_restart`; table `gaps`, journal line `probe_gap`, metrics `internet_probe_gaps_total{cause}` and `internet_probe_host_boot_time_seconds`. A gap is not downtime: an outage, LAN or path row still open when the gap is found ends at the last heartbeat (or its own start, if later) with `closed_by=gap`, so the time the probe was off is never added to `internet_probe_down_seconds_total`. The unit waits for `time-sync.target`, and the gap evaluation (and the closing of open rows, and the boot-time metric) waits until the clock is synchronized (the kernel's `ntp_adjtime` state, which both chrony and systemd-timesyncd maintain, or the timesyncd flag file `/run/systemd/timesync/synchronized`; either is enough), because a Pi without an RTC starts with a stale clock; probing and outage tracking run meanwhile. After 10 minutes it proceeds anyway and logs `clock_unsynced` (also the fallback when `ntp_adjtime` cannot be called and there is no flag file). `internet_probe_gaps_total` is left out while the ledger cannot be read, instead of showing 0 |
 | Writes `internet-probe.prom` | the `internet_probe_*` metrics, every 15 s and at once on an outage start or end; Alloy ships them. `internet_probe_up` is 0 if any round failed within the last 15 s, so a short outage shows in every scrape that follows it |
-| Prints `startup`, `outage_start`, `outage_end` and `blip` lines to the journal | one per event, none per round; Alloy ships them to Loki (30 days) |
+| Prints `startup`, `outage_start`, `outage_end`, `blip` and `probe_gap` lines to the journal | one per event, none per round; Alloy ships them to Loki (30 days) |
 | Keeps probing if the ledger fails | a rate-limited `ledger_error` line, `internet_probe_ledger_ok` 0, counters kept in memory |
 | Runs on the system Python | `/usr/bin/python3`, standard library only, no virtualenv, no secret, no capabilities |
 
@@ -241,6 +288,16 @@ The role checks the site name and the LAN targets, installs the script and the u
 metrics file written after the restart (an older file does not count) and prints `internet_probe_up` from it. Where a host has
 the probe disabled and a unit is left over, the role stops and removes the unit
 `/opt/internet-probe` and the metrics file; the data directory with the ledger stays.
+
+**DNS LAN targets.** `NAME=dns:HOST:PORT` asks that server for `internet_probe_dns_name`
+(an A record) every round and is up only on NOERROR with at least one answer, so
+a resolver that accepts port 53 but cannot resolve counts as down. Its round trip
+is the reply time. LAN metrics carry a `kind` label (`tcp` or `dns`). Examples,
+all of which resolved `one.one.one.one` when checked: on the home probe
+`adguard-resolve=dns:10.10.0.124:53` and `er605-resolve=dns:10.10.0.1:53`; on
+the homelab probe `opnsense-resolve=dns:10.10.50.1:53` and
+`adguard-resolve=dns:10.10.0.124:53`. A dns target never decides
+`internet_probe_up`.
 
 **Paths and multi-WAN.** A path is a named set of targets, for example
 `wan2=tcp:149.112.112.112:443,dns:208.67.222.222:53`. The probe cannot choose
@@ -267,8 +324,8 @@ sudo /usr/bin/python3 /opt/internet-probe/internet-probe.py --data-dir /var/lib/
 
 `--report paths` does the same per named path. `--report lan` shows, per LAN target seen in the ledger, outages, downtime and
 availability over `--days`, then every LAN outage. `--report outages` lists every outage of the last `--days` (default 30) with
-start in local time, end, duration, cause and `closed_by`; an open outage shows
-as `ongoing`. `--report daily` shows outages, downtime and availability per
+start in local time, end, duration, cause and `closed_by` (`probe`, `restart`, or `gap` when a power cut or reboot ended the probe's view of it); an open outage shows
+as `ongoing`; gaps of the same window follow in a second table. `--report daily` shows outages, downtime and availability per
 local day. Prometheus keeps 7 days, Loki 30, the ledger forever.
 
 ### `mirror_usage`
@@ -553,6 +610,53 @@ supplies the HTTPS listener and certificate.
 
 Variables and behaviour are documented in the role itself:
 `roles/image_registry/README.md`.
+
+### `bastion`
+
+Applied to the `bastions` group only: `ansible-core`, `git` and `nftables` from
+Debian, the collections in `requirements.yml` for the admin user, the login keys,
+a netplan drop-in with routes to the segments behind OPNsense, the admin user's
+`~/.ssh/config` (one block per fleet host, with its group's key), and an nftables
+host firewall with policy drop both ways. The firewall is loaded with a timed
+revert: the previous table returns after a few minutes unless a new SSH
+connection works. Tagged per concern: `packages`, `access`, `routes`,
+`ssh_config`, `firewall`. The Tailscale join is the `tailscale_node` role, in the
+playbook's second play, with the auth key read from `BASTION_TS_AUTHKEY`.
+
+The order of the steps, the owner-only prerequisites (DHCP reservation, OPNsense
+rule, Tailscale policy), the checks and the rollback are in
+[the bastion guide](../fleet/bastion.md); variables are in
+`roles/bastion/README.md`.
+
+### `argus_guard`
+
+Applied to the `bastions` group only: the system user `argus` (no sudo group, no
+fleet key), `/usr/local/sbin/argus-act` with its root-only policy
+`/etc/argus-act/config.json`, and `/etc/sudoers.d/argus-act`, which lets `argus`
+run that one program as root and nothing else. argus-act runs read and small
+mitigation actions on the fleet as the fleet user, refuses OPNsense and the work
+VMs, and runs anything else only after the owner's `approve <id>` in Homelab
+Urgent. Tagged per concern: `user`, `program`, `sudoers`, `gateway`. What it
+allows, the approval flow and the cutover of the Hermes gateway to `argus` are in
+[Argus's action limits](../fleet/argus-guard.md); variables in
+[Variables](variables.md#argus-guard).
+
+### `admin_keys`
+
+One ed25519 key per `admin_keys_<name>` inventory group, generated without a
+passphrase on the bastion and authorized on that group's hosts next to the keys
+already there, as `from="<bastion address>",restrict`. Two parts, `generate` and
+`authorize`; `-e admin_keys_state=absent` removes what it added. Variables and
+behaviour: `roles/admin_keys/README.md`.
+
+### `sshd_hardening`
+
+Applied by membership of `ssh_hardened` only, one host at a time: the drop-in
+`10-homelab-hardening.conf` (keys only, no password logins, no agent forwarding,
+`LogLevel VERBOSE`; `PermitRootLogin prohibit-password` where Ansible logs in as
+root, `no` elsewhere). The whole configuration is validated with `sshd -t` and
+`sshd -T` before sshd is reloaded, and a rejected file is put back. Variables and
+behaviour: `roles/sshd_hardening/README.md`.
 
 ### `grafana_alerting`
 

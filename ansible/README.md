@@ -58,6 +58,7 @@ assumes no prior knowledge and uses examples from this repository.
 ```text
 ansible.cfg                    inventory, roles_path and vault password, all
                                resolved relative to THIS directory
+requirements.yml               the Ansible collections the playbooks use
 docs/                          the MkDocs site published to GitHub Pages
 docs/requirements.txt          pinned MkDocs toolchain
 inventory/
@@ -69,7 +70,7 @@ inventory/
   host_vars/<host>.yml         per-host pins
 playbooks/                     entry points, see the table below
 roles/                         one role per thing installed on a host
-tests/                         consistency checks, run by hand; see the header of each
+tests/                         consistency and property checks, run by hand; see the header of each (fix-properties-hypothesis-test.py runs itself in a container)
 ```
 
 ## Playbooks
@@ -87,7 +88,7 @@ tests/                         consistency checks, run by hand; see the header o
 | `mirror-usage.yml` | counts home internet usage per device from the ER605 port mirror on a spare NIC (capture, ledger, metrics), where the host's inventory entry enables it |
 | `opnsense-exporter.yml` | the OPNsense API exporter in a container on a LAN Docker host, where the host's inventory entry enables it |
 | `er605-snmp.yml` | household ISP monitoring: the ER605 over SNMPv3 (snmp_exporter and a poller in containers), where the host's inventory entry enables it |
-| `network-history.yml` | long-term network history: a 90-day Prometheus tier, permanent daily rows and monthly views in PostgreSQL, the Grafana datasources, and `nethist` plus an agent skill where the host's inventory entry enables them |
+| `network-history.yml` | long-term network history: a 90-day Prometheus tier, permanent daily rows and monthly views in PostgreSQL, the Grafana datasources, and `nethist` plus an agent skill and a nightly off-site dump of the history database where the host's inventory entry enables them |
 | `unattended-upgrades.yml` | package patching policy |
 | `docker-updates.yml` | container image update script, unit and timer |
 | `force-updates.yml` | install every pending package **now**; still never reboots |
@@ -96,6 +97,10 @@ tests/                         consistency checks, run by hand; see the header o
 | `rotate-collector-password.yml` | rotate the shared collector basic-auth password |
 | `desk-appliance.yml` | the `desk_appliances` baseline: X11 autologin desktop, audio, serial, Bluetooth adapter quirks, Docker, security updates; not part of `site.yml` |
 | `tailscale-node.yml` | the `tailscale_nodes` baseline: Tailscale installed, the host joined under a tag, local services published with `tailscale serve`; not part of `site.yml` |
+| `bastion.yml` | the admin jump host (the `bastions` group): packages and collections, login keys, routes to the segments behind OPNsense, a host firewall with a timed revert, then the tailnet join under `tag:bastion`; not part of `site.yml`; see [the bastion guide](docs/fleet/bastion.md) |
+| `ssh-hardening.yml` | the `ssh_hardened` group: keys only, no password logins, no agent forwarding, verbose auth logs, as one validated sshd drop-in; not fleet-wide, not part of `site.yml` |
+| `argus-guard.yml` | Argus's action limits on the bastion: the `argus` user without sudo, `/usr/local/sbin/argus-act` as its only privileged command, the approval flow; not part of `site.yml`; see [the Argus guide](docs/fleet/argus-guard.md) |
+| `admin-keys.yml` | one key per host group, generated on the bastion and authorized on that group's hosts next to the existing keys, pinned with `from=` and `restrict`; not part of `site.yml` |
 | `image-registry.yml` | the `image_registries` baseline: Docker, the private container image registry on loopback, weekly garbage collection; not part of `site.yml` |
 
 Full reference: [Playbooks](docs/reference/playbooks.md).
@@ -114,7 +119,7 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `internet_probe` | stdlib Python poller that probes the internet and the gateway, keeps an outage ledger and writes textfile metrics, per host only |
 | `mirror_usage` | stdlib Python capture daemon that counts internet bytes per device from a switch port mirror, keeps an hourly ledger and writes textfile metrics, per host only |
 | `opnsense_exporter` | `opnsense-exporter` for OPNsense API metrics, in a container, per host only; the firewall-side scripts in `files/opnsense/` |
-| `network_history` | `prometheus-network` (90 days, federated), the `net-history` aggregator into PostgreSQL on the memory LXC, the Grafana datasources, and the `nethist` client with its skill |
+| `network_history` | `prometheus-network` (90 days, federated), the `net-history` aggregator into PostgreSQL on the memory LXC, the Grafana datasources, the `nethist` client with its skill, and the optional nightly off-site backup of the history database |
 | `er605_snmp` | the ER605 home router over SNMPv3: `snmp_exporter` and a stdlib poller in a compose project, with an hourly usage ledger, per host only |
 | `unattended_upgrades` | apt patching policy, applied by group membership only |
 | `docker_updates` | container image update timer |
@@ -124,6 +129,10 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `desk_appliance` | an always-on X11 desk appliance; see `roles/desk_appliance/README.md` |
 | `tailscale_node` | Tailscale on a host, joined under a tag, with `tailscale serve` publishing; see `roles/tailscale_node/README.md` |
 | `image_registry` | the private container image registry; see `roles/image_registry/README.md` |
+| `bastion` | the admin jump host: packages, routes, nftables firewall with a timed revert, ssh config; see `roles/bastion/README.md` |
+| `admin_keys` | per-group ed25519 keys on the bastion and their `from=`-pinned authorization on the fleet; see `roles/admin_keys/README.md` |
+| `argus_guard` | the infra agent's own user and `argus-act`, the one root-owned command it may run; see `roles/argus_guard/README.md` |
+| `sshd_hardening` | one validated sshd drop-in (keys only, no passwords); see `roles/sshd_hardening/README.md` |
 
 ## Inventory
 
@@ -131,7 +140,8 @@ Two axes, kept deliberately separate. **Platform then distro family**
 (`lxc` → `lxc_debian`, `vm` → `vm_debian`, `pi` → `pi_debian`,
 `metal` → `metal_debian`); every monitored host sits in exactly one leaf.
 **Overlay groups** cut across that tree: `monitored`, `central`, `lan_guests`,
-`autoupdate`, `no_autoupdate`, `tailscale_nodes`, `image_registries`.
+`autoupdate`, `no_autoupdate`, `tailscale_nodes`, `image_registries`, `bastions`, `ssh_hardened`,
+`admin_keys_targets` (with its `admin_keys_<name>` children).
 
 `hosts.example.yml` documents the whole scheme inline, including which level a
 given variable belongs to and why. Start there.
@@ -172,6 +182,7 @@ given variable belongs to and why. Start there.
 | Never used Ansible | [Getting started](docs/getting-started/index.md) |
 | Set up the controller | [Controller setup](docs/fleet/setup.md) |
 | Add a host | [Onboarding](docs/fleet/onboarding.md) |
+| The admin jump host | [Bastion](docs/fleet/bastion.md) |
 | What runs at what time | [What runs when](docs/fleet/schedules.md) |
 | Something broke | [Troubleshooting](docs/fleet/troubleshooting.md) |
 | Every variable | [Variables](docs/reference/variables.md) |

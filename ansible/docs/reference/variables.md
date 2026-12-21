@@ -24,11 +24,15 @@ For how variable precedence works at all, see
 | `alloy_process_keep_regex` | see file | the per-process metric names kept where `alloy_enable_process` is on; empty keeps all. The default keeps what the Host processes dashboard reads |
 | `alloy_process_drop_memtypes` | `virtual\|swapped\|proportionalResident\|proportionalSwapped` | `memtype` values of `namedprocess_namegroup_memory_bytes` dropped; empty keeps all |
 | `alloy_syslog_listener_port` | `""` | empty means no listener; `5514` in `group_vars/central` for the firewall's syslog (Suricata, filter log, resolver log, `pfstats`; any other program name is stored as `job="firewall-other"`) |
+| `alloy_router_syslog_port` | `""` | empty means no router listener; `514` in `group_vars/central` for the ER605's UDP syslog (`job="er605-syslog"`); a port below 1024 adds the `CAP_NET_BIND_SERVICE` drop-in `alloy.service.d/30-bind-low-port.conf`. Needs the next row |
+| `alloy_router_syslog_address` | `""` | the one IPv4 address the router listener binds; `10.10.0.129` (home-LAN leg) in `group_vars/central`. Required when the port is set; the role refuses empty, `0.0.0.0` and anything that is not an IPv4 address, so the port does not answer on the sandbox leg |
+| `alloy_router_syslog_format` | `rfc3164` | `rfc3164`, `rfc5424` or `raw` (experimental in Alloy: the role then adds `--stability.level=experimental`). A datagram that does not parse is dropped and counted in `loki_source_syslog_parsing_errors_total`; switch to `raw` if the router's lines do not parse |
 | `alloy_extra_scrape_targets` | `[]` | devices that cannot run Alloy, scraped by this host: `job`, `address`, `host`, `role`, optional `instance`, `interval`, `timeout`. `group_vars/central` lists the firewall's two exporters |
 | `alloy_syslog_drop_filterlog_rules` | `[]` | filterlog rule labels dropped on arrival at the listener, on one interface only (the next row); empty keeps everything; `group_vars/central` lists OPNsense's default deny |
 | `alloy_syslog_drop_filterlog_iface` | `vtnet0` | the interface the drop list applies to, as written in field 5 of a `filterlog` line: the firewall's WAN; must not be empty |
 | `alloy_syslog_ratelimit_filterlog_rules` | `[]` | filterlog rule labels whose lines are kept at a few a second (rate 5, burst 20) and dropped beyond that; empty keeps everything; `group_vars/central` lists OPNsense's `<virusprot>` ban rule |
 | `alloy_pve_firewall_log` | `false` | ships `/var/log/pve-firewall.log` to Loki as `job="pve-firewall"`; `host_vars/t7920.yml` turns it on |
+| `alloy_rapl_group_read` | `false` | lets the alloy group read the Intel RAPL energy counters (`/sys/class/powercap/intel-rapl:*/energy_uj`, root-only since CVE-2020-8694) through the udev rule `/etc/udev/rules.d/70-alloy-rapl.rules`, so the rapl collector exports `node_rapl_*_joules_total`; off removes the rule and restores `root:root 0400`. `host_vars/t7920.yml` turns it on for the t7920 Power dashboard |
 | `alloy_fs_mount_points_exclude` | see file | |
 | `alloy_fs_types_exclude` | see file | |
 | `alloy_systemd_unit_exclude` | see file | |
@@ -297,8 +301,9 @@ inventory, not in `host_vars` in git.
 | `internet_probe_interval` | `5` | seconds between rounds |
 | `internet_probe_timeout` | `2` | seconds each probe may take |
 | `internet_probe_confirm_rounds` | `2` | consecutive failed rounds that confirm an outage; fewer are a blip |
+| `internet_probe_gap_threshold` | `60` | seconds of silence since the last heartbeat that make a gap at start-up (power cut, reboot or stopped probe); a changed kernel boot id always does. Must be more than 45 (the heartbeat spacing plus 15 s); the role refuses less |
 | `internet_probe_targets` | `[]` | `KIND:HOST:PORT` targets (`tcp`, `dns`, `http`); setting any replaces the built-in set, empty keeps it |
-| `internet_probe_lan_targets` | `[]` | `NAME=HOST:PORT` LAN targets (inter-LAN connectivity), set per host in the inventory; up when a TCP connect succeeds or is refused, never decides internet up/down |
+| `internet_probe_lan_targets` | `[]` | `NAME=[KIND:]HOST:PORT` LAN targets (inter-LAN connectivity), `KIND` `tcp` (default) or `dns`, set per host in the inventory; tcp is up when a connect succeeds or is refused, dns when the server answers an A query for `internet_probe_dns_name` with NOERROR and an answer (for example `adguard-resolve=dns:10.10.0.124:53`); never decides internet up/down |
 | `internet_probe_paths` | `[]` | named internet paths, `NAME=KIND:HOST:PORT[,KIND:HOST:PORT...]` with `KIND` `tcp` or `dns`, set per host in the inventory; the role refuses malformed entries and repeated names; a path is up when any of its targets answers, and it never decides internet up/down |
 | `internet_probe_gateway` | `""` | `HOST:PORT` of the gateway to probe; empty follows the default route, port 80 |
 | `internet_probe_dns_name` | `one.one.one.one` | the name the `dns` probes ask for |
@@ -375,6 +380,28 @@ inventory, not in `host_vars` in git.
 | `network_history_client_image` | `postgres:16-alpine` | the pinned image `nethist` runs `psql` from |
 | `network_history_skill_dirs` | `[.claude/skills, .agents/skills]` | skill directories under the home that get `network-history/SKILL.md` |
 | `network_history_hermes_skill_dir` | `.hermes/skills` | added to the list when it exists on the client |
+| `network_history_backup_enabled` | `false` | **the switch for the off-site backup of the history database**; set it in the client host's local inventory entry (needs `network_history_client_enabled`) |
+| `network_history_backup_dir` | `/var/backups/net-history` | local dumps, root 0700 |
+| `network_history_backup_keep` | `30` | newest dumps kept locally |
+| `network_history_backup_remote_keep` | `14` | newest dumps kept on cloud-services |
+| `network_history_backup_image` | `{{ network_history_client_image }}` | the pinned image `pg_dump` and `pg_restore --list` run from |
+| `network_history_backup_password_file` | `{{ network_history_client_home }}/.config/net-history/reader.password` | the reader password `nethist` already uses |
+| `network_history_backup_statement_timeout` | `"0"` | the `statement_timeout` the dump session sets (the reader role's default is 30 s) |
+| `network_history_backup_container_user` | `"65534:65534"` | the user the dump container runs as; the pgpass file is chowned to it |
+| `network_history_backup_script` | `/usr/local/sbin/net-history-backup` | the installed script |
+| `network_history_backup_config_dir` | `/etc/net-history-backup` | holds the pinned `known_hosts` |
+| `network_history_backup_textfile` | `{{ alloy_textfile_dir }}/net-history-backup.prom` | the metrics file Alloy reads |
+| `network_history_backup_oncalendar` | `"*-*-* 00:30:00 UTC"` | when the dump runs; must be well before `s3-backup.timer` on cloud-services (01:30 UTC plus up to 30 min) |
+| `network_history_backup_random_delay` | `15min` | `RandomizedDelaySec` of the timer |
+| `network_history_backup_ssh_dest` | `""` | **required when enabled**: `user@host` of cloud-services (the user needs no sudo) |
+| `network_history_backup_ssh_host_fingerprint` | `""` | **required when enabled**: `SHA256:...` of its ed25519 host key; the deploy fails when `ssh-keyscan` returns another key, and only a matching key is pinned |
+| `network_history_backup_ssh_port` | `22` | its SSH port |
+| `network_history_backup_ssh_key` | `/etc/net-history-backup/id_ed25519` | the private key the root-run service uses (`IdentitiesOnly`). The role generates it (ed25519, no passphrase, root 0600, `.pub` 0644) when the file is missing and never replaces an existing one; point it at your own key to use that instead (its `.pub` must sit next to it). It is authorised on cloud-services for the receiver only, see [playbooks](playbooks.md#network_history) |
+| `network_history_backup_ssh_from` | `[]` | **required when enabled**: list of IPv4 addresses or IPv4 CIDRs cloud-services sees the backup connect from; written into `from="..."` on the authorised key. The deploy fails on an empty list, on anything that is not IPv4 or IPv4 CIDR, and on `0.0.0.0` or any `/0` |
+| `network_history_backup_receiver` | `/usr/local/libexec/net-history-receive` | where the receiver is installed on cloud-services (root:root 0755); the key's forced `command=` |
+| `network_history_backup_remote_host` | `cloud-services` | inventory name of that host, where the destination directory is created |
+| `network_history_backup_remote_incoming_dir` | `/var/lib/s3-backup/extra/.incoming-net-history` | where a copy is written before it is moved into place; it must be outside the destination directory (so s3-backup never sees a half-written file); part files older than a day are removed |
+| `network_history_backup_remote_dir` | `/var/lib/s3-backup/extra/net-history` | the destination directory, owned by the SSH user; `EXTRA_BACKUP_PATHS` on cloud-services must include it |
 
 ## OPNsense API exporter
 
@@ -628,6 +655,85 @@ Every variable is prefixed `image_registry_`. The full table, with defaults and
 what each is for, is in `roles/image_registry/README.md`; it is not repeated
 here.
 
+## Bastion
+
+`roles/bastion/defaults/main.yml`
+
+Every variable is prefixed `bastion_`. The full table, with defaults and what
+each is for, is in `roles/bastion/README.md`; it is not repeated here. The
+Tailscale tag and the auth key lookup (`BASTION_TS_AUTHKEY`) are in
+`inventory/group_vars/bastions/main.yml`.
+
+## Argus guard
+
+`roles/argus_guard/defaults/main.yml`
+
+Argus's action limits: the `argus` user and `/usr/local/sbin/argus-act`. What
+they do is in [Argus's action limits](../fleet/argus-guard.md). Set the three
+Matrix values in `hosts.local.yml`, group `bastions`; the rest have working
+defaults. The host classes, the guest list and the protected ids are derived
+from the inventory (`roles/argus_guard/vars/main.yml`).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `argus_guard_user` | `argus` | the agent's system user; no supplementary group |
+| `argus_guard_home` | `/home/<user>` | mode 0750 |
+| `argus_guard_shell` | `/bin/bash` | |
+| `argus_guard_callers` | `[<user>]` | SUDO_USER values argus-act accepts (root always) |
+| `argus_guard_program` | `/usr/local/sbin/argus-act` | the one command the sudoers entry allows |
+| `argus_guard_config_dir` | `/etc/argus-act` | root 0700; holds `config.json` (root 0600) |
+| `argus_guard_state_dir` | `/var/lib/argus-act` | root 0700: rate-limit history, approval requests |
+| `argus_guard_token_file` | `<config dir>/matrix.env` | `MATRIX_ACCESS_TOKEN=` for @argus, placed by hand; the role only keeps it root 0600 |
+| `argus_guard_fleet_user` | `bastion_admin_user`, else `admin` | owns the fleet keys and the ssh config; argus-act runs ssh, central, deploy-live and ansible-playbook as this user |
+| `argus_guard_fleet_home` | `/home/<fleet user>` | |
+| `argus_guard_ssh_config` | `<fleet home>/.ssh/config` | the bastion role's ssh config; its `Host` names are the hosts argus-act can reach |
+| `argus_guard_deploy_repo` | `<fleet home>/Developer/infra/homelab-infra` | the deploy checkout |
+| `argus_guard_deploy_branch` | `deploy/live` | `playbook` refuses any other branch |
+| `argus_guard_deploy_upstream` | `origin/master` | `playbook` refuses when the branch is not equal to it |
+| `argus_guard_deploy_live` | `<fleet home>/Developer/infra/bin/deploy-live` | for `deploy-check` |
+| `argus_guard_central` | `<fleet home>/Developer/infra/bin/central` | for `central` |
+| `argus_guard_ansible_playbook` | `<bastion_ansible_bin>/ansible-playbook` | |
+| `argus_guard_extra_vars` | `extra-vars/from-bastion.yml` | passed with `-e @` to every playbook run |
+| `argus_guard_owner` | empty, required | the owner's Matrix user id; the only sender that can approve |
+| `argus_guard_urgent_room` | empty, required | the Homelab Urgent room id (`!...`) |
+| `argus_guard_homeserver` | empty, required | `https://` URL of the homeserver |
+| `argus_guard_approval_ttl_minutes` | `60` | how long a request can be approved |
+| `argus_guard_forbidden_extra` | `[]` | more hosts refused outright, besides `opnsense`, `work_vms` and the bastion role's extra ssh hosts |
+| `argus_guard_read_only_extra` | `[]` | more read-only hosts, besides the hypervisor and the bastion |
+| `argus_guard_hypervisor` | the `admin_keys_hypervisor` host | runs `qm`/`pct reboot` and the silences |
+| `argus_guard_monitor_ct` | the `central` host's `pve_vmid` | the container silences are created in |
+| `argus_guard_opnsense_vmid` | `0` (placeholder) | OPNsense's VM id; `0` keeps it out of `guest-restart` entirely, a real id makes it a protected guest |
+| `argus_guard_protected_guests` | `[]` | more guest ids whose restart needs approval (the bastion's own is always protected) |
+| `argus_guard_unit_denylist` | ssh, sshd, tailscaled, networking and firewall units, `pve*`, `wazuh-manager`, ... | units whose restart, reload, reset-failed or start needs approval (shell patterns) |
+| `argus_guard_playbooks` | `collectors.yml`, `internet-probe.yml`, `update-metrics.yml`, `wazuh-agents.yml` | rerun by `playbook` without approval |
+| `argus_guard_check_playbooks` | the above plus `unattended-upgrades.yml`, `docker-updates.yml` | allowed for `playbook-check` (`--check`, no `--diff`) |
+| `argus_guard_same_action_per_hour` | `2` | then the same action on the same host needs approval |
+| `argus_guard_mutations_per_hour` | `10` | then any mutating action needs approval |
+| `argus_guard_requests_per_hour` | `6` | approval requests (each pings the owner) |
+| `argus_guard_journal_vacuum_size` | `500M` | the size `journal-vacuum` keeps |
+| `argus_guard_silence_max_hours` | `4` | longer needs approval; argus-act caps every silence at 4 |
+| `argus_guard_silence_host_label` | `host` | the alert label silences match the host on |
+| `argus_guard_gateway_unit` | `false` | `true` installs `hermes-gateway-argus.service`, not started (cutover) |
+| `argus_guard_gateway_hermes_home` | `<home>/.hermes` | the unit's `HERMES_HOME` and working directory |
+| `argus_guard_gateway_exec` | `<hermes home>/hermes-agent/.hermes/bin/hermes` | |
+| `argus_guard_gateway_path` | the Hermes `node_modules/.bin`, `~/.local/bin` and the system dirs | set it to the old user unit's `PATH`, rewritten for `argus` |
+
+## Admin keys
+
+`roles/admin_keys/defaults/main.yml`
+
+Every variable is prefixed `admin_keys_`. The full table is in
+`roles/admin_keys/README.md`. The groups it works on come from the inventory
+(`inventory/group_vars/all/fleet-access.yml`), and the bastion's tailnet address
+is the inventory variable `admin_keys_bastion_tailnet_address`.
+
+## SSH hardening
+
+`roles/sshd_hardening/defaults/main.yml`
+
+Every variable is prefixed `sshd_hardening_`. The full table is in
+`roles/sshd_hardening/README.md`.
+
 ## Container updates
 
 `roles/docker_updates/defaults/main.yml`
@@ -688,6 +794,8 @@ here.
 |---|---|
 | `monitoring_domain` | builds both ingest URLs |
 | `monitoring_ingest_base_url` | builds both ingest URLs instead, e.g. `https://10.0.0.10`; for a LAN path to the central nginx |
+| `monitoring_central_url` | derived: `monitoring_ingest_base_url`, else `https://` plus `monitoring_domain`. The collectors push to it, and the arrival checks in `onboard.yml` and `rotate-collector-password.yml` query it (trusting `monitoring_central_ca_file`) |
+| `monitoring_central_ca_file` | derived: `monitoring_ingest_ca_file` when `monitoring_ingest_base_url` is https, else empty (system trust store); unlike `collector_ingest_ca_file` it is also set for `central` |
 | `monitoring_ingest_ca_file` | controller path to the CA that signed the private ingest certificate; collectors trust only it on ingest |
 | `lan_jump_host` | ProxyJump target for `lan_guests` |
 | `lan_use_jump_host` | set `false` when running from the LAN |
@@ -783,6 +891,7 @@ ansible-vault edit inventory/group_vars/all/vault.yml
 | `vault_wazuh_enrollment_password` | required secret | Manager enrollment password, in Ansible Vault |
 | `wazuh_enrollment_password_path` | `/var/ossec/etc/enrollment.pass` | Protected agent password file |
 | `wazuh_agent_group` | `homelab` | Must exist on the manager before rollout |
+| `wazuh_agent_version` | empty (newest) | Exact agent package version for a new install, such as `4.14.9-1`. Set it to the manager's version when the manager lags the repository. A host already at a different version fails the install task instead of moving |
 | `wazuh_log_sources` | journald | List of `location` / `log_format` mappings |
 | `wazuh_fim_directories` | `/etc`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/root/.ssh` | Paths file integrity monitoring watches in real time |
 | `wazuh_fim_ignore` | Wazuh's stock ignores plus the Proxmox volatile files | List of `type` (`path` or `sregex`) / `value` entries FIM skips. `sregex` is OSSEC's simple regex: only `^`, `$` and `\|`, and `.` is a literal dot |

@@ -1,6 +1,6 @@
 ---
 name: network-history
-description: Answer questions about the homelab and home networks from permanent PostgreSQL history. Use for internet uptime and outages, ISP or per-WAN usage, who or which guest or client used how much, inter-LAN and segment traffic, tailnet traffic, PPPoE reconnects, and monthly trends or "since when" questions that reach back further than the 7-day Prometheus store.
+description: Answer questions about the homelab and home networks from permanent PostgreSQL history. Use for internet uptime and outages, whether an outage or gap was a power cut or the ISP, ISP or per-WAN usage, who or which guest or client used how much, inter-LAN and segment traffic, tailnet traffic, PPPoE reconnects, and monthly trends or "since when" questions that reach back further than the 7-day Prometheus store.
 ---
 
 # Network history
@@ -49,6 +49,33 @@ Facts to get right:
   name or the DHCP hostname and may be empty or change; group by `mac` when in doubt.
 - Only SELECT works (the role is read-only, 30 s statement timeout).
 
+## Power cut or ISP?
+
+`net.outage_events` holds, besides outages, two kinds that are not outages and explain them:
+`probe_gap` (the internet probe on a host was silent from its last heartbeat to its next start,
+with `cause` `host_boot` when the host booted in between and `probe_restart` when only the
+process stopped; `boot_time` is the host's boot) and `router_reboot` (the ER605 booted at
+`started_at`). The view `net.power_events` joins them: a house power cut is a router reboot and a
+`host_boot` gap of a probe at the same site whose boot times are within 10 minutes of each
+other. Its `started_at` is the earliest last heartbeat (the cut happened after it), `ended_at` the
+latest boot (power was back a minute or two before that), `duration_seconds` the difference, an upper
+bound on the time without power, and `hosts` the probe hosts that went down. A power flap (the router rebooting twice within 10 minutes)
+is one row, with `router_booted_at` the first boot.
+
+Reason like this when asked what caused an outage or a silent stretch:
+- Router reboot and a host boot together: power. Every home probe stops during a power cut, so it shows as
+  a gap, not as an `internet` outage; look in `power_events`, not in the outage list.
+- An `internet` outage while the router never rebooted and the probe never gapped: the ISP or the line (the
+  probe and router were up the whole time and could not reach the internet). `cause` says `local` when the
+  gateway also failed and `upstream` when only the internet did.
+- A router reboot alone (no host boot within 10 minutes): the router restarted, crashed or took a firmware
+  update; the rest of the house kept power.
+- A `host_boot` gap alone: that host rebooted or lost its own power; a `probe_restart` gap: only the probe
+  service restarted (deploy, crash). Neither says anything about the ISP.
+- Limits: Loki keeps 30 days, so net-history stores a power event only if it ran while the lines were still
+  there. The probe records a gap only when its heartbeat is more than 60 s old, so a shorter silence leaves
+  no trace.
+
 ## Example questions
 
 1. "How was the home internet in the last 3 months?"
@@ -63,6 +90,8 @@ Facts to get right:
    `nethist outages --days 30` (add `--lan` for inter-LAN targets, `--all` for everything), or `nethist --json outages --days 30`.
 6. "Which guest moved the most traffic this year?"
    `nethist sql "SELECT guest, pg_size_pretty(sum(total_bytes)) FROM net.monthly_guest WHERE month >= date_trunc('year', now())::date GROUP BY guest ORDER BY sum(total_bytes) DESC LIMIT 10"`
+7. "Was that a power cut or the ISP?"
+   `nethist sql "SELECT started_at, ended_at, round(duration_seconds) AS seconds, hosts FROM net.power_events ORDER BY started_at DESC LIMIT 10"` lists house power cuts. If the time of the outage is not inside one, list the events around it with `nethist outages --all --days 30` and apply the reasoning above.
 
 ## When the answer is not here
 

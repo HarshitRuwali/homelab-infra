@@ -45,7 +45,8 @@ examples:
   nethist month path                     availability of each per-WAN probe path per month
   nethist day client --days 7            usage per client per day (router = er605-mirror: home devices)
   nethist sql "SELECT name, pg_size_pretty(total_bytes) FROM net.monthly_client WHERE router = 'er605-mirror' ORDER BY month DESC, total_bytes DESC LIMIT 10"
-  nethist outages --days 30              internet, per-WAN and path outages (add --lan for LAN)
+  nethist outages --days 30              internet, per-WAN and path outages (add --lan for LAN, --all adds probe gaps and router reboots)
+  nethist sql "SELECT started_at, ended_at, round(duration_seconds) AS seconds, hosts FROM net.power_events ORDER BY started_at DESC LIMIT 10"   house power cuts
   nethist sql "SELECT month, wan, pg_size_pretty(total_bytes) FROM net.monthly_wan ORDER BY 1 DESC LIMIT 6"
   nethist --json month guest --months 3  machine-readable
 
@@ -88,7 +89,7 @@ def build_query(args):
         return ("SELECT * FROM net.%s WHERE day > (now() AT TIME ZONE 'Asia/Kolkata')::date - %d ORDER BY day DESC, 2"
                 % (DAY_TABLES[args.table], args.days))
     if args.cmd == "outages":
-        kinds = ["'lan'"] if args.lan else (["'internet'", "'path'", "'wan'", "'lan'"] if args.all else ["'internet'", "'path'", "'wan'"])
+        kinds = ["'lan'"] if args.lan else (["'internet'", "'path'", "'wan'", "'lan'", "'probe_gap'", "'router_reboot'"] if args.all else ["'internet'", "'path'", "'wan'"])
         where = "started_at > now() - interval '%d days' AND kind IN (%s)" % (args.days, ", ".join(kinds))
         if args.site:
             where += " AND site = %s" % sql_str(args.site)
@@ -155,7 +156,7 @@ def parser():
     o.add_argument("--site", help="only this site (home, blr, homelab)")
     g = o.add_mutually_exclusive_group()
     g.add_argument("--lan", action="store_true", help="only LAN target outages")
-    g.add_argument("--all", action="store_true", help="every kind")
+    g.add_argument("--all", action="store_true", help="every kind, including probe_gap and router_reboot (not outages: see net.power_events)")
     s = sub.add_parser("sql", parents=[common], help="run one read-only SELECT")
     s.add_argument("query", help="the SQL; tables live in schema net")
     return p

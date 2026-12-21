@@ -1,0 +1,11 @@
+---
+# Last but one on purpose: the drop-in names a user and a program that exist by now.
+
+- name: Allow the agent argus-act as root, and nothing else
+  ansible.builtin.template:
+    src: sudoers.j2
+    dest: "{{ argus_guard_sudoers_file }}"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s

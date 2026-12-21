@@ -1,0 +1,84 @@
+---
+# Runs on a target host. Adds (or, with admin_keys_state=absent, removes) the
+# bastion's key for this host's group, next to whatever keys are already in
+# authorized_keys: ansible.posix.authorized_key without `exclusive` never
+# touches another line.
+
+- name: Check the host is in exactly one key group and is not excluded
+  ansible.builtin.assert:
+    that:
+      - admin_keys_host_groups | length == 1
+      - group_names | intersect(fleet_access_excluded_groups) | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }} is in {{ admin_keys_host_groups | length }} key
+      groups ({{ admin_keys_host_groups | join(', ') }}); it must be in exactly
+      one. It must also be in none of {{ fleet_access_excluded_groups | join(', ') }}.
+    quiet: true
+
+- name: Check the address the bastion uses for this host is an IPv4 literal
+  ansible.builtin.assert:
+    that:
+      - admin_keys_target_address is match(fleet_access_ipv4_regex)
+    fail_msg: >-
+      {{ inventory_hostname }}: the address the bastion uses
+      ('{{ admin_keys_target_address }}', bastion_ssh_address or ansible_host) is
+      not an IPv4 literal, so it cannot be decided whether the target sees the
+      bastion's LAN or tailnet address. Set one of them to an IPv4 address.
+    quiet: true
+
+- name: Check the bastion address this key is pinned to is known
+  ansible.builtin.assert:
+    that:
+      - admin_keys_from_addresses | select('string') | reject('equalto', '') | list | length > 0
+    fail_msg: >-
+      {{ inventory_hostname }} (group {{ admin_keys_group }}) is reached at
+      {{ admin_keys_target_address }}, so it sees the bastion's
+      {{ admin_keys_source }} address, which is empty. For the tailnet
+      address, run `tailscale ip -4` on the bastion and set
+      admin_keys_bastion_tailnet_address in hosts.local.yml.
+    quiet: true
+  when: admin_keys_state == 'present'
+
+- name: Say the key does not exist yet
+  ansible.builtin.debug:
+    msg: >-
+      The bastion has no key for {{ admin_keys_group }} yet (this is a dry run
+      before the first real one), so {{ inventory_hostname }} would be
+      authorized once it exists.
+  when: admin_keys_public_key | length == 0 and ansible_check_mode
+
+- name: Fail when the key is missing in a real run
+  ansible.builtin.fail:
+    msg: >-
+      The bastion has no public key for {{ admin_keys_group }}. Run the first
+      play of playbooks/admin-keys.yml (it generates the keys).
+  when: admin_keys_public_key | length == 0 and not ansible_check_mode and admin_keys_state == 'present'
+
+# On Proxmox /root/.ssh/authorized_keys is a link into /etc/pve/priv, the cluster
+# filesystem, which refuses the chmod and rename the module does ("Operation not
+# permitted"). sshd also reads ~/.ssh/authorized_keys2 (OpenSSH's default
+# AuthorizedKeysFile, kept by sshd_hardening), an ordinary local file, so the key
+# goes there on such a host.
+- name: Look at the login user's authorized_keys
+  ansible.builtin.stat:
+    path: "~{{ ansible_user | default('root') }}/.ssh/authorized_keys"
+  register: admin_keys_ak
+
+- name: Choose the file the key goes into
+  ansible.builtin.set_fact:
+    admin_keys_file: >-
+      {{ ('~' ~ (ansible_user | default('root')) ~ '/.ssh/authorized_keys2')
+         if (admin_keys_ak.stat.islnk | default(false)
+             and (admin_keys_ak.stat.lnk_source | default('')) is match('/etc/pve/'))
+         else '' }}
+
+- name: Authorize the group's key
+  ansible.posix.authorized_key:
+    user: "{{ ansible_user | default('root') }}"
+    key: "{{ admin_keys_public_key }}"
+    key_options: 'from="{{ admin_keys_from_addresses | join(",") }}",{{ admin_keys_options }}'
+    state: "{{ admin_keys_state }}"
+    path: "{{ admin_keys_file if admin_keys_file | length > 0 else omit }}"
+    # Any other link is followed rather than replaced by a regular file.
+    follow: true
+  when: admin_keys_public_key | length > 0

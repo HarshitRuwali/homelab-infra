@@ -1,0 +1,41 @@
+---
+# The agent's own user. No sudo group, no adm group: `groups: ""` with
+# `append: false` removes every supplementary group, so a group added by hand is
+# taken away again on the next run. Its only privilege is the sudoers drop-in.
+
+- name: Create the agent's user
+  ansible.builtin.user:
+    name: "{{ argus_guard_user }}"
+    system: true
+    shell: "{{ argus_guard_shell }}"
+    home: "{{ argus_guard_home }}"
+    create_home: true
+    groups: ""
+    append: false
+
+- name: Keep the agent's home private
+  ansible.builtin.file:
+    path: "{{ argus_guard_home }}"
+    state: directory
+    owner: "{{ argus_guard_user }}"
+    group: "{{ argus_guard_user }}"
+    mode: "0750"
+
+- name: Read the agent's groups
+  ansible.builtin.command:
+    argv: [id, -nG, "{{ argus_guard_user }}"]
+  register: argus_guard_groups
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# In a dry run on a host without the user yet, `id` fails; nothing to check then.
+- name: Refuse a privileged group on the agent's user
+  ansible.builtin.assert:
+    that:
+      - argus_guard_groups.stdout.split() | intersect(['sudo', 'adm', 'root', 'wheel', 'docker', 'lxd', 'disk', 'shadow']) | length == 0
+    fail_msg: >-
+      {{ argus_guard_user }} is in {{ argus_guard_groups.stdout }}. It must have no
+      privileged group; its only privilege is argus-act through sudo.
+    quiet: true
+  when: argus_guard_groups.rc == 0
