@@ -58,6 +58,7 @@ ingress/tests/install-test.sh	ingress	fast	none	cd ingress/tests && ./install-te
 ingress/tests/render-test.sh	ingress	fast	none	cd ingress/tests && ./render-test.sh
 ingress/tests/tailnet-test.sh	ingress	fast	none	cd ingress/tests && ./tailnet-test.sh
 ingress/tests/verify-target-test.sh	ingress	fast	none	cd ingress/tests && ./verify-target-test.sh
+ingress/tests/properties-test.py	ingress	fast	none	python3 -I ingress/tests/properties-test.py
 media/tests/compose-test.sh	media	fast	none	cd media/tests && ./compose-test.sh
 media/tests/docs-consistency-test.sh	media	fast	none	cd media/tests && ./docs-consistency-test.sh
 media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh
