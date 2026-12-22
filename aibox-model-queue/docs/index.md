@@ -367,41 +367,46 @@ cover, which cannot show that no other difference exists.
 ### Speed
 
 LLM requests take from hundreds of milliseconds to minutes. The proxy adds
-milliseconds. In the run below (host load average about 30), the median time to the first
-byte of a 160 KB request with tool schemas to clean was 6.4 ms through the Python
-engine, 2.9 ms through the Rust one and 0.5 ms with no proxy. As a share of a request
-that takes 500 ms that is about 1.3 percent against 0.6 percent, and far less of a long
-generation. The Rust engine does not make generation faster. What it saves is CPU time,
-memory, start-up time and a Python environment on the host.
+milliseconds. In the run below the median time to the first byte of a 160 KB request with
+tool schemas to clean was 4.3 ms through the Python engine, 1.6 ms through the Rust one
+and 0.3 ms with no proxy. As a share of a request that takes 500 ms that is about
+0.8 percent against 0.3 percent, and far less of a long generation. The Rust engine does
+not make generation faster, and the slowest one percent of streamed chunks arrive no
+sooner. What it saves is CPU time, memory, start-up time and a Python environment on the
+host.
 
-Measured 2026-12-21 on an Intel Xeon Gold 6138 at 2.00 GHz (40 logical CPUs) that was
-running other work: 1 minute load average between 28 and 33, 15 minute load average
-about 39. The absolute figures move with the load, so compare columns of one run only.
-`proxy.py` ran on Python 3.11.15 with aiohttp 3.14.3; engine, fake upstream and load
-generator were pinned to separate cores. Command, run in `aibox-model-queue/`:
+Measured 2026-12-22 on an Intel Xeon Gold 6138 at 2.00 GHz (40 logical CPUs) that was
+running other work: 1 minute load average between 27 and 29. The absolute figures move
+with the load, so compare columns of one run only. `proxy.py` ran on Python 3.11.15 with
+aiohttp 3.14.3; engine, fake upstream and load generator were pinned to separate cores.
+Command, run in `aibox-model-queue/`:
 
 ```bash
-python3 bench/bench_engines.py --python ~/.hermes/hermes-agent/venv/bin/python \
-  --binary gateway/dist/model-queue
+python3 bench/bench_engines.py --rounds 5 \
+  --python ~/.hermes/hermes-agent/venv/bin/python --binary gateway/dist/model-queue
 ```
 
-Median over three rounds, then the smallest and largest round. "direct" is the fake
-upstream with no proxy.
+Median over five rounds; for the engines' main figures the smallest and largest round
+follow in brackets. "direct" is the fake upstream with no proxy.
 
 | Metric | direct | python | rust |
 |---|---|---|---|
-| Host load average, 1 min | 29.8 (27.9 to 31.1) | 30.0 (28.4 to 31.9) | 30.6 (29.3 to 32.9) |
-| Start-up, ms | - | 408 (345 to 423) | 13.8 (9.6 to 14.9) |
-| Memory idle, MB | - | 37.7 (37.5 to 37.7) | 7.3 (7.3 to 7.3) |
-| Memory after load, MB | - | 43.7 (43.5 to 43.7) | 25.1 (14.2 to 30.9) |
-| First byte p50 / p99 ms, 5.8 KB | 0.19 / 1.16 | 1.92 / 5.95 | 0.97 / 4.70 |
-| First byte p50 / p99 ms, 160 KB | 0.46 / 1.67 | 6.40 / 11.4 | 2.88 / 7.54 |
-| First byte p50 / max ms, 700 KB | 0.66 / 4.68 | 17.2 / 29.0 | 7.10 / 14.8 |
-| First byte p50 / p99 ms, 160 KB, nothing to rewrite | 0.65 / 1.99 | 3.52 / 10.0 | 1.84 / 6.90 |
-| First byte p50 / p99 ms, 160 KB, text escaped every few bytes | 0.33 / 1.82 | 7.49 / 17.5 | 3.39 / 9.49 |
-| Requests per second, 5.8 KB, 16 concurrent | 30830 | 430 | 1892 |
-| Requests per second, 5.8 KB, 64 concurrent | 42377 | 347 | 2090 |
-| Requests per second, 160 KB, 16 concurrent | 21433 | 187 | 618 |
-| CPU seconds per 1000 requests, 5.8 KB, 16 concurrent | - | 2.31 | 0.52 |
-| CPU seconds per 1000 requests, 160 KB, 16 concurrent | - | 5.56 | 1.64 |
-| Delay per streamed chunk p50 / p99 ms, 100 chunks/s | 0.65 / 2.77 | 1.19 / 4.97 | 0.98 / 3.34 |
+| Host load average, 1 min | 27.0 | 27.4 | 27.3 |
+| Start-up, ms | - | 254 (223 to 319) | 7.59 (7.19 to 19.6) |
+| Memory idle, MB | - | 37.6 (37.4 to 37.6) | 7.29 (7.27 to 7.32) |
+| Memory after load, MB | - | 43.7 (43.5 to 44.8) | 28.9 (26.2 to 40.3) |
+| First byte p50 ms, 5.8 KB | 0.23 | 1.38 (1.29 to 2.05) | 0.82 (0.57 to 0.86) |
+| First byte p99 ms, 5.8 KB | 0.49 | 4.94 (2.20 to 6.07) | 1.66 (1.06 to 4.16) |
+| First byte p50 ms, 160 KB | 0.27 | 4.28 (4.09 to 4.98) | 1.57 (1.46 to 2.10) |
+| First byte p99 ms, 160 KB | 0.67 | 6.58 (5.34 to 9.15) | 4.49 (1.85 to 6.40) |
+| First byte p50 ms, 700 KB | 0.82 | 11.8 (11.4 to 14.8) | 5.51 (3.92 to 7.02) |
+| First byte max ms, 700 KB | 1.08 | 15.1 (13.0 to 22.9) | 9.51 (6.69 to 10.8) |
+| First byte p50 / p99 ms, 160 KB, nothing to rewrite | 0.26 / 0.49 | 2.48 / 4.78 | 1.32 / 3.84 |
+| First byte p50 / p99 ms, 160 KB, text escaped every few bytes | 0.30 / 0.44 | 4.00 / 5.89 | 2.20 / 5.19 |
+| Requests per second, 5.8 KB, 16 concurrent | 44388 | 923 (833 to 967) | 3048 (2445 to 3255) |
+| Requests per second, 5.8 KB, 64 concurrent | 54492 | 773 (723 to 822) | 2868 (2768 to 3127) |
+| Requests per second, 160 KB, 16 concurrent | 34767 | 267 (213 to 288) | 755 (542 to 842) |
+| CPU seconds per 1000 requests, 5.8 KB, 16 concurrent | - | 1.11 (1.03 to 1.24) | 0.33 (0.31 to 0.41) |
+| CPU seconds per 1000 requests, 160 KB, 16 concurrent | - | 3.75 (3.51 to 4.44) | 1.32 (1.17 to 1.79) |
+| Delay per streamed chunk p50 ms, 100 chunks/s | 0.41 | 0.88 (0.64 to 1.07) | 0.56 (0.47 to 0.72) |
+| Delay per streamed chunk p99 ms, 100 chunks/s | 1.12 | 1.80 (1.63 to 3.18) | 1.99 (1.39 to 3.66) |
