@@ -54,11 +54,13 @@ aibox-model-queue/tests/test_release_cancel.py	aibox-model-queue	fast	none	cd ai
 aibox-model-queue/tests/test_schema.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_schema.py
 aibox-model-queue/tests/test_properties.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_properties.py
 aibox-model-queue/tests/test_aliases.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_aliases.py
+aibox-model-queue/tests/test_engines.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_engines.py
 ingress/tests/docs-consistency-test.sh	ingress	fast	none	cd ingress/tests && ./docs-consistency-test.sh
 ingress/tests/install-test.sh	ingress	fast	none	cd ingress/tests && ./install-test.sh
 ingress/tests/render-test.sh	ingress	fast	none	cd ingress/tests && ./render-test.sh
 ingress/tests/tailnet-test.sh	ingress	fast	none	cd ingress/tests && ./tailnet-test.sh
 ingress/tests/verify-target-test.sh	ingress	fast	none	cd ingress/tests && ./verify-target-test.sh
+ingress/tests/properties-test.py	ingress	fast	none	python3 -I ingress/tests/properties-test.py
 media/tests/compose-test.sh	media	fast	none	cd media/tests && ./compose-test.sh
 media/tests/docs-consistency-test.sh	media	fast	none	cd media/tests && ./docs-consistency-test.sh
 media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh

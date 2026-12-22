@@ -55,7 +55,8 @@ die_usage() { echo "homelab.sh: $1" >&2; usage >&2; exit 2; }
 #   DEST      default directory on the host ($HOME is the remote user's home)
 #   KEEP      paths under DEST kept across updates (local config, secrets, data)
 #   NEEDS     prerequisites, space separated: cmd:NAME[=APT_PKG], or a special
-#             check (compose, tun, systemd-user, aiohttp), or file:PATH
+#             check (compose, tun, systemd-user, aiohttp), or file:PATH; aiohttp is
+#             not asked for where the model queue runs its Rust engine
 #   SETUP     the doc that explains prerequisites that are not apt packages
 #   DRY       remote shell run in the module copy for a dry run ("" = none)
 #   APPLY     remote shell run in DEST to install
@@ -326,7 +327,11 @@ for n in $NEEDS; do
                   [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ] && echo "ok linger" \
                     || echo "warn linger (the service stops at logout: loginctl enable-linger $(id -un))" ;;
     aiohttp) py="${MODEL_QUEUE_PYTHON:-$HOME/.hermes/hermes-agent/venv/bin/python}"
-             if [ -x "$py" ] && "$py" -c 'import aiohttp' 2>/dev/null; then echo "ok aiohttp ($py)"; else echo "missing aiohttp-in-$py"; fi ;;
+             # As in aibox-model-queue/install.sh: the variable, else the installed unit.
+             engine="${MODEL_QUEUE_ENGINE:-}"
+             unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/hermes-model-queue.service"
+             [ -n "$engine" ] || ! grep -q '^ExecStart=.*/model-queue$' "$unit" 2>/dev/null || engine=rust
+             if [ "$engine" = rust ]; then echo "ok aiohttp (not needed: rust engine)"; elif [ -x "$py" ] && "$py" -c 'import aiohttp' 2>/dev/null; then echo "ok aiohttp ($py)"; else echo "missing aiohttp-in-$py"; fi ;;
     file:*) f="${n#file:}"; [ -e "$f" ] && echo "ok $f" || echo "missing $f" ;;
   esac
 done
@@ -363,7 +368,8 @@ check_needs() {  # prints the report; returns 1 while something required is miss
 ship() {
   local base="$1" p list=()
   for p in $SHIP; do list+=("$p"); done
-  tar -C "$ROOT" -czf - "${list[@]}" | remote_in "$(assign B "$base")"$'\nset -e\nrm -rf "$B" "$B.tmp"\nmkdir -p "$B.tmp"\ntar -xzf - -C "$B.tmp"'
+  # the Rust build cache of aibox-model-queue is large and only useful here
+  tar -C "$ROOT" --exclude=aibox-model-queue/gateway/target -czf - "${list[@]}" | remote_in "$(assign B "$base")"$'\nset -e\nrm -rf "$B" "$B.tmp"\nmkdir -p "$B.tmp"\ntar -xzf - -C "$B.tmp"'
   # Flatten: DEST holds the module's contents, not ROOT-relative paths.
   remote "$(assign B "$base" SHIP "$(squeeze "$SHIP")")"'
 set -e
