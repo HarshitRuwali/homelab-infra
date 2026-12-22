@@ -1,0 +1,62 @@
+name: Test image
+
+# Builds the shared test image (tests/image/) and pushes it to GHCR when the
+# registry has no image for the current contents of that directory. The tag is a
+# hash of tests/image/**, so a run that changes neither the Dockerfile nor
+# requirements.txt only checks that the tag exists and exits in seconds.
+#
+# Called by test-suites.yml; it has no trigger of its own. The image reference is
+# the output `image`: ghcr.io/<owner>/<repo>/test-image:<hash>.
+#
+# A pull request from a fork (and Dependabot) gets a read-only GITHUB_TOKEN. Then
+# nothing is pushed and the suites build the image themselves (see test-suites.yml).
+
+on:
+  workflow_call:
+    outputs:
+      image:
+        description: The test image reference, tagged with the hash of tests/image/.
+        value: ${{ jobs.image.outputs.image }}
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build the test image if its hash is new
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Name the image
+        id: ref
+        env:
+          REPOSITORY: ${{ github.repository }}
+          HASH: ${{ hashFiles('tests/image/**') }}
+        run: echo "image=ghcr.io/${REPOSITORY,,}/test-image:${HASH:0:16}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push when the registry has no such tag
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          CAN_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "$IMAGE already exists"
+            exit 0
+          fi
+          if [[ "$CAN_PUSH" != true ]]; then
+            echo "::notice::$IMAGE is not published and this run cannot push; the suites will build it"
+            exit 0
+          fi
+          docker build -t "$IMAGE" tests/image
+          docker push "$IMAGE" || echo "::warning::could not push $IMAGE; the suites will build it"

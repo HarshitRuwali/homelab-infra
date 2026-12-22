@@ -24,9 +24,10 @@ The Python engine is the default. A Rust engine with the same behaviour is opt-i
 `gateway/build.sh`, then `MODEL_QUEUE_ENGINE=rust ./install.sh`; see
 [Rust engine](docs/index.md#rust-engine).
 
-Tests (need only `aiohttp`; the Rust engine is tested when `MODEL_QUEUE_BINARY` is set):
+Tests (need `aiohttp` and `hypothesis`; the Rust engine is tested when `MODEL_QUEUE_BINARY` is set):
 
 ```bash
-docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
-  'pip install -q aiohttp && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD":/w -w /w python:3.13-slim sh -c \
+  'pip install -q aiohttp hypothesis && for t in tests/test_*.py; do python -B "$t" || exit 1; done'
 ```

@@ -735,6 +735,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # nft -c, in a container (alpine's nftables; nothing is installed on the host)
     # ===================================================================================
     docker = shutil.which("docker")
+    # A client without a daemon (the shared test image) counts as not available.
+    if docker and subprocess.run([docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        docker = None
     nft_ran = False
     if docker:
         for label, text in (("example inventory", ruleset), ("IPv4 ingest URL", r_ip)):

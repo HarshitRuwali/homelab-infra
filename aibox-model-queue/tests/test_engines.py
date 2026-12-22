@@ -474,9 +474,11 @@ async def s_disconnect(e, up):
         check(st["queued"] == [] and st["active"] == 2,
               "a queued client that hangs up leaves; those behind it join (rust)")
     else:
-        # proxy.py drops the waiter but wakes nobody until the next release.
-        st = await e.until(lambda s: s["queued"] == ["A"])
-        check(st["queued"] == ["A"], "a queued client that hangs up leaves the queue (python)")
+        # proxy.py drops the waiter. Whether the one behind it joins now or at the next
+        # release depends on asyncio: from Python 3.13 a cancelled Condition.wait() wakes
+        # another waiter, earlier versions wake nobody.
+        st = await e.until(lambda s: "B" not in s["queued"])
+        check("B" not in st["queued"], "a queued client that hangs up leaves the queue (python)")
     up.event("q-a").set()
     up.event("q-a2").set()
     await asyncio.gather(a, a2)

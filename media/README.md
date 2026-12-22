@@ -59,7 +59,7 @@ compose.yaml    The stack: plex, plex-tunnel, gluetun, qbittorrent,
 music/          The music job: walkman.py, music-sync and its systemd units
 .env.example    Per-host settings, copied to MEDIA_DIR/.env on the first run
 install.sh      Dry-run-first installer
-tests/          Compose, docs-consistency and installer tests
+tests/          Compose, docs-consistency, installer, walkman and property tests
 docs/           MkDocs source for the published site
   javascripts/  diagram-zoom.js: click a diagram to zoom and pan it
   stylesheets/  diagram-zoom.css: styles for that viewer
@@ -104,8 +104,10 @@ Run from this directory:
 ./tests/docs-consistency-test.sh            # docs against the code, and the files mkdocs.yml loads
 ./tests/install-test.sh                     # install.sh against fake docker and tailscale
 ./tests/walkman-test.sh                     # walkman.py name helpers, in a python container
+./tests/properties-test.py                  # every service, port, mount, secret and setting checked against its invariant
 ```
 
-The compose and docs tests need only `docker` with the Compose plugin; the
-walkman test also pulls a python image. The install test fakes every external command and needs no Docker at all. None of
+The compose, docs and properties tests need only `docker` with the Compose plugin and `python3`
+(the properties test also needs PyYAML); the walkman test also pulls a python image. The
+install test fakes every external command and needs no Docker at all. None of
 them starts a container or touches `/opt/media`.
