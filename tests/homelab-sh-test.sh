@@ -219,6 +219,27 @@ check "HOST local: no hand-over to deploy.sh" not_logged "deploy.sh"
 check "HOST local: the plain installer ran with the args" logged "installer vault-viewer/install.sh [--bind 10.1.2.3 /v] in $DEST"
 check "HOST local: vault-viewer install exits 0" test "$RC" -eq 0
 
+echo "aibox-model-queue: the rust engine"
+mkdir -p "$FAKE/aibox-model-queue/gateway/target/release" "$FAKE/aibox-model-queue/gateway/dist"
+echo big > "$FAKE/aibox-model-queue/gateway/target/release/cache"
+echo bin > "$FAKE/aibox-model-queue/gateway/dist/model-queue"
+reset_host
+run -- check aibox-model-queue box
+check "without aiohttp the python engine cannot be installed" has "$OUT" "missing aiohttp-in-"
+run MODEL_QUEUE_ENGINE=rust -- check aibox-model-queue box
+check "MODEL_QUEUE_ENGINE=rust needs no aiohttp" test "$RC" -eq 0
+mkdir -p "$TMP/rhome/.config/systemd/user"
+printf 'ExecStart=/x/model-queue\n' > "$TMP/rhome/.config/systemd/user/hermes-model-queue.service"
+run -- check aibox-model-queue box
+check "a host on the rust engine needs no aiohttp" test "$RC" -eq 0
+check "and the report says why" has "$OUT" "rust engine"
+run MODEL_QUEUE_ENGINE=python -- check aibox-model-queue box
+check "switching back to python needs aiohttp again" has "$OUT" "missing aiohttp-in-"
+run -- install aibox-model-queue box --dest "$DEST" --apply
+check "install on a rust host exits 0" test "$RC" -eq 0
+check "the built binary is shipped" test -f "$DEST/gateway/dist/model-queue"
+check "the cargo target directory is not" test ! -e "$DEST/gateway/target"
+
 echo "controller-side modules"
 run -- install ansible web1
 check "no inventory: exits 1" test "$RC" -eq 1

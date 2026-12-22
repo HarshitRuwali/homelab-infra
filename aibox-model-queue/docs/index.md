@@ -4,6 +4,9 @@ A proxy between chat clients and the AI box's inference server. It serializes
 requests for different models, cleans tool schemas the grammar compiler rejects,
 and translates Hermes' reasoning off-switch.
 
+It has two engines with the same behaviour: `proxy.py` (Python, the default and the
+specification) and an opt-in [Rust engine](#rust-engine).
+
 ## Current role
 
 Since 2026-11-11 the AI box (`10.10.50.122`) runs llama.cpp:
@@ -133,16 +136,18 @@ not appear in `/v1/models`. `/_proxy/status` counts them in `alias_rewrites`.
 
 ```bash
 MODEL_PROXY_HOST=127.0.0.1,100.88.214.113 ./install.sh   # ubuntu-dev: loopback plus the tailnet address
-./install.sh                      # fresh install on 127.0.0.1:8099; a re-run keeps the installed unit's bind
+./install.sh                      # fresh install on 127.0.0.1:8099; a re-run keeps the installed unit's bind and upstream
 ./install.sh http://HOST:PORT     # a different upstream
 ```
 
 When `MODEL_PROXY_HOST` or `MODEL_PROXY_PORT` is unset and the unit file already
 exists, `install.sh` reuses the values in it, so re-running it never narrows the
-bind. The final `ok` line lists the effective bind addresses, and every one of
+bind. The upstream is kept the same way: the URL argument or `MODEL_PROXY_UPSTREAM`
+replaces it. The final `ok` line lists the effective bind addresses, and every one of
 them is probed, not only loopback.
 
-`install.sh` copies `proxy.py`, `__init__.py`, `plugin.yaml` and `systemd/` into
+`install.sh` installs the Python engine unless the [Rust engine](#rust-engine) is chosen.
+It copies `proxy.py`, `__init__.py`, `plugin.yaml` and `systemd/` into
 `MODEL_QUEUE_INSTALL_DIR` (default `~/.hermes/plugins/aibox-model-queue`, which is
 also where Hermes loads the plugin from), writes the unit to
 `~/.config/systemd/user/hermes-model-queue.service`, restarts it, and checks that
@@ -207,6 +212,16 @@ Environment variables, set in the unit or in `~/.config/hermes-model-queue.env`:
 | `MODEL_PROXY_LOG` | `INFO` | Log level |
 | `MODEL_PROXY_ALIASES` | unset | JSON object of extra model names, see [Model aliases](#model-aliases) |
 
+Both engines read these. `install.sh` and `gateway/build.sh` also read:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MODEL_QUEUE_ENGINE` | the installed unit's engine, else `python` | `python` or `rust` |
+| `MODEL_QUEUE_BINARY` | `gateway/dist/model-queue` | Binary that `install.sh` installs for the Rust engine |
+| `MODEL_QUEUE_PYTHON` | `~/.hermes/hermes-agent/venv/bin/python` | Interpreter with `aiohttp`, for the Python engine |
+| `MODEL_QUEUE_INSTALL_DIR` | `~/.hermes/plugins/aibox-model-queue` | Where `install.sh` puts the files |
+| `MODEL_QUEUE_BUILD_CPUS` | unset | CPU limit for the `gateway/build.sh` container |
+
 ## Observability
 
 ```bash
@@ -240,7 +255,8 @@ to `plugins.enabled` starts the proxy inside the gateway process. It **only**
 does so when the port is not already bound, so a systemd instance always wins.
 
 Running it under systemd is preferred: a shared serializing resource should
-outlive any one client process, and the CLI and cron reach the box too.
+outlive any one client process, and the CLI and cron reach the box too. The plugin
+always runs the Python engine.
 
 ## Tests
 
@@ -260,4 +276,131 @@ docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
 | `test_disconnect.py` | client hang-up frees the slot and abandons the upstream |
 | `test_release_cancel.py` | a cancelled handler does not leak its gate slot |
 | `test_limits.py` | defaults (`:8090`, loopback, no token), bearer token and its non-forwarding, `413`, `504`/`502`, upstream error logging |
-| `test_install.py` | `install.sh` keeps an installed unit's bind and port, probes every bound address |
+| `test_install.py` | `install.sh` keeps an installed unit's bind, port, upstream and engine, probes every bound address, installs and removes the Rust engine |
+| `test_engines.py` | both engines as subprocesses over real sockets: relay, rewrites, gate, disconnects, streaming, errors, timeouts, shutdown, configuration, and random request bodies compared between the two |
+| `test_docs.py` | documented variables and defaults match the code of both engines |
+
+`test_engines.py` runs the Rust engine only when `MODEL_QUEUE_BINARY` names a binary,
+and prints a `SKIP` line otherwise:
+
+```bash
+gateway/build.sh
+docker run --rm -v "$PWD":/w -w /w -e MODEL_QUEUE_BINARY=gateway/dist/model-queue \
+  python:3.13-slim sh -c 'pip install -q aiohttp && python -B tests/test_engines.py'
+```
+
+`MODEL_QUEUE_TEST_SLOW=1` adds the 30 s upstream connect timeout scenario. The Rust unit
+tests and lints run in the build container:
+
+```bash
+gateway/build.sh cargo test
+gateway/build.sh cargo clippy --all-targets -- -D warnings
+gateway/build.sh cargo fmt --check
+```
+
+## Rust engine
+
+`gateway/` holds the same proxy written in Rust, as one static binary that needs no
+Python on the host. `proxy.py` stays the default and the specification.
+
+### Build
+
+Needs only docker. The result is `gateway/dist/model-queue`, a static
+`x86_64-unknown-linux-musl` binary.
+
+```bash
+gateway/build.sh
+```
+
+The engine speaks plain HTTP only. An `https://` upstream is refused at start.
+
+### Install and switch back
+
+```bash
+gateway/build.sh
+MODEL_QUEUE_ENGINE=rust ./install.sh       # switch to the Rust engine
+./install.sh                               # later re-runs keep the engine of the installed unit
+MODEL_QUEUE_ENGINE=python ./install.sh     # switch back
+```
+
+A re-run of a Rust install from a checkout without a build keeps the installed binary
+and says so. Switching back leaves the binary in the install directory; delete
+`model-queue` there if it is not wanted.
+
+The variables, the unit name, the environment file, the port and `/_proxy/status` are
+the same, so clients need no change. After changing the source, rebuild and re-run
+`install.sh`: it installs a copy of the binary.
+
+### Intentional differences
+
+These are the known differences. The tests compare the engines over the cases they
+cover, which cannot show that no other difference exists.
+
+| Case | Python engine | Rust engine |
+|---|---|---|
+| `https://` upstream | Used | Refused at start |
+| Upstream URL with credentials or a query, or not a URL; empty `MODEL_PROXY_HOST` | Not checked at start | Refused at start |
+| Negative `MODEL_PROXY_MAX_BODY_MB` | Every request gets `413` | Requests with a body get `413`, those without one are relayed |
+| A tool schema value of the wrong type (`"tools": 5`, a non-list `anyOf`) | `500` | The value is skipped and the request relayed |
+| A request body sent chunked | Forwarded with both `Transfer-Encoding` and `Content-Length`, which an upstream rejects | Relayed |
+| A compressed request body | Decompressed but still labelled compressed | Relayed as sent, not inspected or gated |
+| A queued client hangs up | Requests queued behind it wait for the next release | They join the running batch at once |
+| `Accept-Encoding` | The client's, else `gzip, deflate`; compressed answers are decompressed | `identity`; an answer compressed anyway keeps its `Content-Encoding` |
+| Upstream redirect | Followed | Relayed |
+| Upstream cookies | Stored (for a named host) and sent with later requests | Not stored |
+| Repeated header lines | The last one is kept | All are relayed |
+| `Connection`, `Keep-Alive`, `Expect` from the client | Forwarded | Not forwarded |
+| `Server` header, default `User-Agent` | aiohttp's | No `Server` header; `model-queue` |
+| Header name case | As received | Lower case |
+| Concurrent upstream connections | At most 100 | No limit |
+| A rewritten body | Re-serialised as a whole | `model`, `tools`, `reasoning` and `reasoning_effort` re-serialised; other fields keep the text the client sent |
+| A body in UTF-16 or UTF-32, or with raw surrogate bytes (such as `ED A0 BD`) in a string | Inspected | Relayed, not inspected or gated |
+| `model`, `tools`, `reasoning` or `reasoning_effort` nested more than about 1000 levels | Handled up to the interpreter's recursion limit (about 1000 on Python 3.11, several thousand on 3.12 and 3.13), then fails | Relayed, not rewritten or gated |
+| Other fields nested that deep | As above | Rewritten and gated as usual, unless the body also holds `NaN`, `Infinity` or an unpaired surrogate escape: then relayed, not rewritten or gated |
+| Characters such as `\|`, `{` or `}` in a path or query, and other query encoding | Normalised (percent-encoded or decoded) | Relayed as received |
+| A path that starts with `//` | Forwarded with two more slashes (`//a` becomes `////a`) | Forwarded as received |
+| Malformed HTTP, header size limits | aiohttp's answers and limits | hyper's |
+| Access log byte count | Includes headers | Body only |
+
+### Speed
+
+LLM requests take from hundreds of milliseconds to minutes. The proxy adds
+milliseconds. In the run below (host load average about 30), the median time to the first
+byte of a 160 KB request with tool schemas to clean was 6.4 ms through the Python
+engine, 2.9 ms through the Rust one and 0.5 ms with no proxy. As a share of a request
+that takes 500 ms that is about 1.3 percent against 0.6 percent, and far less of a long
+generation. The Rust engine does not make generation faster. What it saves is CPU time,
+memory, start-up time and a Python environment on the host.
+
+Measured 2026-12-21 on an Intel Xeon Gold 6138 at 2.00 GHz (40 logical CPUs) that was
+running other work: 1 minute load average between 28 and 33, 15 minute load average
+about 39. The absolute figures move with the load, so compare columns of one run only.
+`proxy.py` ran on Python 3.11.15 with aiohttp 3.14.3; engine, fake upstream and load
+generator were pinned to separate cores. Command, run in `aibox-model-queue/`:
+
+```bash
+python3 bench/bench_engines.py --python ~/.hermes/hermes-agent/venv/bin/python \
+  --binary gateway/dist/model-queue
+```
+
+Median over three rounds, then the smallest and largest round. "direct" is the fake
+upstream with no proxy.
+
+| Metric | direct | python | rust |
+|---|---|---|---|
+| Host load average, 1 min | 29.8 (27.9 to 31.1) | 30.0 (28.4 to 31.9) | 30.6 (29.3 to 32.9) |
+| Start-up, ms | - | 408 (345 to 423) | 13.8 (9.6 to 14.9) |
+| Memory idle, MB | - | 37.7 (37.5 to 37.7) | 7.3 (7.3 to 7.3) |
+| Memory after load, MB | - | 43.7 (43.5 to 43.7) | 25.1 (14.2 to 30.9) |
+| First byte p50 / p99 ms, 5.8 KB | 0.19 / 1.16 | 1.92 / 5.95 | 0.97 / 4.70 |
+| First byte p50 / p99 ms, 160 KB | 0.46 / 1.67 | 6.40 / 11.4 | 2.88 / 7.54 |
+| First byte p50 / max ms, 700 KB | 0.66 / 4.68 | 17.2 / 29.0 | 7.10 / 14.8 |
+| First byte p50 / p99 ms, 160 KB, nothing to rewrite | 0.65 / 1.99 | 3.52 / 10.0 | 1.84 / 6.90 |
+| First byte p50 / p99 ms, 160 KB, text escaped every few bytes | 0.33 / 1.82 | 7.49 / 17.5 | 3.39 / 9.49 |
+| Requests per second, 5.8 KB, 16 concurrent | 30830 | 430 | 1892 |
+| Requests per second, 5.8 KB, 64 concurrent | 42377 | 347 | 2090 |
+| Requests per second, 160 KB, 16 concurrent | 21433 | 187 | 618 |
+| CPU seconds per 1000 requests, 5.8 KB, 16 concurrent | - | 2.31 | 0.52 |
+| CPU seconds per 1000 requests, 160 KB, 16 concurrent | - | 5.56 | 1.64 |
+| Delay per streamed chunk p50 / p99 ms, 100 chunks/s | 0.65 / 2.77 | 1.19 / 4.97 | 0.98 / 3.34 |
+

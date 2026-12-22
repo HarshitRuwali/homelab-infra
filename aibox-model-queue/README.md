@@ -13,14 +13,18 @@ authentication, tests.
 
 ```bash
 MODEL_PROXY_HOST=127.0.0.1,100.88.214.113 ./install.sh   # ubuntu-dev: loopback plus the tailnet address
-./install.sh                      # fresh install on 127.0.0.1:8099; a re-run keeps the installed unit's bind
+./install.sh                      # fresh install on 127.0.0.1:8099; a re-run keeps the installed unit's bind and upstream
 ./install.sh http://HOST:PORT     # a different upstream (default http://10.10.50.122:8090)
 ```
 
 Then point clients at `http://127.0.0.1:8099/v1`. Status:
 `curl -s localhost:8099/_proxy/status`.
 
-Tests (need only `aiohttp`):
+The Python engine is the default. A Rust engine with the same behaviour is opt-in:
+`gateway/build.sh`, then `MODEL_QUEUE_ENGINE=rust ./install.sh`; see
+[Rust engine](docs/index.md#rust-engine).
+
+Tests (need only `aiohttp`; the Rust engine is tested when `MODEL_QUEUE_BINARY` is set):
 
 ```bash
 docker run --rm -v "$PWD":/w -w /w python:3.13-slim sh -c \
