@@ -2,6 +2,7 @@
 # file, reason. tests/suites-consistency-test.sh requires a reason, and fails when
 # a file here is gone or also has a row in tests/suites.tsv.
 ingress/tests/run.sh	aggregator: runs the ingress suites, which have a row each
+ingress/tests/properties-test.sh	wrapper: runs properties-test.py, in a throwaway container when hypothesis is missing; the table runs the Python file directly in the test image
 media/tests/run.sh	aggregator: runs the media suites, which have a row each
 s3-backup/tests/run.sh	wrapper: runs smoke-test.sh in a throwaway ubuntu container; the table runs smoke-test.sh directly as root in the test image
 s3-backup/tests/deploy-test.sh	wrapper: runs deploy-test-inner.sh in a throwaway ubuntu container; the table runs the inner script directly as root in the test image
