@@ -46,6 +46,7 @@ host="$1"; shift
 echo "ssh $host" >> "$LOG"
 [ "$host" != unreachable ] || exit 255
 mkdir -p "$TMP/rtmp"
+unset XDG_CONFIG_HOME # the remote host has its own environment, not that of this machine
 PATH="$STUBS:$EXTRA:$MINBIN" HOME="$TMP/rhome" TMPDIR="$TMP/rtmp" exec bash -c "$*"
 EOF
 chmod +x "$STUBS/ssh"
