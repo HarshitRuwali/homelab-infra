@@ -567,6 +567,15 @@ with tempfile.TemporaryDirectory() as tmp:
     galaxy = task_by_name("bastion", "packages.yml", "Install the collections for the admin user") or {}
     check(wb.render(BASTION, galaxy.get("ansible.builtin.command", {}).get("argv", [""])[0]) == "/usr/local/bin/ansible-galaxy",
           "the collections must be installed with the pinned ansible-galaxy, by full path")
+    # Connection reuse: in every fleet block by default, nowhere when switched off,
+    # and never as a Host * block (that would change ssh to every other host too).
+    reuse = "    ControlMaster auto\n    ControlPath ~/.ssh/cm-%C\n    ControlPersist 5m\n"
+    check(all(body.endswith(reuse) for _, body in blocks.values()), "every fleet Host block must end with the connection reuse settings")
+    check(not re.search(r"^Host .*[*?]", cfg, re.M), "connection reuse must not be a pattern Host block")
+    cfg_off = wb.render_file("bastion", "ssh_config.j2", BASTION, bastion_ssh_control_persist="")
+    check("Control" not in cfg_off, "an empty bastion_ssh_control_persist must leave out every Control* setting and its comment")
+    check(re.sub(r"(?m)^    Control.*\n|^#.*\n", "", cfg) == re.sub(r"(?m)^#.*\n", "", cfg_off),
+          "switching connection reuse off must change nothing but the Control* lines and the comments")
     names_in_order("bastion", "packages.yml", ["Install the packages", "Remove Debian's ansible-core",
                                                "Install the pinned ansible-core for every user", "Install the collections for the admin user"])
 
@@ -578,6 +587,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("Host opnsense 10.0.0.114\n    HostName 10.0.0.114\n    User root\n    IdentityFile ~/.ssh/opnsense\n    IdentitiesOnly yes" in cfg_extra,
           "an extra host gets its own block with its key and IdentitiesOnly")
     check("Host work-01 work-01.ts 100.64.0.7\n" in cfg_extra, "aliases and the address both match the extra host")
+    check("    IdentityFile ~/.ssh/opnsense\n    IdentitiesOnly yes\n" + reuse in cfg_extra, "an extra host shares its connection too")
     check("bastion_ssh_extra_hosts" not in wb.render_file("bastion", "ssh_config.j2", BASTION) and "outside the admin_keys" not in wb.render_file("bastion", "ssh_config.j2", BASTION),
           "no extra-host section by default")
     xg = task_by_name("bastion", "ssh_config.yml", "Refuse an extra ssh host that is incomplete or not allowed out")
