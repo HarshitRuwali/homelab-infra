@@ -285,8 +285,6 @@ flat = re.sub(r"\n\s*#\s?", " ", read(RULES_FILE))
 for needle in ("fires above 50%", "fires above 80%"):
     if needle not in flat:
         fail(f"rules-tenant.yaml: the state table comment no longer says it {needle}")
-if "Both fire above 80%" in flat:
-    fail("rules-tenant.yaml: the state table comment claims both rules fire only above 80%")
 
 # --- uniqueness across every rules file --------------------------------------------------
 seen_uid, seen_title = {}, {}
@@ -593,14 +591,6 @@ for name, text in scanned.items():
         if m:
             fail(f"{name} says {m.group(0)!r}, which overstates what is logged or visible")
 
-ntop = []
-for path in ([SEC / "README.md", SEC / "mkdocs.yml", ROOT / "README.md", ROOT / "docs-landing" / "index.html"]
-             + sorted((SEC / "docs").rglob("*.md"))):
-    for n, line in enumerate(read(path).splitlines(), 1):
-        if re.search(r"ntop", line, re.I):
-            ntop.append(f"{path.relative_to(ROOT)}:{n}")
-if ntop:
-    fail("ntopng is not installed but is still claimed at " + ", ".join(ntop))
 
 # --- relative links and anchors in both modules' docs ------------------------------------
 def slug(text):

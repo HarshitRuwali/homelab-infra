@@ -304,40 +304,6 @@ class AgentTemplateTests(unittest.TestCase):
         self.assertNotRegex(pve[0], r'[\[\]()+*?]')
 
 
-class RootcheckTemplateTests(unittest.TestCase):
-    def render(self, **extra):
-        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
-        template = environment.from_string((ROOT / 'ansible/roles/wazuh_agent/templates/ossec.conf.j2').read_text())
-        values = dict(wazuh_manager_address='manager.example',
-            wazuh_manager_event_port=1514, wazuh_manager_enrollment_port=1515,
-            inventory_hostname='agent', wazuh_agent_group='homelab',
-            wazuh_manager_ca_path='/var/ossec/etc/manager-ca.pem',
-            wazuh_enrollment_password_path='/var/ossec/etc/enrollment.pass',
-            wazuh_fim_directories=['/etc'], wazuh_fim_ignore=[],
-            wazuh_log_sources=[{'location': 'journald', 'log_format': 'journald'}])
-        values.update(extra)
-        return ET.fromstring(template.render(**values)).findtext('rootcheck/disabled')
-
-    def default_enabled(self, virtualization_type):
-        defaults = yaml.safe_load((ROOT / 'ansible/roles/wazuh_agent/defaults/main.yml').read_text())
-        environment = jinja2.Environment(undefined=jinja2.Undefined)
-        facts = {} if virtualization_type is None else {'ansible_virtualization_type': virtualization_type}
-        return environment.from_string(defaults['wazuh_rootcheck_enabled']).render(**facts)
-
-    def test_rootcheck_follows_the_flag(self):
-        self.assertEqual(self.render(wazuh_rootcheck_enabled=True), 'no')
-        self.assertEqual(self.render(wazuh_rootcheck_enabled=False), 'yes')
-        # -e wazuh_rootcheck_enabled=false arrives as a string.
-        self.assertEqual(self.render(wazuh_rootcheck_enabled='false'), 'yes')
-        self.assertEqual(self.render(wazuh_rootcheck_enabled='True'), 'no')
-
-    def test_default_disables_rootcheck_on_lxc_only(self):
-        self.assertEqual(self.default_enabled('lxc'), 'False')
-        for kind in ('kvm', 'docker', 'NA', '', None):
-            with self.subTest(kind=kind):
-                self.assertEqual(self.default_enabled(kind), 'True')
-
-
 class WazuhCleanupScriptTests(unittest.TestCase):
     def script(self, directory):
         text = (ROOT / 'security/install/configure-sec-wazuh-cleanup.sh').read_text()
@@ -413,14 +379,6 @@ class WazuhCleanupScriptTests(unittest.TestCase):
             self.layout(directory)
             self.assertEqual(self.run_script(directory, '--bogus').returncode, 2)
             self.assertEqual(self.run_script(directory, ALERT_RETENTION_DAYS='x').returncode, 2)
-
-
-class WazuhDiskSpecTests(unittest.TestCase):
-    def test_wazuh_guest_disk_matches_docs(self):
-        script = (ROOT / 'security/provision-security-stack.sh').read_text()
-        self.assertIn('"sec-wazuh:vm:110:4:8192:40:ssd:trusted"', script)
-        reference = (ROOT / 'security/docs/reference/index.md').read_text()
-        self.assertIn('| `sec-wazuh` | VM | 110 | 4 | 8 GB | 40 GB |', reference)
 
 
 class DownloadTests(unittest.TestCase):

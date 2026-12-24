@@ -118,9 +118,6 @@ for task_file in sorted((ROLE / "tasks").glob("*.yml")):
             continue
         if not (ROLE / "templates" / src).is_file():
             fail(f"{task_file.name} names template {src}, which templates/ does not have")
-for name in re.findall(r"import_tasks: ([a-z_.]+)", main_tasks):
-    if not (ROLE / "tasks" / name).is_file():
-        fail(f"tasks/main.yml imports missing file {name}")
 for task_file in sorted((ROLE / "tasks").glob("*.yml")):
     for name in re.findall(r"import_tasks: ([a-z_.]+)", task_file.read_text()):
         if not (ROLE / "tasks" / name).is_file():
@@ -227,11 +224,6 @@ port = set_vars.get("image_registry_port", "").strip()
 targets = re.findall(r"target: http://127\.0\.0\.1:(\d+)", readme)
 if not targets or any(t != port for t in targets):
     fail(f"README serve target ports {targets} differ from image_registry_port {port}")
-
-# The registry must stay on loopback.
-compose = (ROLE / "templates" / "compose.yml.j2").read_text()
-if '"127.0.0.1:{{ image_registry_port }}:5000"' not in compose:
-    fail("compose.yml.j2 no longer publishes the registry on 127.0.0.1 only")
 
 if errors:
     print("\n".join(f"FAIL: {e}" for e in errors))

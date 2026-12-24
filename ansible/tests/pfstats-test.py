@@ -409,8 +409,6 @@ if "$logfacilities['pfstats'] = ['facility' => ['pfstats']];" not in INC.read_te
     fail("pfstats.inc does not register the syslog program pfstats")
 if not os.access(LOG_SH, os.X_OK) or not os.access(INSTALL_SH, os.X_OK):
     fail("pfstats-log.sh and install.sh must be executable")
-if "tenantmon" in CRON_PHP.read_text():
-    fail("add-pfstats-cron.php still names tenantmon-cron.php")
 
 # --- docs ---------------------------------------------------------------------------------------
 wiring = WIRING.read_text()

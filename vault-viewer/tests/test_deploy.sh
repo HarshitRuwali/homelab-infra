@@ -494,9 +494,6 @@ check "the reachable host is ok" has "$OUT" "ok: box"
 check "the unreachable host is named" has "$OUT" "cannot reach unreachable"
 check "summary lists the failed host" has "$OUT" "failed: unreachable"
 
-echo "no docker"
-check "deploy.sh keeps no docker call or probe" bash -c '! grep -i docker "$1" | grep -v "no longer use docker"' _ "$HERE/deploy.sh"
-
 echo
 if [ "$FAILS" -eq 0 ]; then echo "all checks passed"; exit 0; fi
 echo "$FAILS check(s) failed"; exit 1

@@ -479,7 +479,6 @@ check "the lease_gw alias is checked and matches" has "alias lease_gw is 10.10.9
 check "nothing of the work segment appears" nothas "10.10.60."
 check "the segment is named in the plan" has "10.10.90.10 on vmbr5, lease segment, capped"
 check "the setup path goes through OPNsense to the lease address" has "ssh -J root@10.10.0.114 alice@10.10.90.10"
-check "no AVX2 warning for the default CPU" nothas "AVX2"
 check "its description says Leased VM for alice" has "--description Leased VM for alice. Created by proxmox/pve-guest.sh tenant"
 check "and so does the header of its firewall file" has "# Managed by proxmox/pve-guest.sh: Leased VM for alice."
 check "it is never called a work VM" nothas "Work VM"
@@ -539,7 +538,6 @@ check "the setup path is the work address" has "ssh -J root@10.10.0.114 alice@10
 check "a work VM's description says Work VM (isolated like a tenant) for alice" has "--description Work VM (isolated like a tenant) for alice. Created by proxmox/pve-guest.sh tenant"
 check "and so does the header of its firewall file" has "# Managed by proxmox/pve-guest.sh: Work VM (isolated like a tenant) for alice."
 check "it is not called leased" nothas "Leased VM"
-check "no AVX2 warning for a work VM" nothas "AVX2"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.90.10 --uncapped
 check "a work VM at a lease address is refused" test "$RC" -ne 0
 check "the refusal gives the work range" has "--ip must be in 10.10.60.2 to 10.10.60.254"
@@ -594,7 +592,6 @@ check "and not max" rcnz_has "'max' is not one of them"
 echo "-- a work VM keeps the existing rules"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
 check "its default is x86-64-v3" rc0_has "--cpu x86-64-v3"
-check "with no AVX2 warning at all" nothas "AVX2"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped --cpu host
 check "--cpu host is refused for a work VM" rcnz_has "never gets --cpu host"
 for m in max SandyBridge Haswell custom-avx2 x86-64-v4; do

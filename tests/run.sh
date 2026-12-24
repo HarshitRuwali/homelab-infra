@@ -22,8 +22,10 @@
 #
 # The table is tests/suites.tsv (tab separated: file, module, tier, needs,
 # command); the consistency suite tests/suites-consistency-test.sh keeps it
-# complete. Commands run from the repository root, in table order, so list the
-# slowest suites first. Run it in the shared image for a CI-like environment:
+# complete. Commands run from the repository root, slowest first by the seconds
+# in tests/suite-times.tsv (a suite it does not list starts before all of them;
+# ties keep table order), so the lanes finish together. Run it in the shared
+# image for a CI-like environment:
 #
 #   docker build -t homelab-test tests/image
 #   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/repo:ro \
@@ -32,6 +34,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 TABLE="${SUITES_TABLE:-$ROOT/tests/suites.tsv}"
+TIMES="${SUITE_TIMES:-$ROOT/tests/suite-times.tsv}"
 
 tier=fast needs=auto jobs="" list=0 limit=900 keep=""
 modules=()
@@ -122,9 +125,21 @@ run_one() { # run_one <index>
   fi
 }
 
+# Start order: longest expected run first, unknown suites before every known one.
+declare -A secs_of=()
+if [[ -r "$TIMES" ]]; then
+  while IFS=$'\t' read -r f s; do
+    [[ -z "$f" || "$f" == \#* ]] && continue
+    secs_of[$f]="$s"
+  done <"$TIMES"
+fi
+order=()
+while IFS=$'\t' read -r _ i; do order+=("$i"); done < <(
+  for i in "${!sel_file[@]}"; do printf '%s\t%s\n' "${secs_of[${sel_file[i]}]:-999999}" "$i"; done | sort -t$'\t' -k1,1gr -k2,2n -s)
+
 start=$EPOCHREALTIME
 running=0
-for i in "${!sel_file[@]}"; do
+for i in "${order[@]}"; do
   if [[ -n "${sel_skip[i]}" ]]; then
     printf 'SKIP  %7s  %s (%s)\n' "" "${sel_file[i]}" "${sel_skip[i]}"
     continue
