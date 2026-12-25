@@ -42,6 +42,21 @@
       {{ argus_guard_read_only }}, forbidden {{ argus_guard_forbidden }}.
     quiet: true
 
+- name: Check the guests tailnet-join may join
+  ansible.builtin.assert:
+    that:
+      - >-
+        argus_guard_tailnet_guests.values() | map(attribute='tags') | flatten
+        | reject('match', '^tag:[a-z][a-z0-9-]{0,49}$') | list | length == 0
+      - >-
+        argus_guard_tailnet_guests.values() | map(attribute='hostname')
+        | reject('match', '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$') | list | length == 0
+    fail_msg: >-
+      A `tailscale_nodes` host with a pve_vmid needs tag:<name> values in
+      tailscale_node_tags and a lower-case machine name (tailscale_node_hostname,
+      else its inventory name). argus-act refuses its whole config otherwise.
+    quiet: true
+
 - name: Check the limits are policy-sized
   ansible.builtin.assert:
     that:

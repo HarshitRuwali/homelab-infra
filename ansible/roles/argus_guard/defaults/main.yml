@@ -27,6 +27,11 @@ argus_guard_state_dir: /var/lib/argus-act
 # (root, 0600); the role never writes it, it only fixes owner and mode when it is
 # there. Without it `request` and `approved` fail and every other action works.
 argus_guard_token_file: "{{ argus_guard_config_dir }}/matrix.env"
+# The Tailscale API access token, one line TAILSCALE_API_TOKEN=<token>. Placed by
+# hand like the Matrix one. It can change the whole tailnet, so it lives here only,
+# where the agent's user cannot read it. Without it the tailnet-* actions fail and
+# every other action works.
+argus_guard_tailscale_token_file: "{{ argus_guard_config_dir }}/tailscale.env"
 
 # --- The access argus-act holds ---------------------------------------------------------------
 # The fleet user owns the fleet keys and ~/.ssh/config (written by the bastion

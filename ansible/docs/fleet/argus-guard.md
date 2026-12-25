@@ -60,6 +60,9 @@ config block of its own).
 | `deploy-check` | `deploy-live check` |
 | `playbook-check <host> <playbook>` | `ansible-playbook playbooks/<playbook> -e @extra-vars/from-bastion.yml --limit <host> --check` from the deploy checkout, for the playbooks in `argus_guard_check_playbooks` and `argus_guard_playbooks`; no `--diff`, so no rendered secret is printed |
 | `pending` | lists the open approval requests |
+| `tailnet-devices` | every tailnet device with its addresses, tags and last contact, from the Tailscale API |
+| `tailnet-policy` | the live tailnet policy file as it is stored, comments included |
+| `tailnet-propose` | reads a complete new policy from stdin, has Tailscale validate it (its `tests` included), prints the diff against the live one and keeps both for 24 hours under a proposal id; nothing on the tailnet changes |
 
 ### Mitigate: no approval, mutate hosts only
 
@@ -82,16 +85,60 @@ These are the owner's "without asking" list. Each counts towards the
 
 - `run <host> <command...>`: one exact command, run over ssh as argv (quoted word
   by word, so `;`, `|` and `$(...)` stay text). Only through a request.
+- `tailnet-apply <proposal>` and `tailnet-join <vmid>`: see
+  [Tailscale](#tailscale).
 - Any mitigate action that its host class, the unit denylist, the playbook
   allowlist, a protected guest or a rate limit sends to approval. The refusal
   says so and exits 4.
 
 The policy's other ask-first classes (deleting anything that is not a cache,
-destroying guests or disks, firewall, OPNsense, router, DNS or Tailscale changes,
-keys and users, package removal and upgrades, reboots of the hypervisor, OPNsense
+destroying guests or disks, firewall, OPNsense, router or DNS changes, Tailscale
+changes other than the two actions below, keys and users, package removal and upgrades, reboots of the hypervisor, OPNsense
 or the bastion, git pushes) have no action of their own: they exist only as a
 `run` the owner approves, word for word, or not at all (OPNsense and the work VMs
 are forbidden hosts).
+
+### Tailscale
+
+Letting one device reach another, without the admin console. The token can change
+the whole tailnet, so only argus-act reads it and every change is approved.
+
+A policy change is three steps for Argus and one reply for the owner:
+
+```bash
+sudo argus-act tailnet-policy > policy.hujson     # then edit the copy
+sudo argus-act tailnet-propose < policy.hujson    # validates, prints the diff and an id
+sudo argus-act request --reason "<why>" tailnet-apply <proposal>
+```
+
+The approval message in Homelab Urgent holds the whole diff, so the owner approves
+the exact text. For that reason `tailnet-propose` refuses what a reader could miss:
+
+- more than 250 diff lines or 12000 characters
+- a new line that is over 160 columns, indented over 40, has a gap of three or more
+  spaces or a tab inside it, has a backslash, or is not plain ASCII
+- a change to a block comment (`/* */`), which can switch rules on or off far from
+  the lines the diff shows; use `//`
+
+After `approve <id>`, `argus-act approved <id>` writes the policy only if the live
+one is still the one the proposal was made from (`If-Match`); otherwise it writes
+nothing and asks for a new proposal. The policy it replaced is kept in
+`/var/lib/argus-act/tailnet-policy-<time>.json`.
+
+`tailnet-join <vmid>` joins a guest whose Tailscale is installed but not logged in:
+
+- The guest must be in the inventory's `tailscale_nodes` with a `pve_vmid` and
+  `tailscale_node_tags`. The name and the tags come from there, never from Argus,
+  and a tag must exist in the policy first.
+- argus-act creates a single-use key for those tags, valid for 10 minutes, and
+  passes it on stdin through `pct exec` or `qm guest exec` on the hypervisor (a VM
+  needs the guest agent). The key is never printed, logged or put on a command
+  line, and is deleted when the join fails.
+- A guest that is in any other state than `NeedsLogin` is refused, so a node that
+  already works is never touched.
+
+Neither action installs Tailscale (`playbooks/tailscale-node.yml` does), removes a
+device or changes a device's tags.
 
 ### Rate limits
 
@@ -131,7 +178,8 @@ would run, without using it. `sudo argus-act pending` lists open requests.
 
 Exit status: the action's own when it ran; 2 bad usage; 3 refused; 4 needs
 approval; 5 not approved (no such request, used, expired, or no valid reply yet);
-1 internal error (Matrix unreachable, unreadable config).
+1 internal error (Matrix or Tailscale unreachable or answering with an error,
+unreadable config).
 
 ## Logging
 
@@ -139,7 +187,8 @@ Every call writes one JSON line to the journal (syslog facility authpriv,
 identifier `argus-act`, so `SYSLOG_IDENTIFIER=argus-act`), which the bastion's
 collector ships to Loki: `caller` (the sudo user), `action`, `class`, `target`,
 `argv`, `decision` (`allowed`, `approved`, `dry_run`, `refused`, `usage`,
-`needs_approval`, `requested`, `not_approved`), `request` and `rc`. On the bastion:
+`needs_approval`, `requested`, `request_dry_run`, `not_approved`,
+`matrix_unreachable`, `tailscale_error`, `error`), `request` and `rc`. On the bastion:
 
 ```bash
 journalctl -t argus-act --since today
@@ -155,7 +204,8 @@ and in Loki, `{host="bastion"} |= "argus-act"`.
 | `/etc/argus-act/` | root 0700 | |
 | `/etc/argus-act/config.json` | root 0600 | the policy, rendered from the role's variables; argus-act refuses it unless it is root's and not writable by others |
 | `/etc/argus-act/matrix.env` | root 0600 | `MATRIX_ACCESS_TOKEN=<token>`, a copy of @argus's access token, **placed by hand**; the role never writes it and only fixes its owner and mode when it exists. Without it `request` and `approved` fail; every other action works |
-| `/var/lib/argus-act/` | root 0700 | `history.json` (rate-limit counts), `requests.json` (approval requests), `lock` |
+| `/etc/argus-act/tailscale.env` | root 0600 | `TAILSCALE_API_TOKEN=<token>`, a Tailscale API access token, **placed by hand** in the same way. It expires (90 days at most); without a valid one the `tailnet-*` actions fail and every other action works |
+| `/var/lib/argus-act/` | root 0700 | `history.json` (rate-limit counts), `requests.json` (approval requests), `proposal-<id>.json` (proposed tailnet policies), `tailnet-policy-<time>.json` (replaced ones), `lock` |
 | `/etc/sudoers.d/argus-act` | root 0440 | `argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act` and nothing else, installed with `visudo -cf` |
 | `/home/argus` | argus 0750 | the agent's home; `argus` is a system user with no supplementary group (a sudo or adm membership fails the run) |
 | `/etc/systemd/system/hermes-gateway-argus.service` | root 0644 | only when `argus_guard_gateway_unit` is true; never enabled or started by the role |
@@ -165,11 +215,13 @@ argus-act accepts SUDO_USER only when it is listed in `argus_guard_callers`
 environment variable, starts every command with a fixed PATH, and runs the fleet
 user's commands with `runuser` and a clean environment.
 
-To place the token (as root, without echoing it):
+To place a token (as root, without echoing it):
 
 ```bash
 sudo install -m 600 -o root -g root /dev/null /etc/argus-act/matrix.env
 sudo sh -c 'read -rs t && printf "MATRIX_ACCESS_TOKEN=%s\n" "$t" > /etc/argus-act/matrix.env'
+sudo install -m 600 -o root -g root /dev/null /etc/argus-act/tailscale.env
+sudo sh -c 'read -rs t && printf "TAILSCALE_API_TOKEN=%s\n" "$t" > /etc/argus-act/tailscale.env'
 ```
 
 ## Apply
@@ -185,7 +237,7 @@ ansible-playbook playbooks/argus-guard.yml -e @extra-vars/from-bastion.yml --che
 ansible-playbook playbooks/argus-guard.yml -e @extra-vars/from-bastion.yml
 ```
 
-Then place the token file ([above](#files-and-modes)) and check, as the owner:
+Then place the token files ([above](#files-and-modes)) and check, as the owner:
 
 ```bash
 sudo -l -U argus                       # exactly one command: /usr/local/sbin/argus-act
@@ -302,6 +354,7 @@ argus-act:
 | `ansible ... --check --diff` | `sudo argus-act playbook-check <host> <playbook>` |
 | a playbook run | `sudo argus-act playbook <host> <playbook>`, or a request |
 | `~/Developer/infra/bin/matrix-alerts` | `/home/argus/bin/matrix-alerts` |
+| Tailscale steps for the owner to do by hand | `sudo argus-act tailnet-propose` or `tailnet-join`, through a request |
 | "Safe fixes I may make unasked" | the mitigate list above; exit 4 means `sudo argus-act request ...` and wait for the owner |
 
 Add to its hard rules: an approval comes only from the owner's reply in Homelab
@@ -371,6 +424,8 @@ grant nothing to anyone but argus.
 - A host's login user needs `sudo -n` for the remote commands (the fleet
   hosts' admin users have passwordless sudo, which is how Ansible works with
   them today).
+- The `tailnet-*` tests use a fake Tailscale API and fake guests. The first real
+  proposal and the first real join are the proof.
 - `run` with approval executes one argv: pipes, redirections and `&&` are text,
   not shell. A command that needs a shell needs its own `bash -c '...'` argv,
   which the owner then approves word for word.
