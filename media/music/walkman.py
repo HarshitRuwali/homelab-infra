@@ -109,12 +109,14 @@ def load_map(group):
 def plan_upgrades(args):
     os.makedirs(os.path.join(STATE, "upgrades"), exist_ok=True)
     for group in subdirs(os.path.join(MUSIC, "Backup")):
-        rows = load_map(group)
-        known = set(rows.values())
         list_path = os.path.join(STATE, "upgrades", f"{group}.txt")
         map_path = os.path.join(STATE, "upgrades", f"{group}.map.tsv")
         lines = open(list_path, encoding="utf-8").read().splitlines() if os.path.exists(list_path) else []
-        added = skipped = 0
+        # A row past the end of the list belongs to a song that was never searched
+        # (older versions wrote the map first, and a run can be interrupted).
+        known = {stem for n, stem in load_map(group).items() if n <= len(lines)}
+        new_rows = []
+        skipped = 0
         for src in audio_files(os.path.join(MUSIC, "Backup", group)):
             stem = os.path.splitext(os.path.basename(src))[0]
             if stem in known:
@@ -136,15 +138,15 @@ def plan_upgrades(args):
             # Must beat the original: 320 for a 256 kbps file, otherwise at least 256.
             need = 320 if p["kbps"] >= 256 else 256
             lines.append(f's:"{", ".join(fields)}"  "br>={need}"')
-            n = len(lines)
-            rows[n] = stem
-            with open(map_path, "a", encoding="utf-8") as m:
-                m.write(f"{n}\t{stem}\t{p['kbps']}\n")
-            added += 1
+            new_rows.append(f"{len(lines)}\t{stem}\t{p['kbps']}\n")
+        # The list first: a run that dies before the map is written searches those
+        # songs again under new numbers. The other order would never search them.
         with open(list_path + ".tmp", "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + ("\n" if lines else ""))
         os.replace(list_path + ".tmp", list_path)
-        print(f"{group}: {added} new, {len(lines)} in list, {skipped} already {UPGRADE_KEEP_KBPS}+ kbps or lossless")
+        with open(map_path, "a", encoding="utf-8") as m:
+            m.writelines(new_rows)
+        print(f"{group}: {len(new_rows)} new, {len(lines)} in list, {skipped} already {UPGRADE_KEEP_KBPS}+ kbps or lossless")
 
 
 def upgrade_for(group, stem):
