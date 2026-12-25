@@ -868,7 +868,8 @@ def line_problem(line: str) -> str:
     wide = line.expandtabs(8).rstrip()
     if len(wide) > MAX_DIFF_LINE or len(wide) - len(wide.lstrip()) > MAX_INDENT:
         return f"is over {MAX_DIFF_LINE} columns, or indented over {MAX_INDENT}"
-    if re.search(r"\t| {3}", line.strip()):
+    # Tailscale's own formatting lines values up with a few spaces.
+    if re.search(r"\t| {9}", line.strip()):
         return "has a gap in it that could push text out of view"
     if "\\" in line:
         return "has a backslash escape, which hides what it stands for"

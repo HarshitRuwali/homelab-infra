@@ -710,6 +710,8 @@ check(stored.exists() and stored.stat().st_mode & 0o777 == 0o600, "the proposal 
 rc, _ = w.act("tailnet-apply", pid)
 check(rc == 4 and not w.tailnet.wrote(), "tailnet-apply without approval writes nothing, rc=%s" % rc)
 
+rc, _ = propose(World(), NEW_POLICY.replace('{"src": ["tag:a"], "dst": ["tag:gpu"]', '{"src":    ["tag:a"], "dst":    ["tag:gpu"]'))
+check(rc == 0, "values lined up the way Tailscale formats them are accepted, rc=%s" % rc)
 for label, text, code in (
         ("empty", "", 2), ("unchanged", POLICY, 2), ("not UTF-8", b"\xff\xfe", 2),
         ("over 256 KiB", "x" * (256 * 1024 + 1), 2),

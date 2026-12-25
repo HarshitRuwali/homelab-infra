@@ -115,8 +115,8 @@ The approval message in Homelab Urgent holds the whole diff, so the owner approv
 the exact text. For that reason `tailnet-propose` refuses what a reader could miss:
 
 - more than 250 diff lines or 12000 characters
-- a new line that is over 160 columns, indented over 40, has a gap of three or more
-  spaces or a tab inside it, has a backslash, or is not plain ASCII
+- a new line that is over 160 columns, indented over 40, has a gap of more than
+  eight spaces or a tab inside it, has a backslash, or is not plain ASCII
 - a change to a block comment (`/* */`), which can switch rules on or off far from
   the lines the diff shows; use `//`
 
