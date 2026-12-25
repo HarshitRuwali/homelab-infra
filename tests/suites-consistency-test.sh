@@ -4,7 +4,8 @@
 # Every *.sh and *.py under a tests/ directory (and .github/scripts/*-test.sh)
 # has to be a row in tests/suites.tsv or an entry, with a reason, in
 # tests/suites-allowlist.tsv. The reverse holds too: a row or an allowlist entry
-# naming a file that is gone fails, and so does a malformed row.
+# naming a file that is gone fails, and so does a malformed row. The runner's own
+# argument errors are checked here too.
 #
 #   tests/suites-consistency-test.sh
 #
@@ -58,6 +59,12 @@ while IFS= read -r f; do
 done < <(find . \( -path ./memory -o -path ./.git -o -path ./.claude -o -name node_modules -o -name __pycache__ \) -prune -o \
   -type f \( -path '*/tests/*.sh' -o -path '*/tests/*.py' -o -path './.github/scripts/*-test.sh' \) -print | sort)
 ((found > 0)) && ok || no "found no test files at all: the discovery patterns are broken"
+
+# --- run.sh: an option without its value is an error, not an endless loop -----
+for opt in --tier --module --needs --jobs -j --timeout --keep-logs; do
+  out="$(ulimit -v 2000000; timeout 10 tests/run.sh --list "$opt" 2>&1)"; rc=$?
+  [[ "$rc" == 2 && "$out" == *"$opt needs a value"* ]] && ok || no "tests/run.sh $opt without a value: exit $rc, want 2 and a message"
+done
 
 printf '%d checks passed, %d failed (%d table rows, %d test-shaped files found)\n' "$PASS" "$FAIL" "$rows" "$found"
 ((FAIL == 0))
