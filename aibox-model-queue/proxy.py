@@ -143,8 +143,8 @@ def _clean_schema(node) -> int:
         if key in node:
             dropped += _clean_schema(node[key])
     for key in _SUB_LIST:
-        for sub in node.get(key) or ():
-            dropped += _clean_schema(sub)
+        if isinstance(node.get(key), list):  # anything else is not ours to judge: the upstream answers
+            dropped += _clean_schema(node[key])
     for key in _SUB_MAP:
         sub = node.get(key)
         if isinstance(sub, dict):
@@ -160,7 +160,8 @@ def clean_tool_schemas(data: dict) -> int:
     ``properties`` key LM Studio's request validator required (no-argument tools often omit
     it; harmless on llama-server)."""
     fixed = 0
-    for tool in data.get("tools") or ():
+    tools = data.get("tools")
+    for tool in tools if isinstance(tools, list) else ():
         fn = tool.get("function") if isinstance(tool, dict) else None
         if not isinstance(fn, dict):
             continue
@@ -182,7 +183,8 @@ def translate_reasoning(data: dict) -> bool:
     r = data.get("reasoning")
     if not isinstance(r, dict):
         return False
-    if r.get("enabled") is False or str(r.get("effort", "")).strip().lower() == "none":
+    effort = r.get("effort")  # null means unspecified
+    if r.get("enabled") is False or (isinstance(effort, str) and effort.strip().lower() == "none"):
         data["reasoning_effort"] = "none"
         return True
     return False
@@ -215,6 +217,7 @@ class ModelGate:
 
     async def acquire(self, model: str) -> None:
         ticket = next(self._tickets)
+        admitted = False
         async with self._cond:
             self._waiters.append((ticket, model))
             try:
@@ -227,11 +230,16 @@ class ModelGate:
                         self._cond.wait_for(lambda: self._admissible(ticket, model)),
                         timeout=ACQUIRE_TIMEOUT,
                     )
+                admitted = True
             finally:
                 try:
                     self._waiters.remove((ticket, model))
                 except ValueError:
                     pass
+                if not admitted:
+                    # Timed out or cancelled: whoever queued behind this one may
+                    # join the running batch now, without waiting for a release.
+                    self._cond.notify_all()
             if self.current != model:
                 log.info("switching box to %s", model)
             self.current = model

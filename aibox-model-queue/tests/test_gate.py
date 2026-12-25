@@ -8,6 +8,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import proxy  # noqa: E402
 from proxy import ModelGate  # noqa: E402
 
 FAILS = []
@@ -72,9 +73,34 @@ async def t_fifo_fairness():
           f"queued B goes before a later A (got {order[:1]})")
 
 
+async def t_leaving_waiter_wakes_those_behind():
+    """When a B gives up, every A behind it joins the running A batch at once, not at the next release.
+
+    Two of them: Condition.wait itself wakes one waiter when it is cancelled (Python 3.13)."""
+    for how in ("cancelled", "timed out"):
+        gate = ModelGate()
+        await gate.acquire("A")
+        old, proxy.ACQUIRE_TIMEOUT = proxy.ACQUIRE_TIMEOUT, 0.05 if how == "timed out" else 30
+        b = asyncio.create_task(gate.acquire("B"))
+        await asyncio.sleep(0)             # B queues, with its own timeout
+        proxy.ACQUIRE_TIMEOUT = 30
+        late = [asyncio.create_task(gate.acquire("A")) for _ in range(2)]
+        await asyncio.sleep(0.01)
+        check(not any(t.done() for t in late), f"later As wait behind B ({how})")
+        if how == "cancelled":
+            b.cancel()
+        await asyncio.gather(b, return_exceptions=True)
+        await asyncio.wait(late, timeout=1)
+        check(all(t.done() for t in late) and gate.active == 3,
+              f"both join the batch once B is {how} (active={gate.active})")
+        for t in late:
+            t.cancel()
+        proxy.ACQUIRE_TIMEOUT = old
+
+
 async def main():
     for t in (t_same_model_is_concurrent, t_different_model_serializes,
-              t_no_downgrade, t_fifo_fairness):
+              t_no_downgrade, t_fifo_fairness, t_leaving_waiter_wakes_those_behind):
         await t()
     print()
     if FAILS:

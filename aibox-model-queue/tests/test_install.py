@@ -23,7 +23,8 @@ def check(cond, label):
 def run(home, env_extra, curl_ok_for=None):
     bindir = home / "bin"
     bindir.mkdir(exist_ok=True)
-    (bindir / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    (bindir / "systemctl").write_text(
+        '#!/bin/sh\ncase "$*" in *status*) echo "the unit log"; exit "${FAKE_STATUS_RC:-0}";; esac\nexit 0\n')
     # Fake sleep: records the call and returns at once, so the retry loop costs no wall time.
     (bindir / "sleep").write_text("#!/bin/sh\necho \"$*\" >> \"$HOME/sleeps.log\"\nexit 0\n")
     # Fake curl: answers 200 for the status URL unless the host is not in curl_ok_for.
@@ -91,7 +92,9 @@ with tempfile.TemporaryDirectory() as t:
 with tempfile.TemporaryDirectory() as t:
     home = pathlib.Path(t)
     seed_unit(home, "127.0.0.1,100.88.214.113", "8099")
-    r = run(home, {}, curl_ok_for=["127.0.0.1"])
+    # `systemctl status` exits 3 for a unit that is not running, as it is after a failed start.
+    r = run(home, {"FAKE_STATUS_RC": "3"}, curl_ok_for=["127.0.0.1"])
+    check("the unit log" in r.stderr, "the unit's status is shown")
     check(r.returncode == 1 and "100.88.214.113" in r.stderr,
           "a bound address that does not answer fails the install and is named")
     sleeps = (home / "sleeps.log").read_text().split()
