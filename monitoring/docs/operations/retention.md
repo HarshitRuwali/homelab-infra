@@ -108,8 +108,8 @@ box from 75% to 60% used.
 
 ## Loki retention for the tenant logs
 
-The firewall's filter log, Unbound's query log, `pfstats`, Suricata's alerts
-and the Proxmox firewall log record much of what the work VMs and the leased
+The firewall's filter log, Unbound's query log, `pfstats`, `leaseflow`, Suricata's
+alerts, the Proxmox firewall log and the recorder inside a leased VM record much of what the work VMs and the leased
 VMs did, though not all of it: the wiring page lists
 [what is not covered](https://harshitruwali.github.io/homelab-infra/security/wiring/#what-is-not-covered).
 For a leased VM they are the main record there is. An abuse report, a complaint

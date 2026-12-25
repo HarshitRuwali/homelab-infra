@@ -26,6 +26,8 @@ ansible/tests/er605-snmp-test.py	ansible	fast	none	python3 -I ansible/tests/er60
 ansible/tests/grafana-admin-user-test.py	ansible	fast	none	python3 -I ansible/tests/grafana-admin-user-test.py
 ansible/tests/image-registry-docs-test.py	ansible	fast	none	python3 -I ansible/tests/image-registry-docs-test.py
 ansible/tests/internet-probe-test.py	ansible	fast	none	python3 -I ansible/tests/internet-probe-test.py
+ansible/tests/lease-netlog-test.py	ansible	fast	none	python3 -I ansible/tests/lease-netlog-test.py
+ansible/tests/leaseflows-test.py	ansible	fast	none	python3 -I ansible/tests/leaseflows-test.py
 ansible/tests/mirror-usage-test.py	ansible	fast	none	python3 -I ansible/tests/mirror-usage-test.py
 ansible/tests/network-history-test.py	ansible	fast	none	python3 -I ansible/tests/network-history-test.py
 ansible/tests/opnsense-exporter-test.py	ansible	fast	none	python3 -I ansible/tests/opnsense-exporter-test.py
@@ -67,6 +69,7 @@ media/tests/walkman-test.sh	media	nightly	docker	cd media/tests && ./walkman-tes
 monitoring/tests/config-consistency-test.sh	monitoring	fast	none	bash monitoring/tests/config-consistency-test.sh
 monitoring/tests/alert-rules-test.py	monitoring	fast	none	python3 -I monitoring/tests/alert-rules-test.py
 proxmox/tests/docs-consistency-test.sh	proxmox	fast	none	bash proxmox/tests/docs-consistency-test.sh
+proxmox/tests/lease-netlog-setup-test.sh	proxmox	fast	none	bash proxmox/tests/lease-netlog-setup-test.sh
 proxmox/tests/pve-guest-test.sh	proxmox	fast	none	bash proxmox/tests/pve-guest-test.sh
 proxmox/tests/test_pve_guest.sh	proxmox	fast	root	bash proxmox/tests/test_pve_guest.sh
 vault-viewer/tests/docs-consistency-test.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/docs-consistency-test.sh

@@ -23,7 +23,7 @@ For how variable precedence works at all, see
 | `alloy_enable_process` | `false` | per-process metrics; **opt-in on cardinality grounds** |
 | `alloy_process_keep_regex` | see file | the per-process metric names kept where `alloy_enable_process` is on; empty keeps all. The default keeps what the Host processes dashboard reads |
 | `alloy_process_drop_memtypes` | `virtual\|swapped\|proportionalResident\|proportionalSwapped` | `memtype` values of `namedprocess_namegroup_memory_bytes` dropped; empty keeps all |
-| `alloy_syslog_listener_port` | `""` | empty means no listener; `5514` in `group_vars/central` for the firewall's syslog (Suricata, filter log, resolver log, `pfstats`; any other program name is stored as `job="firewall-other"`) |
+| `alloy_syslog_listener_port` | `""` | empty means no listener; `5514` in `group_vars/central` for the firewall's syslog (Suricata, filter log, resolver log, `pfstats`, `leaseflow`; any other program name is stored as `job="firewall-other"`) |
 | `alloy_router_syslog_port` | `""` | empty means no router listener; `514` in `group_vars/central` for the ER605's UDP syslog (`job="er605-syslog"`); a port below 1024 adds the `CAP_NET_BIND_SERVICE` drop-in `alloy.service.d/30-bind-low-port.conf`. Needs the next row |
 | `alloy_router_syslog_address` | `""` | the one IPv4 address the router listener binds; `10.10.0.129` (home-LAN leg) in `group_vars/central`. Required when the port is set; the role refuses empty, `0.0.0.0` and anything that is not an IPv4 address, so the port does not answer on the sandbox leg |
 | `alloy_router_syslog_format` | `rfc3164` | `rfc3164`, `rfc5424` or `raw` (experimental in Alloy: the role then adds `--stability.level=experimental`). A datagram that does not parse is dropped and counted in `loki_source_syslog_parsing_errors_total`; switch to `raw` if the router's lines do not parse |
@@ -110,7 +110,7 @@ under [Proxmox guest NIC names](#proxmox-guest-nic-names).
 **OPNsense, over syslog.** The firewall cannot run Alloy, so it sends syslog to
 the listener `alloy_syslog_listener_port` opens (central node only). Each
 stream's `job` is the sender's syslog program name when that is one of
-`suricata` (as before), `filterlog`, `unbound` and `pfstats`; a sender with any
+`suricata` (as before), `filterlog`, `unbound`, `pfstats` and `leaseflow`; a sender with any
 other program name gets `job="firewall-other"`. All carry `source="opnsense"`,
 `host="opnsense"` and `role="firewall"`. A `filterlog` line also gets `iface`
 and `action`, read from the fifth and seventh fields of its CSV, so one
@@ -663,6 +663,23 @@ Every variable is prefixed `bastion_`. The full table, with defaults and what
 each is for, is in `roles/bastion/README.md`; it is not repeated here. The
 Tailscale tag and the auth key lookup (`BASTION_TS_AUTHKEY`) are in
 `inventory/group_vars/bastions/main.yml`.
+
+## Lease connection records
+
+`roles/lease_netlog/defaults/main.yml`
+
+Set `lease_netlog_targets` and `lease_netlog_ignore_ssh_from` in `hosts.local.yml`,
+group `bastions`. What it collects is in
+[the security module's wiring page](https://harshitruwali.github.io/homelab-infra/security/wiring/#inside-a-leased-vm).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `lease_netlog_targets` | `[]` | one entry per leased VM: `guest` (its Proxmox name), `ssh_host` (a `Host` in the user's ssh config) and `addresses` (its own, LAN and tailnet); empty removes the collector |
+| `lease_netlog_user` | `bastion_admin_user`, else `admin` | who logs into the VMs; never root |
+| `lease_netlog_ignore_ssh_from` | `[]` | this host's addresses as the VMs see them; SSH logins from them are left out of the records |
+| `lease_netlog_interval` | `60` | seconds between two rounds, at least 30 |
+| `lease_netlog_home` | `/opt/lease-netlog` | program and settings |
+| `lease_netlog_textfile` | `{{ alloy_textfile_dir }}/lease-netlog.prom` | the last successful fetch per VM |
 
 ## Argus guard
 

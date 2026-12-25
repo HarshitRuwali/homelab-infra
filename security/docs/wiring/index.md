@@ -105,10 +105,10 @@ Every EVE event names the interface that saw it in its `in_iface` field, which
 is how Grafana tells the work segment from the lease segment.
 
 **What reaches Loki.** The syslog output carries **alerts only**
-(`"event_type":"alert"`). TLS server names, HTTP hosts and the rest of EVE's
-metadata are kept in the firewall's local `/var/log/suricata/eve.json` and are
-not in Loki. To see which server name a VM asked for, read that file on the
-firewall.
+(`"event_type":"alert"`). TLS and QUIC server names, HTTP hosts and the rest of
+EVE's metadata are kept in the firewall's local `/var/log/suricata/eve.json`.
+For the lease interface only, [leaseflows](#leaseflows) reads the names from that
+file and sends them to Loki. For another segment, read the file on the firewall.
 
 On OPNsense: **Services > Intrusion Detection > Administration**, enable
 `EVE syslog output`. Then point the firewall's remote syslog target at the
@@ -139,7 +139,7 @@ firewall sends ([section 3](#3-firewall-streams-and-flow-visibility)):
 loki.relabel "firewall_syslog" {
   rule {
     source_labels = ["__syslog_message_app_name"]
-    regex         = "^(suricata|filterlog|unbound|pfstats)$"
+    regex         = "^(suricata|filterlog|unbound|pfstats|leaseflow)$"
     target_label  = "job"
     replacement   = "$1"
   }
@@ -160,7 +160,7 @@ loki.source.syslog "firewall" {
 `host` and `role` are not decoration. The central collector's `loki.write`
 stamps everything it ships with its own identity, so without them every
 firewall line is stored as coming from the monitoring host itself. The syslog
-program name becomes `job` for the four programs the firewall runs, so Suricata
+program name becomes `job` for the five programs the firewall runs, so Suricata
 arrives as `job="suricata"`, the value every dashboard and rule already selects,
 and the others get their own. Any other program name keeps the listener's
 `job="firewall-other"`: the listener cannot tell who is connecting, and copying
@@ -224,6 +224,7 @@ section 2. The hypervisor adds one more stream of its own.
 | `filterlog` | firewall | pf's filter log: one CSV line per new flow that a logging pass rule lets through on `vtnet2` and `vtnet5`, and per block | `iface` (`vtnet0` to `vtnet5`), `action` (`pass` or `block`) |
 | `unbound` | firewall | the resolver's query and reply lines, plain DNS on port 53 only | |
 | `pfstats` | firewall | one logfmt line a minute: state table, limit hits, banned sources, interface counters | |
+| `leaseflow` | firewall | JSON lines for the leased VMs: bytes per destination, site names, and one run line a minute ([leaseflows](#leaseflows)) | |
 | `pve-firewall` | hypervisor `t7920` | what the Proxmox firewall dropped, at most one line a second per rule | `chain`, `vmid` |
 
 All carry `host="opnsense"` and `role="firewall"` except `pve-firewall`, which
@@ -343,6 +344,72 @@ service configd restart
 
 With the producer gone, `Firewall Stats Stopped` fires after about 10 minutes.
 
+### leaseflows
+
+The filter log says a leased VM opened a connection. `leaseflows.py` adds how
+much data went each way and the site name, for the lease interface (`vtnet5`)
+only. Every minute it reads what was appended to two files the firewall already
+writes, the NetFlow records in `/var/log/flowd.log` and Suricata's `eve.json`,
+and logs JSON lines as the syslog program `leaseflow`:
+
+```json
+{"t":"flow","vm":"10.10.90.10","peer":"192.0.2.10","proto":"tcp","port":443,"side":"peer","name":"example.org","up":1753,"down":6252,"up_pkts":11,"down_pkts":11,"records":2}
+{"t":"site","vm":"10.10.90.10","name":"example.org","peer":"192.0.2.10","port":443,"via":"tls","n":1}
+{"t":"run","flowd_age":2,"eve_age":0,"records":2622,"flows":1,"sites":1,"flows_cut":0,"sites_cut":0}
+```
+
+`up` is what the VM sent, in bytes. The run line is written every minute, traffic
+or not, and is what `tenant-lease-traffic-log-stopped` watches. When `flowd.log` or
+`eve.json` has not grown for 30 minutes it is a `stale` line instead, so a dead
+NetFlow export or Suricata raises the same alert. At most 400 lines
+of each kind are written per run, largest first; the remaining flows are summed
+under the peer `other`, and `flows_cut` and `sites_cut` count what was left out.
+NetFlow reports a connection when it ends, or every 30 minutes while it lasts, so
+a long download arrives late and in pieces.
+
+| File in `security/opnsense/leaseflows/` | Goes to | What it is |
+|---|---|---|
+| `leaseflows.py` | `/usr/local/sbin/leaseflows.py` | the script; its position in the two files is in `/var/db/leaseflows` |
+| `actions_leaseflows.conf` | `/usr/local/opnsense/service/conf/actions.d/` | the configd action `leaseflows run` |
+| `leaseflows.inc` | `/usr/local/etc/inc/plugins.inc.d/` | registers `leaseflow` as a syslog program |
+| `add-leaseflows-cron.php` | run by the installer | the every-minute cron job |
+| `log-settings.php` | run by the installer | the two settings below |
+
+Copy the directory to the firewall and, as root there, run `sh install.sh` (a dry
+run) and then `sh install.sh --apply`. It changes two OPNsense settings, which
+`php log-settings.php` prints without saving:
+
+- the remote syslog destination that carries `pfstats` also forwards `leaseflow`;
+- Suricata logs the TLS fields subject, issuer and SNI, and QUIC. Without SNI a
+  TLS 1.3 connection is logged with no name. Suricata has one such setting for
+  every interface, so the names of the other segments are then in the local
+  `eve.json` too. Nothing ships them.
+
+The second restarts Suricata. It listens on a copy of the traffic, so inspection
+stops for some seconds and no connection does; the script refuses when Suricata
+runs inline. `sh install.sh --uninstall --apply` removes the files and the cron
+job and puts both settings back. `LEASEFLOWS_STDOUT=1 leaseflows.py` prints the
+newest lines and changes nothing. `ansible/tests/leaseflows-test.py` runs it on
+fixture files.
+
+### Inside a leased VM
+
+Traffic in a leased VM's Tailscale tunnel can only be read where the tunnel ends,
+in the VM. `proxmox/lease-netlog-setup.sh` installs a recorder there that writes
+one journal line per connection opened and closed, and a login notice that says so.
+The VM cannot reach the homelab, so `ansible/roles/lease_netlog` on the admin jump
+host logs in once a minute, reads the new lines and writes them to its own journal
+as JSON, summed per peer and port:
+
+```logql
+{job="systemd-journal", unit="lease-netlog-collector.service"} |= "\"t\":\"conn\""
+```
+
+It records addresses, ports, times and bytes, not content, commands or logins. The
+leaseholder is root in the VM and could stop or fake it, so treat it as an addition
+to the firewall's records. `tenant-lease-recorder-quiet` fires when it goes silent
+while the VM runs.
+
 ### segflows
 
 A second firewall cron script, `security/opnsense/segflows/`, counts the
@@ -379,7 +446,8 @@ about probing should exclude `DPT=41641 `, `PROTO=UDP SPT=41641 ` and
 
 Beside the logs, OPNsense captures NetFlow on the work and lease interfaces to
 its own local collector, and the Insight reports in the OPNsense UI read from
-it. Nothing is wired for it: it is on the firewall and stays there. See
+it. The records stay on the firewall; [leaseflows](#leaseflows) and
+[segflows](#segflows) send summaries of them. See
 [NetFlow and Insight](../components/index.md#netflow-and-insight).
 
 ### What is not covered
@@ -396,7 +464,9 @@ quiet panel or rule as "nothing seen", not "nothing happened".
 - **Tunnels.** Traffic inside a tenant's own Tailscale tunnel, or through their
   exit node, appears as one flow to a Tailscale relay or peer, not as the inner
   destinations. The filter log and the flow records see that one flow, and
-  Suricata cannot inspect inside the tunnel.
+  Suricata cannot inspect inside the tunnel. The recorder
+  [inside a leased VM](#inside-a-leased-vm) covers that, as long as the leaseholder
+  leaves it running.
 - **The filter log.** It holds a new flow only when a pass rule with logging on
   lets it through, and blocks. Lines from a banned source are rate-limited at
   ingest, and the default deny on the WAN interface and the firewall's own
@@ -406,8 +476,10 @@ quiet panel or rule as "nothing seen", not "nothing happened".
   PVE writes at most one line a second per rule, so counts of lines understate
   the packets, and inbound flows to `--allow` ports are not logged on the
   hypervisor.
-- **Suricata.** Only alerts reach Loki; TLS server names and HTTP hosts stay in
-  the firewall's own `eve.json`.
+- **Suricata.** Only alerts reach Loki, plus the site names of the lease
+  interface through `leaseflow`; the names of the other segments stay in the
+  firewall's own `eve.json`. A connection with an encrypted or missing server name
+  has none.
 - **Between guests.** A flow between two guests on one bridge never crosses the
   firewall, so none of this sees it. The hypervisor's per-guest byte counts (the
   Guest Traffic dashboard) do.

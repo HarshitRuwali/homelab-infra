@@ -191,13 +191,15 @@ cscli decisions list
 cscli metrics
 ```
 
-The firewall's streams reach Loki. In Grafana Explore, `pfstats` arrives once a
-minute, so ten minutes should hold about ten lines (the Firewall Stats Stopped
-alert watches the same figure), and the filter log should have lines for the
+The firewall's streams reach Loki. In Grafana Explore, `pfstats` and the
+`leaseflow` run line arrive once a minute, so ten minutes should hold about ten of
+each (the Firewall Stats Stopped and Lease Traffic Log Stopped alerts watch the
+same figures), and the filter log should have lines for the
 work and lease interfaces:
 
 ```logql
 count_over_time({job="pfstats"} [10m])
+count_over_time({job="leaseflow"} |= "\"t\":\"run\"" [10m])
 sum by (iface) (count_over_time({job="filterlog", iface=~"vtnet(2|5)"} [10m]))
 ```
 

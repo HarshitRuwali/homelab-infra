@@ -14,7 +14,7 @@ Checks:
     a runbook and a summary, no `$` in a label (Grafana expands it as an
     environment variable), no backtick in an annotation (the Matrix message
     wraps the runbook in one), a Loki or Prometheus query and the shared A, B,
-    C data shape; only the dead-man rule alerts on no data
+    C data shape; only the two dead-man rules alert on no data
   * the LogQL expressions that were tested against the live Loki are present
     verbatim, the rules decided later (lease packet ceiling, lease Suricata
     split, exporter staleness, firewall not filtering, outbound-only probing,
@@ -106,6 +106,10 @@ SPEC = {
                                           "min by (host, vmid, guest) (fleet_pve_tenant_packet_limit_active)"),
     "tenant-guest-exporter-stale": ("warning", "5m", "gt", 1200, "OK",
                                     "time() - max by (host) (fleet_pve_guests_collection_timestamp_seconds)"),
+    "tenant-lease-traffic-log-stopped": ("warning", "5m", "lt", 5, "Alerting",
+                                         r'{job="leaseflow"} |= "\"t\":\"run\"" [10m]'),
+    "tenant-lease-recorder-quiet": ("warning", "10m", "gt", 900, "OK",
+                                    'fleet_pve_guest_nic_info{bridge="vmbr5"}'),
     "tenant-lease-suricata-alert": ("critical", "0m", "gt", 0, "OK",
                                     r'|~ "\"in_iface\":\"vtnet5\"" | json | alert_severity="1" [10m]'),
     "tenant-lease-suricata-alerts": ("warning", "0m", "gte", 3, "OK",
@@ -226,8 +230,8 @@ for r in tenant:
     if annotations.get("__dashboardUid__") != DASH_UID:
         fail(f"{where}: __dashboardUid__ must be {DASH_UID}")
 
-if no_data_alerting != ["tenant-pf-stats-stopped"]:
-    fail(f"only tenant-pf-stats-stopped may use noDataState: Alerting, found {no_data_alerting}")
+if no_data_alerting != ["tenant-pf-stats-stopped", "tenant-lease-traffic-log-stopped"]:
+    fail(f"only the two dead-man rules may use noDataState: Alerting, found {no_data_alerting}")
 
 exprs = {expr_of(r).strip() for r in tenant}
 for want in VERBATIM:
@@ -546,7 +550,7 @@ for needle in ("vtnet1", "vtnet5", "in_iface", "eve.json", "carries **alerts onl
                "logfmt", "NetFlow", "Insight", "## 3. Firewall streams and flow visibility"):
     if needle not in wiring:
         fail(f"security/docs/wiring/index.md no longer mentions {needle}")
-for stream in ("suricata", "filterlog", "unbound", "pfstats", "pve-firewall"):
+for stream in ("suricata", "filterlog", "unbound", "pfstats", "leaseflow", "pve-firewall"):
     if not re.search(rf"^\| `{stream}` \|", wiring, re.M):
         fail(f"wiring/index.md has no table row for the {stream} stream")
 for iface, segment in (("vtnet1", "lan"), ("vtnet2", "tenants"), ("vtnet3", "DMZ"), ("vtnet4", "LAB"), ("vtnet5", "lease")):
@@ -558,7 +562,7 @@ alloy_template = read(ROOT / "ansible" / "roles" / "alloy_collector" / "template
 for var in sorted(set(re.findall(r"\balloy_(?:syslog|pve)_[a-z0-9_]+", wiring))):
     if not re.search(rf"^#?\s*{var}:", alloy_defaults, re.M):
         fail(f"wiring/index.md names {var}, which roles/alloy_collector/defaults/main.yml does not define")
-for needle in ('job = "firewall-other"', "suricata|filterlog|unbound|pfstats"):
+for needle in ('job = "firewall-other"', "suricata|filterlog|unbound|pfstats|leaseflow"):
     if needle not in wiring or needle not in alloy_template:
         fail(f"wiring/index.md and the Alloy template no longer agree on {needle}")
 

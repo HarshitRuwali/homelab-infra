@@ -1,0 +1,7 @@
+{{ {
+  'targets': lease_netlog_targets,
+  'ignore_ssh_from': lease_netlog_ignore_ssh_from,
+  'interval': lease_netlog_interval | int,
+  'state_file': '/var/lib/lease-netlog/state.json',
+  'textfile': lease_netlog_textfile,
+} | to_nice_json }}

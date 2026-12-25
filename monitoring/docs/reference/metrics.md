@@ -170,6 +170,16 @@ rate(node_network_receive_bytes_total{device=~"(tap|veth)[0-9]+i[0-9]+"}[5m])
     [Guest Traffic](../monitoring/dashboards.md#guest-traffic) swaps the two;
     do the same in your own queries.
 
+## Lease connection records
+
+Written on the admin jump host by `roles/lease_netlog` after each round (one a
+minute). The records themselves are in Loki:
+[inside a leased VM](https://harshitruwali.github.io/homelab-infra/security/wiring/#inside-a-leased-vm).
+
+| Metric | Meaning |
+|---|---|
+| `fleet_lease_netlog_last_success_timestamp_seconds` | Unix time of the last fetch that brought a connection record from a leased VM, labelled `guest`; `0` is never. The fetch's own login is one, so a working recorder never stays silent. Its age grows while the VM is switched off, so join it with the VM's tap device, as `tenant-lease-recorder-quiet` does |
+
 ## GPU telemetry
 
 Scraped from the standalone `nvidia_gpu_exporter` service (see
