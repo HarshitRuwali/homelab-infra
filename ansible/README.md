@@ -98,6 +98,7 @@ tests/                         consistency and property checks, run by hand; see
 | `desk-appliance.yml` | the `desk_appliances` baseline: X11 autologin desktop, audio, serial, Bluetooth adapter quirks, Docker, security updates; not part of `site.yml` |
 | `tailscale-node.yml` | the `tailscale_nodes` baseline: Tailscale installed, the host joined under a tag, local services published with `tailscale serve`; not part of `site.yml` |
 | `bastion.yml` | the admin jump host (the `bastions` group): packages and collections, login keys, routes to the segments behind OPNsense, a host firewall with a timed revert, then the tailnet join under `tag:bastion`; not part of `site.yml`; see [the bastion guide](docs/fleet/bastion.md) |
+| `lease-netlog.yml` | the network connection records of the leased VMs, fetched from the bastion; inert unless `lease_netlog_targets` is set; not part of `site.yml` |
 | `ssh-hardening.yml` | the `ssh_hardened` group: keys only, no password logins, no agent forwarding, verbose auth logs, as one validated sshd drop-in; not fleet-wide, not part of `site.yml` |
 | `argus-guard.yml` | Argus's action limits on the bastion: the `argus` user without sudo, `/usr/local/sbin/argus-act` as its only privileged command, the approval flow; not part of `site.yml`; see [the Argus guide](docs/fleet/argus-guard.md) |
 | `admin-keys.yml` | one key per host group, generated on the bastion and authorized on that group's hosts next to the existing keys, pinned with `from=` and `restrict`; not part of `site.yml` |
@@ -132,6 +133,7 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `bastion` | the admin jump host: packages, routes, nftables firewall with a timed revert, ssh config; see `roles/bastion/README.md` |
 | `admin_keys` | per-group ed25519 keys on the bastion and their `from=`-pinned authorization on the fleet; see `roles/admin_keys/README.md` |
 | `argus_guard` | the infra agent's own user and `argus-act`, the one root-owned command it may run; see `roles/argus_guard/README.md` |
+| `lease_netlog` | collector on the bastion for the connection records that `proxmox/lease-netlog-setup.sh` keeps in a leased VM |
 | `sshd_hardening` | one validated sshd drop-in (keys only, no passwords); see `roles/sshd_hardening/README.md` |
 
 ## Inventory

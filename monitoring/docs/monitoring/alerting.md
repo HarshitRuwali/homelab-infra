@@ -189,6 +189,8 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `tenant-guest-egress-high` | warning | 0m | a guest on the tenant or lease bridges (`vmbr2`, `vmbr5`) averaged over **10 MB/s** sent for 15 min; the lease cap is 12.5 MB/s |
     | `tenant-smtp-dropped-counter` | critical | 0m | the Proxmox firewall's `smtp` rule dropped packets in the last 10 min (the exact counter behind `tenant-smtp-attempt`) |
     | `tenant-guest-exporter-stale` | warning | 5m | the Proxmox guest exporter has not completed a run for over 20 min; a failed read keeps the old file, so its age is how a failure shows |
+    | `tenant-lease-traffic-log-stopped` | warning | 5m | fewer than 5 `leaseflow` run lines in 10 min, **and no data also fires**: data per destination and site names are being lost |
+    | `tenant-lease-recorder-quiet` | warning | 10m | the connection records inside a leased VM have not been fetched for over 15 min while the VM is running; its user may have stopped the recorder |
 
 ## Rule structure
 
@@ -440,6 +442,8 @@ module's [wiring page](https://harshitruwali.github.io/homelab-infra/security/wi
 | `{job="unbound"}` | the resolver's query and reply lines, plain DNS on port 53 only | the NXDOMAIN rule |
 | `{job="suricata"}` | EVE alerts; `in_iface` says which interface saw it | the two Suricata rules |
 | `{job="pve-firewall"}` | what the Proxmox firewall dropped, with `chain` and `vmid` labels, at most one line a second per rule | the SMTP and private-address rules |
+| `{job="leaseflow"}` | bytes per destination and site names of the leased VMs, and a run line every minute; the producer is in [`security/opnsense/leaseflows/`](https://harshitruwali.github.io/homelab-infra/security/wiring/#leaseflows) | the lease traffic log rule |
+| `fleet_lease_netlog_*` | when the [records inside a leased VM](../reference/metrics.md#lease-connection-records) were last fetched | the recorder rule |
 | `fleet_pve_*` | Prometheus series from `roles/pve_guest_metrics`, listed in the [metrics catalogue](../reference/metrics.md#proxmox-guest-nics) | the conntrack, egress, SMTP counter, packet limit and exporter staleness rules |
 
 !!! info "Routed by severity, not to the security room"
@@ -451,13 +455,14 @@ module's [wiring page](https://harshitruwali.github.io/homelab-infra/security/wi
     static `host` (`opnsense` or `t7920`) and the message reads "... on
     opnsense".
 
-!!! warning "`tenant-pf-stats-stopped` is the only rule that alerts on no data"
+!!! warning "Only the two dead-man rules alert on no data"
     Every other rule here reads **nothing** in the healthy case: no SMTP
     attempt, no probing and no alert all return an empty result, which is
-    `noDataState: OK`. The dead-man rule inverts that, because an empty
-    `pfstats` window is how a broken sender, syslog path or Loki looks, and
-    in that state the state table, limit and ban rules would all report
-    healthy.
+    `noDataState: OK`. `tenant-pf-stats-stopped` and
+    `tenant-lease-traffic-log-stopped` invert that, because an empty window of a
+    line that is written every minute is how a broken sender, syslog path or
+    Loki looks. Without `pfstats` the state table, limit and ban rules would
+    all report healthy.
 
 **Counters reset.** `src_limit_hits`, `state_limit_hits` and the interface
 counters are cumulative since the firewall booted. Every rule that reads one
@@ -534,7 +539,8 @@ over TLS (TCP 853) is blocked on the lease segment only, DNS over QUIC (UDP 853)
 is being blocked there, and DNS over HTTPS, or DNS inside a tenant's own
 Tailscale tunnel, is not visible. Traffic inside a tenant's Tailscale tunnel, or
 through their exit node, is one flow to a Tailscale relay or peer, not the inner
-destinations. A quiet rule is not proof of a quiet VM; see
+destinations; the recorder inside a leased VM sees those, unless its user stops
+it. A quiet rule is not proof of a quiet VM; see
 [what is not covered](https://harshitruwali.github.io/homelab-infra/security/wiring/#what-is-not-covered).
 
 **Loki expressions use a single-capture regexp, not `| logfmt`.** On a `pfstats`

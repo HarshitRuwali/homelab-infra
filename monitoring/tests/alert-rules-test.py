@@ -668,13 +668,13 @@ def rule_files_deployed():
 def no_data_policy():
     """rules-backup.yaml and rules-storage.yaml state that every rule uses
     noDataState: OK (only some hosts export those series). The one rule that does
-    not is the dead-man's switch on the pf stats line."""
+    not are the dead-man's switches on the pf stats line and the lease traffic log."""
     v = []
     for fname, _, r in RULES:
         if fname in ("rules-backup.yaml", "rules-storage.yaml") and r["noDataState"] != "OK":
             v.append(f"{r['uid']}: noDataState {r['noDataState']}")
     non_ok = {r["uid"] for _, _, r in RULES if r["noDataState"] != "OK"}
-    if non_ok != {"tenant-pf-stats-stopped"}:
+    if non_ok != {"tenant-pf-stats-stopped", "tenant-lease-traffic-log-stopped"}:
         v.append(f"rules that do not use noDataState OK: {sorted(non_ok)}")
     return v
 

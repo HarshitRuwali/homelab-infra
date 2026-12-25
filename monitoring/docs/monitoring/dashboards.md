@@ -411,9 +411,9 @@ a signature all work.
 
 `uid: tenant-activity`: what the work VMs (`vtnet2`, 10.10.60.0/24) and the
 leased VMs (`vtnet5`, 10.10.90.0/24) are doing. From Loki it reads the
-firewall's filter log and `pfstats` line, Unbound's query log, Suricata's alerts
-and the Proxmox firewall's drops; from Prometheus, the hypervisor's view of each
-guest NIC. Each rule in `rules-tenant.yaml` opens one of its panels; the rules
+firewall's filter log, `pfstats` line and `leaseflow` lines, Unbound's query log, Suricata's alerts
+the Proxmox firewall's drops and the connection records from inside the leased
+VMs; from Prometheus, the hypervisor's view of each guest NIC. Each rule in `rules-tenant.yaml` opens one of its panels; the rules
 are in [Alerting](alerting.md#tenant-and-lease-alerts). It shows what the
 firewall and the hypervisor saw, which is not everything a tenant did: see
 [what is not covered](https://harshitruwali.github.io/homelab-infra/security/wiring/#what-is-not-covered).
@@ -444,12 +444,21 @@ firewall and the hypervisor saw, which is not everything a tenant did: see
 | Blocked Attempts by Chain and VM | the same per chain and guest `vmid`, over the range; for an IN chain the `vmid` is the receiver |
 | Proxmox Firewall Drops by Rule | the exact counter behind those log lines (`smtp`, `private`, `private_in`, summed over IPv4 and IPv6), over the preceding 15 minutes |
 | Recent Flows | the newest filter log lines, passes and blocks |
+| Data Sent by Destination | bytes each leased VM sent, per destination, port and site name, from the firewall's NetFlow records |
+| Data Received by Destination | the same for what it received |
+| Sites Contacted | the TLS, QUIC and HTTP site names the leased VMs asked for |
+| Connections inside the VM | what the recorder inside each leased VM saw, its Tailscale tunnel included |
+| Tailscale Data inside the VM | bytes sent to each tailnet peer, from the same recorder |
+| VM Recorder Age | seconds since a running leased VM's records were last fetched, with the 900 s alert line |
+| Lease Traffic Log Runs | runs of the firewall's `leaseflows` script per 10 minutes; about 10 is healthy |
+| Records from inside the VM | the newest lines from the recorder's collector |
 
 Two pickers. **Segment** (work `vtnet2`, lease `vtnet5`, or both) drives the
 firewall panels: new flows, destinations, flows by VM, Suricata and Recent
 Flows. It does not drive the DNS, Proxmox firewall, packet rate or per-guest
 panels, because those are keyed by client address, chain or guest, not by
-firewall interface. **Guest** narrows Egress per Guest.
+firewall interface. The panels below Recent Flows cover the leased VMs only and
+follow neither picker. **Guest** narrows Egress per Guest.
 
 !!! info "The source address is the VM, before NAT"
     The filter log records the address a VM used, so a row in Flows by VM

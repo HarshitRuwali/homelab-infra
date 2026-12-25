@@ -1,6 +1,6 @@
 {
   "annotations": {"list": [{"builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"}, "enable": true, "hide": true, "iconColor": "rgba(0, 211, 255, 1)", "name": "Annotations & Alerts", "type": "dashboard"}]},
-  "description": "What the work VMs (vtnet2, 10.10.60.0/24) and the leased VMs (vtnet5, 10.10.90.0/24) are doing, from the firewall's filter log, state counters, resolver log and Suricata alerts in Loki, and from the hypervisor's view of each guest. The alerts in rules-tenant.yaml each point at a panel here. Wiring, and what these logs do not cover: security/docs/wiring, section 3.",
+  "description": "What the work VMs (vtnet2, 10.10.60.0/24) and the leased VMs (vtnet5, 10.10.90.0/24) are doing, from the firewall's filter log, state counters, resolver log and Suricata alerts in Loki, and from the hypervisor's view of each guest. For the leased VMs also data per destination, site names and the connections recorded inside the VM. The alerts in rules-tenant.yaml each point at a panel here. Wiring, and what these logs do not cover: security/docs/wiring, section 3.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -275,6 +275,98 @@
       "title": "Recent Flows",
       "type": "logs",
       "id": 20
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "Where the leased VMs sent the most data in the range, bytes per destination, port and site. From the firewall's NetFlow records, lease segment only: a connection is counted when it ends, or every 30 minutes while it lasts. The site is the name the VM's client asked for, empty when the connection named none. A tunnel is one row to a relay or peer. A large upload to one address that is not a service you know is what copying data out looks like.",
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": [{"matcher": {"id": "byName", "options": "Sent"}, "properties": [{"id": "unit", "value": "bytes"}]}]},
+      "gridPos": {"h": 10, "w": 12, "x": 0, "y": 73},
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Sent"}]},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(25, sum by (vm, name, peer, port, proto) (sum_over_time({job=\"leaseflow\"} |= \"\\\"t\\\":\\\"flow\\\"\" | json vm=\"vm\", peer=\"peer\", name=\"name\", port=\"port\", proto=\"proto\", up=\"up\" | unwrap up | __error__=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
+      "title": "Data Sent by Destination",
+      "type": "table",
+      "transformations": [{"id": "labelsToFields", "options": {"mode": "columns"}}, {"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"vm": 0, "name": 1, "peer": 2, "port": 3, "proto": 4, "Value": 5}, "renameByName": {"vm": "VM", "name": "Site", "peer": "Destination", "port": "Port", "proto": "Proto", "Value": "Sent"}}}],
+      "id": 25
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "Where the leased VMs received the most data from in the range. From the firewall's NetFlow records, lease segment only: a connection is counted when it ends, or every 30 minutes while it lasts. The site is the name the VM's client asked for, empty when the connection named none. A tunnel is one row to a relay or peer.",
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": [{"matcher": {"id": "byName", "options": "Received"}, "properties": [{"id": "unit", "value": "bytes"}]}]},
+      "gridPos": {"h": 10, "w": 12, "x": 12, "y": 73},
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Received"}]},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(25, sum by (vm, name, peer, port, proto) (sum_over_time({job=\"leaseflow\"} |= \"\\\"t\\\":\\\"flow\\\"\" | json vm=\"vm\", peer=\"peer\", name=\"name\", port=\"port\", proto=\"proto\", down=\"down\" | unwrap down | __error__=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
+      "title": "Data Received by Destination",
+      "type": "table",
+      "transformations": [{"id": "labelsToFields", "options": {"mode": "columns"}}, {"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"vm": 0, "name": 1, "peer": 2, "port": 3, "proto": 4, "Value": 5}, "renameByName": {"vm": "VM", "name": "Site", "peer": "Destination", "port": "Port", "proto": "Proto", "Value": "Received"}}}],
+      "id": 26
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "The site names the leased VMs' connections asked for in the range, most connections first, as Suricata read them on the lease interface: the server name of a TLS or QUIC connection, the host of a plain HTTP one. The client chooses the name, so it is a claim. A connection with an encrypted or missing server name, and one inside a tunnel, is not here.",
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": []},
+      "gridPos": {"h": 10, "w": 8, "x": 0, "y": 83},
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Connections"}]},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(50, sum by (vm, name, via) (sum_over_time({job=\"leaseflow\"} |= \"\\\"t\\\":\\\"site\\\"\" | json vm=\"vm\", name=\"name\", via=\"via\", n=\"n\" | unwrap n | __error__=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
+      "title": "Sites Contacted",
+      "type": "table",
+      "transformations": [{"id": "labelsToFields", "options": {"mode": "columns"}}, {"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"vm": 0, "name": 1, "via": 2, "Value": 3}, "renameByName": {"vm": "VM", "name": "Site", "via": "Seen in", "Value": "Connections"}}}],
+      "id": 27
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "What the recorder inside each leased VM saw, most connections opened first, with the traffic of its Tailscale tunnel, which the firewall sees only as one flow. Direction is who opened it: in, out, or fwd for traffic the VM passes on, such as its containers. Network tailnet is the tunnel. The leaseholder is root in the VM and could stop or fake these records; compare with the firewall's panels. The collector's own SSH logins are left out.",
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": []},
+      "gridPos": {"h": 10, "w": 16, "x": 8, "y": 83},
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Opened"}]},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(25, sum by (guest, dir, net, peer, port, proto) (sum_over_time({job=\"systemd-journal\", unit=\"lease-netlog-collector.service\"} |= \"\\\"t\\\":\\\"conn\\\"\" | json guest=\"guest\", dir=\"dir\", net=\"net\", peer=\"peer\", port=\"port\", proto=\"proto\", v=\"opened\" | unwrap v | __error__=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
+      "title": "Connections inside the VM",
+      "type": "table",
+      "transformations": [{"id": "labelsToFields", "options": {"mode": "columns"}}, {"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"guest": 0, "dir": 1, "net": 2, "peer": 3, "port": 4, "proto": 5, "Value": 6}, "renameByName": {"guest": "VM", "dir": "Direction", "net": "Network", "peer": "Peer", "port": "Port", "proto": "Proto", "Value": "Opened"}}}],
+      "id": 28
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "Bytes the leased VMs sent to each tailnet peer, from the recorder inside the VM, counted when a connection closes. The peer is a tailnet address; the port is the one that was connected to.",
+      "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": [{"matcher": {"id": "byName", "options": "Sent"}, "properties": [{"id": "unit", "value": "bytes"}]}]},
+      "gridPos": {"h": 10, "w": 8, "x": 0, "y": 93},
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Sent"}]},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(25, sum by (guest, dir, net, peer, port, proto) (sum_over_time({job=\"systemd-journal\", unit=\"lease-netlog-collector.service\"} |= \"\\\"t\\\":\\\"conn\\\"\" | json guest=\"guest\", dir=\"dir\", net=\"net\", peer=\"peer\", port=\"port\", proto=\"proto\", v=\"up\" | net=\"tailnet\" | unwrap v | __error__=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
+      "title": "Tailscale Data inside the VM",
+      "type": "table",
+      "transformations": [{"id": "labelsToFields", "options": {"mode": "columns"}}, {"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"guest": 0, "dir": 1, "net": 2, "peer": 3, "port": 4, "proto": 5, "Value": 6}, "renameByName": {"guest": "VM", "dir": "Direction", "net": "Network", "peer": "Peer", "port": "Port", "proto": "Proto", "Value": "Sent"}}}],
+      "id": 29
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Seconds since the connection records of each running leased VM were last fetched. The rule Lease VM Recorder Quiet fires above 900 for 10 minutes. A VM that is switched off has no line.",
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 900}]}, "custom": {"thresholdsStyle": {"mode": "dashed"}}}, "overrides": []},
+      "gridPos": {"h": 10, "w": 8, "x": 8, "y": 93},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "max by (guest) (time() - fleet_lease_netlog_last_success_timestamp_seconds) and on (guest) count by (guest) (node_network_receive_bytes_total{device=~\"tap[0-9]+i[0-9]+\"} * on (host, device) group_left (guest) fleet_pve_guest_nic_info{bridge=\"vmbr5\"})", "refId": "A", "editorMode": "code", "legendFormat": "{{guest}}"}],
+      "title": "VM Recorder Age",
+      "type": "timeseries",
+      "id": 30
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "Runs per 10 minutes of the firewall script that writes the lease traffic lines; about 10 is healthy. It writes one run line a minute also when no lease is on. The rule Lease Traffic Log Stopped fires below 5.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 5}]}, "custom": {"thresholdsStyle": {"mode": "dashed"}}}, "overrides": []},
+      "gridPos": {"h": 10, "w": 8, "x": 16, "y": 93},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(count_over_time({job=\"leaseflow\"} |= \"\\\"t\\\":\\\"run\\\"\" [10m]))", "refId": "A", "queryType": "range", "legendFormat": "runs"}],
+      "title": "Lease Traffic Log Runs",
+      "type": "timeseries",
+      "id": 31
+    },
+    {
+      "datasource": {"type": "loki", "uid": "loki"},
+      "description": "The newest records from inside the leased VMs, one JSON line per peer and minute, and a state line when a VM starts or stops answering.",
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 103},
+      "options": {"dedupStrategy": "none", "enableLogDetails": true, "prettifyLogMessage": false, "showCommonLabels": false, "showLabels": false, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": true},
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "{job=\"systemd-journal\", unit=\"lease-netlog-collector.service\"} |= \"\\\"guest\\\":\"", "refId": "A", "queryType": "range"}],
+      "title": "Records from inside the VM",
+      "type": "logs",
+      "id": 32
     }
   ],
   "refresh": "1m",

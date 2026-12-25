@@ -29,6 +29,7 @@ A reference list. For what a playbook or a role *is*, see
 | `image-registry.yml` | `image_registries` | the registry container, only when its configuration changed; during a garbage collection | the private container image registry; not part of `site.yml` |
 | `bastion.yml` | `bastions` | nothing on a rerun; a firewall change is loaded with a timed auto-revert, and `netplan apply` on a route change | the admin jump host, step by step in [the bastion guide](../fleet/bastion.md); not part of `site.yml` |
 | `argus-guard.yml` | `bastions` | nothing | the `argus` user, `/usr/local/sbin/argus-act` and its policy, the sudoers entry for it; the gateway unit only when asked for, never started; see [Argus's action limits](../fleet/argus-guard.md); not part of `site.yml` |
+| `lease-netlog.yml` | `bastions` | `lease-netlog-collector`, if its script, settings or unit changed | the network connection records of the leased VMs, fetched over SSH; inert unless `lease_netlog_targets` is set; not part of `site.yml` |
 | `ssh-hardening.yml` | `ssh_hardened`, one host at a time | `sshd` (reload, only after `sshd -t` and `sshd -T` pass) | keys only, no passwords, no agent forwarding; not fleet-wide, not part of `site.yml` |
 | `admin-keys.yml` | `bastions`, then `admin_keys_targets` | nothing | per-group keys made on the bastion and authorized on the fleet next to the existing keys; `-e admin_keys_state=absent` removes them; not part of `site.yml` |
 | `force-updates.yml` | `monitored`, except `desk_appliances` | **services, via apt** | installing pending updates NOW; never reboots |
@@ -640,6 +641,18 @@ Urgent. Tagged per concern: `user`, `program`, `sudoers`, `gateway`. What it
 allows, the approval flow and the cutover of the Hermes gateway to `argus` are in
 [Argus's action limits](../fleet/argus-guard.md); variables in
 [Variables](variables.md#argus-guard).
+
+### `lease_netlog`
+
+Applied to the `bastions` group only. The service `lease-netlog-collector` logs
+into each VM of `lease_netlog_targets` once a minute, as `lease_netlog_user` with
+the ssh key that user already has, and reads the new journal lines of the recorder
+that `proxmox/lease-netlog-setup.sh` installed there. It prints them, summed per
+peer and port, to this host's journal, which Alloy ships, and writes
+`fleet_lease_netlog_last_success_timestamp_seconds` to the textfile directory. What
+the VM sends is treated as hostile: capped in size and time, and only parsed
+addresses and numbers are printed again. A VM that is switched off is normal.
+Variables: [Variables](variables.md#lease-connection-records).
 
 ### `admin_keys`
 

@@ -286,11 +286,13 @@ regenerated. That's why step 4 comes first.
   hard-coded in the VM (such as `8.8.8.8`) is redirected to it. DNS over TLS
   (TCP 853) and DNS over QUIC (UDP 853) are blocked. DNS over HTTPS, and DNS
   inside your own Tailscale tunnel, can't be seen.
-- The firewall logs the new connections from the VM (addresses, ports, time)
-  and the DNS lookups it answers, and keeps those records for 30 days. It does
-  not see the content of the traffic, and traffic inside your own Tailscale
-  tunnel, or through an exit node, shows only as one connection to a relay or
-  peer. See [Monitoring tenants](#monitoring-tenants).
+- Network activity is recorded and kept for 30 days. The firewall logs the new
+  connections from the VM (addresses, ports, time), the amount of data, the site
+  names and the DNS lookups it answers. A small recorder in the VM
+  (`lease-netlog`) logs the same facts, names apart, for the connections inside
+  your Tailscale tunnel. Neither sees the content of the traffic, and the
+  commands you run are not recorded. The login message says so too. Please leave
+  the recorder running. See [Monitoring tenants](#monitoring-tenants).
 - Please don't make it a Tailscale exit node. Your browsing would leave from
   my home IP.
 
@@ -759,7 +761,7 @@ interface:
 - **Suricata** on the LEASE interface too. Its alerts carry the interface in
   `in_iface`: `vtnet5` for a lease, `vtnet2` for a work VM.
 - **Logs to Loki.** The firewall's filter log, the resolver log and a
-  per-minute `pfstats` line go by syslog to the host that runs Alloy's syslog
+  per-minute `pfstats` line, and what the leases sent and received (`leaseflow`), go by syslog to the host that runs Alloy's syslog
   listener, which stores them in Loki. See
   [the wiring page](../security/docs/wiring/index.md) for the receiving side
   and [Monitoring tenants](#monitoring-tenants) for what ends up where.
@@ -835,10 +837,11 @@ LAN has no way in.
 
 ### Monitoring tenants
 
-Not from inside. Alloy in a tenant VM would need the fleet's collector
+Mostly from outside. Alloy in a tenant VM would need the fleet's collector
 password, which the tenant could read and use to forge metrics or logs for any
-host, and a path from its segment to the ingest endpoint. Watch them from the
-outside instead.
+host, and a path from its segment to the ingest endpoint. The one thing that runs
+in a leased VM holds no secret and sends nothing by itself: see
+[inside a leased VM](#inside-a-leased-vm).
 
 **The hypervisor sees each VM's CPU, memory, disk and network, and the
 per-VM metrics are in Grafana.** The `pve_guest_metrics` Ansible role
@@ -859,6 +862,7 @@ They reach Loki as these streams:
 | `job="pve-firewall"` | what the hypervisor firewall dropped (its rules log at `info`, SMTP at `warning`); labels `chain` and `vmid` | the `vmid` label |
 | `job="suricata"` | IDS alerts; the field `in_iface` is `vtnet2` for a work VM and `vtnet5` for a lease | the source IP |
 | `job="pfstats"` | the state table and the interface counters, once a minute | not per VM |
+| `job="leaseflow"` | leases only: bytes per destination, and the site names of TLS, QUIC and HTTP connections | the `vm` field |
 
 In Grafana's Explore view, on the Loki data source:
 
@@ -871,8 +875,30 @@ In Grafana's Explore view, on the Loki data source:
 Loki keeps 30 days on the live install: it takes the retention from
 `LOKI_RETENTION_PERIOD` in `.env` on the central node, set to `720h` there; see
 [Retention](../monitoring/docs/operations/retention.md#loki-retention-for-the-tenant-logs).
-The firewall also keeps the TLS server names and HTTP hosts a VM connects to in
-its local Suricata `eve.json`, which is not shipped to Loki.
+For a work VM the TLS server names and HTTP hosts stay in the firewall's local
+Suricata `eve.json`, which is not shipped to Loki.
+
+#### Inside a leased VM
+
+`lease-netlog-setup.sh` installs a recorder in a leased VM: a service that writes
+one journal line per network connection opened and closed (addresses, ports, times
+and bytes), and a login notice that says so. It is the only place where the
+traffic of the VM's Tailscale tunnel can be seen. It does not record commands,
+logins or content. Tell your friend before you install it. From the machine that
+holds the VM's key, with the VM running:
+
+```bash
+ssh alice-vm sudo bash -s            < lease-netlog-setup.sh   # dry run
+ssh alice-vm sudo bash -s -- --apply < lease-netlog-setup.sh
+```
+
+`--remove --apply` takes it out again. The VM cannot reach the homelab, so the
+admin jump host fetches the lines: add the VM to `lease_netlog_targets` and run
+`playbooks/lease-netlog.yml`
+([variables](../ansible/docs/reference/variables.md#lease-connection-records)).
+
+Your friend has `sudo` and can stop the recorder. The alert Lease VM Recorder Quiet
+fires when that happens while the VM runs, and the firewall's records go on.
 
 What none of this covers, or covers only in part:
 
@@ -881,13 +907,15 @@ What none of this covers, or covers only in part:
 - **Tailscale.** What runs inside a tenant's own Tailscale tunnel, or through
   their exit node, is encrypted: the firewall sees one flow to a relay or a
   peer, not where it was going, and a DNS lookup inside the tunnel is not seen
-  at all. DNS over HTTPS is invisible for the same reason.
+  at all. The recorder inside a leased VM sees the connections in the tunnel, not
+  what an exit node does with them. DNS over HTTPS is invisible for the same reason.
 - **Gaps in the logs themselves.** The log lines for a source the overload ban
   blocks are rate-limited on the way into Loki (the firewall's own log has all
   of them). The hypervisor's log is limited by PVE to one line a second per
   rule. Inbound flows to `--allow` ports are not logged on the hypervisor.
 - **Flows that never leave the guest.** Whatever happens between processes
-  inside the VM does not cross a segment, so no log here sees it.
+  inside the VM does not cross a segment, so no log here sees it. The recorder in
+  a leased VM leaves loopback out.
 
 ## Reference
 
@@ -986,6 +1014,7 @@ host or changes anything outside a temporary directory:
 ```bash
 ./tests/pve-guest-test.sh            # the script in a sandbox, with shims for qm, pvesh and the rest
 ./tests/docs-consistency-test.sh     # this README and the usage block against the script
+./tests/lease-netlog-setup-test.sh   # the recorder's installer in a scratch tree
 ```
 
 The first runs a copy of `pve-guest.sh` with its host paths moved into a
