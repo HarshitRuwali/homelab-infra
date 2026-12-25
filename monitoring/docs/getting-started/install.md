@@ -71,10 +71,11 @@ are the ones you must not leave at their defaults:
     self-inflicted outage that also takes out the alerting that would have
     warned you. See [Retention](../operations/retention.md).
 
-!!! note "`MATRIX_WEBHOOK_API_KEY` and `MATRIX_ALERT_ROOM_ID` are usually blank here"
-    Both are managed by the `matrix_webhook` role and written to
+!!! note "`MATRIX_WEBHOOK_API_KEY`, `MATRIX_ALERT_ROOM_ID` and `MATRIX_SECURITY_ROOM_ID` are usually blank here"
+    All three are managed by Ansible (`central-alerting.yml`) and written to
     `/etc/default/grafana-monitoring`. Set them in `.env` only when
-    bootstrapping the LXC without Ansible.
+    bootstrapping the LXC without Ansible. A re-run of the installer keeps the
+    values that file already holds.
 
 ## Public exposure
 

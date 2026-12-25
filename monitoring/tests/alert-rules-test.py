@@ -560,6 +560,8 @@ def network_noise():
     th = ev["params"][0]
     if th < 5:
         v.append(f"fleet-net-interface-drops threshold is {th}/s; the switch's RRCP broadcast alone drops about 1/s")
+    if f"more than {th} packets/s" not in r["annotations"]["summary"]:
+        v.append(f"fleet-net-interface-drops fires above {th}/s, but its summary says: {r['annotations']['summary']}")
     for e in exprs(rule("fleet-net-link-lost")):
         if not re.search(r'role\s*!~?\s*"[^"]*workstation', e) and not re.search(r'role\s*!=\s*"workstation"', e):
             v.append("fleet-net-link-lost does not exclude role=workstation")

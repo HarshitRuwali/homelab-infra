@@ -217,15 +217,17 @@ hand before pushing a change to these files.
 
 ## Checking every alert rule, dashboard and Compose file
 
-Two scripts under `monitoring/tests/` run from the repository root. Neither
+Three scripts under `monitoring/tests/` run from the repository root. None
 contacts a host.
 
 ```bash
 python3 -I monitoring/tests/alert-rules-test.py
 bash monitoring/tests/config-consistency-test.sh
+bash monitoring/tests/grafana-env-test.sh
 ```
 
-`alert-rules-test.py` checks each rule, dashboard and Compose service as a
+`grafana-env-test.sh` checks that a re-run of the LXC installer keeps the Matrix
+values in Grafana's environment file. `alert-rules-test.py` checks each rule, dashboard and Compose service as a
 finite set, so a pass covers every one of them. It covers:
 
 - rule structure: unique uids and titles, valid `refId` references, provisioned
