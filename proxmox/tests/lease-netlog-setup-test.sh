@@ -45,6 +45,12 @@ PATH="$TMP/bin:$PATH" bash "$TMP/root/usr/local/sbin/lease-netlog" > "$TMP/lines
 check "loopback is left out, the rest kept" test "$(cat "$TMP/lines")" = "[NEW] tcp 6 120 SYN_SENT src=100.64.0.1 dst=100.64.0.2 sport=1 dport=22"
 check "byte counting is switched on" grep -q "nf_conntrack_acct=1" "$TMP/calls"
 check "its nftables rules block nothing" bash -c '! grep -Eq "drop|reject" "$1"' _ "$TMP/nft"
+# The real parser, where a private network namespace is allowed (nft needs one even to check).
+if command -v nft >/dev/null && unshare -rn true 2>/dev/null; then
+  check "nft accepts its rules" unshare -rn "$(command -v nft)" -c -f "$TMP/nft"
+else
+  echo "skip: nft cannot be run here, its rules are not parsed"
+fi
 check "nothing records commands or logins" bash -c '! grep -Eiq "auditd|execve|snoopy|bash_history|pam_|PROMPT_COMMAND" lease-netlog-setup.sh'
 
 setup --remove; check "the dry run of --remove keeps the files" test -n "$(files)"

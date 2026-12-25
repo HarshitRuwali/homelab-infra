@@ -89,8 +89,14 @@ nft -f - <<'NFT'
 table inet lease_netlog
 delete table inet lease_netlog
 table inet lease_netlog {
-    chain input { type filter hook input priority 300; policy accept; ct state new counter }
-    chain output { type filter hook output priority 300; policy accept; ct state new counter }
+    chain input {
+        type filter hook input priority 300; policy accept;
+        ct state new counter
+    }
+    chain output {
+        type filter hook output priority 300; policy accept;
+        ct state new counter
+    }
 }
 NFT
 
