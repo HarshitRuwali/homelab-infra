@@ -18,11 +18,19 @@ restic_run() {
 RESTIC_REPO_MISSING=""
 
 restic_ensure_repo() {
-  if restic_run cat config >/dev/null 2>&1; then
+  local out rc=0
+  out="$(restic_run cat config 2>&1)" || rc=$?
+  if (( rc == 0 )); then
     info "restic: repository present at ${RESTIC_REPOSITORY}"
     return 0
   fi
   if [[ -n "${DRY_RUN:-}" ]]; then
+    # 10 is restic's code for "repository does not exist" (since 0.17.0). A wrong
+    # password or an unreachable bucket would fail the real run, so it fails here.
+    if (( rc != 10 )); then
+      printf '%s\n' "$out" | redact | tail -10 | sed 's/^/  /' >&2
+      die "restic: cannot open the repository at ${RESTIC_REPOSITORY} (restic exit $rc)"
+    fi
     RESTIC_REPO_MISSING=1
     info "restic: no repository at ${RESTIC_REPOSITORY}; a real run would create it"
     return 0

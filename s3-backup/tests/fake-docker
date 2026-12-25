@@ -203,7 +203,9 @@ case "$cmd" in
       case "$sub" in
         cat)
           # First call fails so `restic_ensure_repo` exercises the init path.
-          [[ -f "$STATE/repo" ]] || exit 1
+          # 10 and 12 are restic's own codes for a missing repository and a wrong password.
+          [[ -z "${FAKE_RESTIC_WRONG_PASSWORD:-}" ]] || { echo "Fatal: wrong password or no key found" >&2; exit 12; }
+          [[ -f "$STATE/repo" ]] || { echo "Fatal: repository does not exist" >&2; exit 10; }
           echo '{"version":2}' ;;
         init)      touch "$STATE/repo"; echo "created restic repository" ;;
         backup)    echo "snapshot abc12345 saved"; touch "$STATE/backup-ran" ;;

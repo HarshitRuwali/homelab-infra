@@ -62,17 +62,29 @@ _json_field() {
 # exit: a shared file would disappear from under a running backup as soon as
 # s3-backup-status finished. A systemd unit uses the RuntimeDirectory= systemd
 # made for it (and deletes even after SIGKILL); a command started by hand gets
-# RUNTIME_SECRET_DIR plus a random suffix, next to it rather than inside it, so a
-# unit that stops does not take the directory along.
+# RUNTIME_SECRET_DIR plus its pid and a random suffix, next to it rather than inside
+# it, so a unit that stops does not take the directory along. The pid lets a later
+# command remove what a killed one (SIGKILL runs no trap) left behind.
 OWN_SECRET_DIR=""
+remove_stale_secret_dirs() {
+  local d pid
+  for d in "${RUNTIME_SECRET_DIR%/}".*.??????; do
+    pid="${d#"${RUNTIME_SECRET_DIR%/}".}"; pid="${pid%.*}"
+    [[ -d "$d" && ! -L "$d" && "$pid" =~ ^[0-9]+$ && ! -d "/proc/$pid" ]] || continue
+    rm -f "$d/restic-password" 2>/dev/null || true
+    rmdir "$d" 2>/dev/null || true
+  done
+}
+
 write_runtime_password() {
   local pw="$1"
+  remove_stale_secret_dirs
   if [[ -n "${RUNTIME_DIRECTORY:-}" && "$RUNTIME_SECRET_DIR" == "/run/s3-backup" ]]; then
     OWN_SECRET_DIR="$RUNTIME_DIRECTORY"
     install -d -m 0700 "$OWN_SECRET_DIR"
   else
     mkdir -p "$(dirname "$RUNTIME_SECRET_DIR")"
-    OWN_SECRET_DIR="$(mktemp -d "${RUNTIME_SECRET_DIR%/}.XXXXXX")" \
+    OWN_SECRET_DIR="$(mktemp -d "${RUNTIME_SECRET_DIR%/}.$$.XXXXXX")" \
       || die "cannot create a directory next to $RUNTIME_SECRET_DIR"
   fi
 

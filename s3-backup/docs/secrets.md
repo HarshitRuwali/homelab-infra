@@ -28,7 +28,7 @@ you gain is:
 - **Nothing sensitive is at rest after a run.** The password lives on tmpfs
   and is removed when the run ends; systemd's `RuntimeDirectory=` deletes
   `/run/s3-backup` even if the process is `SIGKILL`ed. A command started by hand
-  keeps its copy in its own `/run/s3-backup.XXXXXX`.
+  keeps its copy in its own `/run/s3-backup.<pid>.XXXXXX`.
 
 If you want no long-lived key on disk at all, that is **IAM Roles Anywhere**:
 set `BOOTSTRAP_AWS_PROFILE` to a profile in `/root/.aws` that uses

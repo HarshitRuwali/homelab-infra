@@ -107,7 +107,7 @@ check_s3_reachable() {
   if printf '%s' "$out" | grep -qiE 'InvalidAccessKeyId'; then
     err "The access key does not exist yet from AWS's point of view. If you just ran s3-backup-setup-aws, this can take up to a minute to clear on its own; re-run 'sudo s3-backup preflight' shortly."
   elif printf '%s' "$out" | grep -qiE 'SignatureDoesNotMatch'; then
-    err "The secret key does not match the access key ID. Check the value stored in Secrets Manager, or re-run s3-backup-setup-aws --apply."
+    err "The secret key does not match the access key ID. Correct the stored secret key, or delete that access key in IAM and re-run s3-backup-setup-aws --apply to get a new pair (it keeps a key that IAM still lists as active)."
   elif printf '%s' "$out" | grep -qiE 'NoSuchBucket'; then
     err "Bucket '${S3_BUCKET}' does not exist in this account/region. Check S3_BUCKET and AWS_DEFAULT_REGION in $CONFIG_FILE."
   elif printf '%s' "$out" | grep -qiE 'AccessDenied|Forbidden'; then
@@ -123,6 +123,9 @@ install_canaries() {
   (( ${#roots[@]} )) || { warn "no enabled service to place a canary in"; return 0; }
   for p in "${roots[@]}"; do
     [[ -n "$p" && -d "$p" ]] || continue
+    if [[ -n "${DRY_RUN:-}" ]]; then
+      info "would write canary ${p%/}/${CANARY_FILE:-.s3-backup-canary}"; continue
+    fi
     printf 'Created by s3-backup-automation on %s.\nDo not delete: its absence stops the backup from mistaking an unmounted drive for an empty one.\n' \
       "$(date -Is)" > "${p%/}/${CANARY_FILE:-.s3-backup-canary}"
     info "canary written to ${p%/}/${CANARY_FILE:-.s3-backup-canary}"

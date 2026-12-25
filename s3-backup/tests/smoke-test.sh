@@ -73,6 +73,8 @@ check 'grep -q "canary" "$T/out.log"' "  ...and says why"
 
 echo
 echo "== install-canaries =="
+run_backup --dry-run install-canaries
+check '[[ $? -eq 0 && ! -e "$HDD/immich/.s3-backup-canary" ]]' "a dry run writes no canary"
 run_backup install-canaries
 check '[[ -f "$HDD/immich/.s3-backup-canary" ]]'   "canary written to the Immich root"
 check '[[ -f "$HDD/nextcloud/data/.s3-backup-canary" ]]' "canary written to the Nextcloud data root"
@@ -131,6 +133,7 @@ check '[[ "$(cat "$FAKE_DOCKER_STATE/lsd-calls")" == "1" ]]' \
       "SignatureDoesNotMatch (a real credential mismatch) is not retried like a propagation delay"
 check 'grep -q "secret key does not match" "$T/out.log"' \
       "  ...and is diagnosed correctly"
+check 'grep -q "delete that access key in IAM" "$T/out.log"' "  ...with a remedy that setup-aws acts on"
 unset S3_PREFLIGHT_RETRY_DELAY
 
 echo
@@ -364,6 +367,9 @@ run_backup --dry-run run
 check '[[ $? -eq 0 && ! -e "$FAKE_DOCKER_STATE/repo" ]]' "with no repository yet, a dry run does not create one"
 check '! grep -qE "restic (init|backup|forget)" "$FAKE_DOCKER_LOG"' "  ...and describes the restic steps instead of running them"
 mv "$T/repo.keep" "$FAKE_DOCKER_STATE/repo"
+FAKE_RESTIC_WRONG_PASSWORD=1 run_backup --dry-run run
+check '[[ $? -ne 0 ]]' "a dry run fails when the repository cannot be opened"
+check 'grep -q "restic exit 12" "$T/out.log" && grep -q "wrong password" "$T/out.log"' "  ...and says why"
 "$BK" --config "$T/hc.env" run >"$T/out.log" 2>&1
 check '[[ -s "$T/curl.log" ]]' "a real run does send the ping (the check above can fail)"
 rm -f "$HEALTHCHECK_BIN"
@@ -596,6 +602,15 @@ check '[[ $? -eq 0 ]]' "a backup succeeds while s3-backup-status runs"
 check_eq "$(cat "$FAKE_DOCKER_STATE/pw-during-backup" 2>/dev/null)" present \
       "  ...and its password file is still there after status has finished"
 check '! compgen -G "$RTDIR*" >/dev/null' "  ...and both are gone at the end"
+# A command killed with SIGKILL runs no trap; the next one clears its directory,
+# but not that of a command still running.
+sleep 0 & dead=$!; wait "$dead"
+mkdir -m 700 "$RTDIR.$dead.aaaaaa" "$RTDIR.$$.bbbbbb"
+echo old | tee "$RTDIR.$dead.aaaaaa/restic-password" > "$RTDIR.$$.bbbbbb/restic-password"
+asm snapshots
+check '[[ ! -e "$RTDIR.$dead.aaaaaa" ]]' "the password a killed command left behind is removed"
+check '[[ -s "$RTDIR.$$.bbbbbb/restic-password" ]]' "  ...but not the one of a running command"
+rm -rf "$RTDIR.$$.bbbbbb"
 # Under systemd: the directory the unit was given, whatever else is running.
 sed "s|^RUNTIME_SECRET_DIR=.*|RUNTIME_SECRET_DIR=\"/run/s3-backup\"|" "$T/asm.env" > "$T/unit.env"; chmod 600 "$T/unit.env"
 : > "$FAKE_DOCKER_LOG"
