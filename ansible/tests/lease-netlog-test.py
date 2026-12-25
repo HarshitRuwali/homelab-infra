@@ -114,6 +114,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # 300 lines and one remainder per network (192.0.2.0/24 is private, its neighbours are not)
     check(len(records) == 302 and sum(r["opened"] for r in records) == 1000, f"the cap lost connections: {len(records)}")
 
+check(c.network_of(c.ipaddress.ip_address("239.255.255.250")) == "private", "local multicast counts as internet")
+
 # --- the role ----------------------------------------------------------------------------------
 unit = (ROLE / "templates" / "lease-netlog-collector.service.j2").read_text()
 for needle in ("User={{ lease_netlog_user }}", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only",

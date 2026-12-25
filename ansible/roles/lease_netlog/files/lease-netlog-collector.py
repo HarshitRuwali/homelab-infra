@@ -68,7 +68,7 @@ def parse_event(line):
 def network_of(address):
     if any(address.version == net.version and address in net for net in TAILNET):
         return "tailnet"
-    return "internet" if address.is_global else "private"
+    return "internet" if address.is_global and not address.is_multicast else "private"
 
 
 def summarise(lines, target, ignored):
