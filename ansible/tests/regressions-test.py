@@ -93,7 +93,7 @@ for name, cmd in commands:
 # --- docker_updates: minor-step images ---------------------------------------
 # State: {"tags": {image: id}, "versions": {id: version}, "running": id}. `pull`
 # moves the tag to $PULL_ID (and then fails with $PULL_FAIL), `up` starts what
-# the tag points at.
+# the tag points at. The project has a second container, "web", that always runs.
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
@@ -103,9 +103,12 @@ img = "qdrant/qdrant:latest"
 last = " ".join(a)
 def save(): json.dump(s, open(p, "w"))
 if a[0] == "ps":
-    if "health=" not in last and "status=" not in last: print("cid")
+    if "health=" not in last and "status=" not in last:
+        print("web")
+        if "-a" in a or not s["stopped"]: print("cid")
 elif a[0] == "inspect":
     if "Config.Labels \"com.docker" in last or "com.docker.compose" in last: print("vec|" + os.environ["DIR"] + "|" + os.environ["DIR"] + "/compose.yaml")
+    elif "web" in a: print("web:1")
     elif ".Config.Image" in last: print(img)
     elif "image.version" in last: print(s["versions"][s["running"]])
     elif ".Image" in last: print(s["running"])
@@ -127,7 +130,7 @@ elif a[0] == "compose":
 '''
 
 
-def docker_update(tag, pull, pull_fail=False):
+def docker_update(tag, pull, pull_fail=False, stopped=False):
     role = ANSIBLE / "roles" / "docker_updates"
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
     env.filters["ternary"] = lambda c, a, b=None: a if c else b
@@ -137,7 +140,7 @@ def docker_update(tag, pull, pull_fail=False):
         (tmp / "compose.yaml").write_text("services: {}")
         executable(tmp / "bin" / "docker", FAKE_DOCKER)
         state = tmp / "state.json"
-        state.write_text(json.dumps({"tags": {"qdrant/qdrant:latest": tag}, "running": "id10",
+        state.write_text(json.dumps({"tags": {"qdrant/qdrant:latest": tag}, "running": "id10", "stopped": stopped,
                                      "versions": {"id10": "v1.10.0", "id11": "v1.11.0", "id13": "v1.13.0"}}))
         values = yaml.safe_load((role / "defaults" / "main.yml").read_text())
         values.update(inventory_hostname="h", update_metrics_dir=str(tmp), docker_update_metrics_file="m.prom",
@@ -157,6 +160,7 @@ for label, args, want in (
         ("one minor release is applied", ("id10", "id11"), (0, "id11", "id11")),
         ("two minor releases are undone", ("id10", "id13"), (1, "id10", "id10")),
         ("a jump left behind by an interrupted run is undone", ("id13", "id13"), (1, "id10", "id10")),
+        ("the same with the container stopped", ("id13", "id13", False, True), (1, "id10", "id10")),
         ("a jump pulled before the pull failed is undone", ("id10", "id13", True), (1, "id10", "id10"))):
     got = docker_update(*args)
     check(got[:3] == want, "docker_updates: %s: expected (rc, tag, running) %r, got %r\n%s" % (label, want, got[:3], got[3]))
@@ -212,13 +216,25 @@ stop = by.get(order[1], missing)[0].get("ansible.builtin.systemd", {})
 check(stop.get("state") == "stopped" and stop.get("daemon_reload") is True, "alloy_collector: stop with daemon_reload, or the start still runs as root")
 
 # --- tplink_router_poll: nothing left when it is off -----------------------------
-for t, when in flat(load("roles/tplink_router_poll/tasks/main.yml")):
-    f = t.get("ansible.builtin.file") or {}
-    if f.get("path") == "{{ tplink_router_poll_textfile }}" and f.get("state") == "absent":
-        check("not" in when and "stat" not in when, "tplink_router_poll: the metrics file must go whether or not the unit exists: " + when)
-        break
-else:
-    check(False, "tplink_router_poll: turning it off leaves the last metrics for Alloy to export")
+# Run for real: the router's name is gone from the inventory, as is the unit.
+removal = [t for t in load("roles/tplink_router_poll/tasks/main.yml") if t["name"].startswith("Remove the TP-Link")][0]
+check("not" in removal["when"], "tplink_router_poll: the removal must run only where the poller is off")
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = pathlib.Path(tmp)
+    for name in ("tplink-router-blr.prom", "smart.prom"):
+        (tmp / name).write_text("x 1\n")
+    tasks = [t for t in removal["block"] if "metrics" in t["name"]]
+    (tmp / "play.yml").write_text(yaml.safe_dump([{
+        "hosts": "localhost", "connection": "local", "gather_facts": False,
+        "vars": {"tplink_router_poll_name": "", "alloy_textfile_dir": str(tmp),
+                 "tplink_router_poll_textfile": load("roles/tplink_router_poll/defaults/main.yml")["tplink_router_poll_textfile"]},
+        "tasks": tasks}]))
+    (tmp / "ansible.cfg").write_text("")
+    r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(tmp / "play.yml")], capture_output=True, text=True,
+                       timeout=120, env=dict(os.environ, ANSIBLE_CONFIG=str(tmp / "ansible.cfg")))
+    left = sorted(p.name for p in tmp.glob("*.prom"))
+    check(tasks and r.returncode == 0 and left == ["smart.prom"],
+          "tplink_router_poll: turning it off must remove its metrics file and no other, left: %s\n%s" % (left, r.stdout + r.stderr))
 
 # --- example inventory: one id, one guest ------------------------------------------
 vmids = {}

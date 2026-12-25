@@ -244,11 +244,11 @@ def _esc(v):
 def render(sample, status, reconnects=None, reboots=None):
     """The textfile. `status` is {"success", "duration", "last_ok"}; `reconnects`
     maps a WAN name to its reconnect count; `reboots` is (count, boot_time or
-    None) from Ledger.reboot_info(). A failed poll writes only the poll
+    None) from Ledger.reboot_info(). None for either leaves its metrics out: a
+    made-up zero would read as a counter reset. A failed poll writes only the poll
     status and the last good timestamp, so Grafana shows a gap in the counters
     instead of a frozen value."""
     series = {}
-    reconnects = reconnects or {}
 
     def add(metric, value, **labels):
         lab = "{%s}" % ",".join('%s="%s"' % (k, _esc(v)) for k, v in labels.items()) if labels else ""
@@ -294,7 +294,8 @@ def render(sample, status, reconnects=None, reboots=None):
             if p:
                 if v["uptime_cs"] is not None:
                     add("er605_pppoe_session_seconds", "%.10g" % max(0, (v["uptime_cs"] - p["change_cs"]) / 100), wan=name)
-                add("er605_pppoe_reconnects_total", reconnects.get(name, 0), wan=name)
+                if reconnects is not None:
+                    add("er605_pppoe_reconnects_total", reconnects.get(name, 0), wan=name)
                 add("er605_pppoe_octets_total", p["in"], wan=name, direction="in")
                 add("er605_pppoe_octets_total", p["out"], wan=name, direction="out")
     if status.get("last_ok"):
@@ -842,13 +843,19 @@ def run(data_dir=None, once=False, wans=None):
             if error is not None and start - last_error >= ERROR_EVERY:
                 last_error = start
                 print(logfmt("poll_error", error=str(error) or type(error).__name__), flush=True)
+            reconnects = reboots = error = None
+            try:
+                reconnects, reboots = ledger.reconnect_counts(), ledger.reboot_info()
+            except sqlite3.Error as e:  # locked or unreadable: the router's own metrics still go out
+                error = e
             try:
                 write_prom(render(sample, {"success": sample is not None, "duration": time.time() - start,
-                                           "last_ok": last_ok}, ledger.reconnect_counts(), ledger.reboot_info()))
-            except (OSError, sqlite3.Error) as e:  # a locked or unreadable ledger too
-                if start - last_error >= ERROR_EVERY:
-                    last_error = start
-                    print(logfmt("poll_error", error=str(e)), flush=True)
+                                           "last_ok": last_ok}, reconnects, reboots))
+            except OSError as e:
+                error = e
+            if error is not None and start - last_error >= ERROR_EVERY:
+                last_error = start
+                print(logfmt("poll_error", error=str(error)), flush=True)
             if start - last_housekeeping >= 3600:
                 last_housekeeping = start
                 try:

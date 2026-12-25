@@ -385,11 +385,15 @@ check(booked(lr.db) == {"2026-11-27T01:00:00Z": (600, 60)}, f"the next poll book
 def unreadable(self):
     raise sqlite3.OperationalError("database is locked")
 real_info, real_scrape, real_write = poller.Ledger.reboot_info, poller.scrape, poller.write_prom
-poller.Ledger.reboot_info, poller.scrape, poller.write_prom = unreadable, lambda ts, wans: None, lambda text: None
+written = []
+poller.Ledger.reboot_info, poller.scrape, poller.write_prom = unreadable, lambda ts, wans: poller.build_sample(BODY, ts), written.append
 try:
     with contextlib.redirect_stdout(io.StringIO()) as said:
         poller.run(data_dir=str(tmp / "locked"), once=True)
     check("poll_error" in said.getvalue() and "database is locked" in said.getvalue(), f"a locked ledger must be logged: {said.getvalue()}")
+    check(len(written) == 1 and "er605_uptime_seconds" in "".join(written), "the router's own metrics are still written")
+    check("er605_reboots_total" not in "".join(written) and "er605_pppoe_reconnects_total" not in "".join(written),
+          "the ledger's counters are left out, not written as zero")
 except sqlite3.Error as e:
     errors.append(f"a locked ledger stops the poller: {e!r}")
 finally:

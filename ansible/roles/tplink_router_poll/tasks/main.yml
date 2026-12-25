@@ -141,11 +141,21 @@
 
     # Left behind, Alloy would go on exporting the router as it was at the last
     # poll. Not tied to the unit: a host disabled before this task existed has
-    # the file and no unit.
+    # the file and no unit. Found by pattern, not by name: the router's name is
+    # often removed from the inventory together with the enabled flag.
+    - name: Find the poller's leftover metrics
+      ansible.builtin.find:
+        paths: "{{ tplink_router_poll_textfile | dirname }}"
+        patterns: "tplink-router-*.prom"
+      register: tplink_router_poll_metrics
+
     - name: Remove the poller's leftover metrics
       ansible.builtin.file:
-        path: "{{ tplink_router_poll_textfile }}"
+        path: "{{ item.path }}"
         state: absent
+      loop: "{{ tplink_router_poll_metrics.files }}"
+      loop_control:
+        label: "{{ item.path }}"
 
 - name: Mirror a poller host's data here
   when: tplink_router_poll_mirror_from | default('') | length > 0

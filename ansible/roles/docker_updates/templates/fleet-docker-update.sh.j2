@@ -115,10 +115,15 @@ is_minor_step() {
   return 1
 }
 
-# Field $3 (a Go template) of the project's running container that uses image $2.
-running_field() {
+# Field $3 (a Go template) of the project's container that uses image $2: the
+# running one, else a stopped one, whose storage is just as old. Containers from
+# `compose run` do not count.
+container_field() {
   local cid
-  for cid in $(docker ps -q --filter "label=com.docker.compose.project=$1" 2>/dev/null); do
+  for cid in $(for all in "" -a; do
+      docker ps $all -q --filter "label=com.docker.compose.project=$1" \
+        --filter "label=com.docker.compose.oneoff=False" 2>/dev/null
+    done); do
     if [ "$(docker inspect --format '{{ '{{' }}.Config.Image{{ '}}' }}' "$cid" 2>/dev/null)" = "$2" ]; then
       docker inspect --format "$3" "$cid" 2>/dev/null
       return
@@ -215,11 +220,11 @@ while IFS='|' read -r proj workdir configs; do
   # to pull. Everything else must pull: a registry failure that survives the
   # retry is a real update failure, not something to hide.
   #
-  # For minor-step images, remember which image and version is running, so a
-  # jump that is too big can be undone before anything is recreated. The running
-  # image, not what the tag points at: an earlier run that died after its pull
-  # has already moved the tag, and only the container still shows the old one.
-  # The tag is the fallback when no container of this image is up.
+  # For minor-step images, remember which image and version the container has, so
+  # a jump that is too big can be undone before anything is recreated. The
+  # container's image, not what the tag points at: an earlier run that died after
+  # its pull has already moved the tag, and only the container still shows the old
+  # one. The tag is the fallback when there is no container of this image.
   pull_services=()
   declare -A step_old_id=() step_current=()
   while IFS=$'\t' read -r svc img has_build; do
@@ -233,10 +238,10 @@ while IFS='|' read -r proj workdir configs; do
     fi
     pull_services+=("$svc")
     if is_minor_step "$img"; then
-      step_old_id[$img]="$(running_field "$proj" "$img" '{{ '{{' }}.Image{{ '}}' }}')"
+      step_old_id[$img]="$(container_field "$proj" "$img" '{{ '{{' }}.Image{{ '}}' }}')"
       [ -n "${step_old_id[$img]}" ] ||
         step_old_id[$img]="$(docker image inspect --format '{{ '{{' }}.Id{{ '}}' }}' "$img" 2>/dev/null || true)"
-      step_current[$img]="$(running_field "$proj" "$img" '{{ '{{' }}index .Config.Labels "org.opencontainers.image.version"{{ '}}' }}')"
+      step_current[$img]="$(container_field "$proj" "$img" '{{ '{{' }}index .Config.Labels "org.opencontainers.image.version"{{ '}}' }}')"
     fi
   done <<< "$services"
 
