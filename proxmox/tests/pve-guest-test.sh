@@ -27,7 +27,7 @@
 #   - the per-VM firewall file: log level, ipfilter, macfilter, dhcp, radv and
 #     the right GROUP line, and fw_check refusing the wrong group or a missing
 #     one
-#   - preflight: a missing bridge, group or lease_gw alias
+#   - preflight: a missing bridge, group or gateway alias
 #   - the lease packet-rate limit: the hookscript (compiles, is written only
 #     when it differs, runs the right tc commands, passes conforming packets on
 #     to PVE's byte-rate filter with drop/continue, and never exits non-zero),
@@ -535,6 +535,11 @@ check "the address and gateway are on 10.10.60.0/24" has "ip=10.10.60.20/24,gw=1
 check "the VM firewall uses GROUP tenant" hasre "$GROUP_RE"'tenant$'
 check "it does not use GROUP lease" nothas "GROUP lease"
 check "the lease_gw alias is not required of a work VM" nothas "lease_gw"
+check "the next steps name the management network" has "10.10.0.0/24, and one login"
+MGMT_LAN=192.168.7.0/24 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "and follow MGMT_LAN" has "192.168.7.0/24, and one login"
+fresh "$GEN"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
 check "the setup path is the work address" has "ssh -J root@10.10.0.114 alice@10.10.60.20"
 check "a work VM's description says Work VM (isolated like a tenant) for alice" has "--description Work VM (isolated like a tenant) for alice. Created by proxmox/pve-guest.sh tenant"
 check "and so does the header of its firewall file" has "# Managed by proxmox/pve-guest.sh: Work VM (isolated like a tenant) for alice."
@@ -639,6 +644,15 @@ check "nothing was created" test -z "$(grep -E '^qm (clone|set|start)' "$LOG")"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
 check "a work VM does not care about lease_gw" test "$RC" -eq 0
 check "and does not mention it" nothas "lease_gw"
+fresh; sed '/^tenant_gw /d' "$GEN" > "$FW/cluster.fw"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "a missing tenant_gw alias is a warning for a work VM in a dry run" rc0_has "alias tenant_gw is not in"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped --apply
+check "and a refusal under --apply" rcnz_has "alias tenant_gw is not in"
+check "no work VM was created" test -z "$(grep -E '^qm (clone|set|start)' "$LOG")"
+fresh; sed 's/^tenant_gw [0-9.]*/tenant_gw 10.10.61.1/' "$GEN" > "$FW/cluster.fw"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "a tenant_gw alias with another address is warned about" rc0_has "alias tenant_gw is 10.10.61.1 in"
 
 fresh; sed '/^\[group lease\]/,$d' "$GEN" > "$FW/cluster.fw"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.90.10
