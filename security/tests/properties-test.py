@@ -113,37 +113,6 @@ def covers(name, *classes):
     return deco
 
 
-# Real defects in the shipped code that these checks expose and that are not fixed in the change that adds the
-# checks. Each is reported on every run; the check fails with "no longer a violation: remove it" once the code is fixed.
-KNOWN_VIOLATIONS = {
-    "crowdsec/api-null": (
-        "install/_configure.py:69",
-        "configure_crowdsec raises AttributeError for a config.yaml with `api:` and nothing under it",
-        "`config.setdefault(\"api\", {})` returns None for a key that is present with a null value"),
-    "crowdsec/client-null": (
-        "install/_configure.py:75",
-        "configure_crowdsec raises AttributeError for `api: {client: null}`",
-        "`config[\"api\"].setdefault(\"client\", {})` returns None, then .pop fails"),
-    "crowdsec/tls-null": (
-        "install/_configure.py:71",
-        "configure_crowdsec raises AttributeError for `api: {server: {tls: null}}`",
-        "`server.setdefault(\"tls\", {})` returns None, then .update fails"),
-}
-
-
-def check_known(test, scope, found):
-    """Fail on a violation that is not in KNOWN_VIOLATIONS and on a known one that is gone; print the known ones."""
-    owned = {k for k in KNOWN_VIOLATIONS if k.startswith(scope)}
-    for key in sorted(found):
-        if key in owned:
-            where, what, why = KNOWN_VIOLATIONS[key]
-            print(f"\nKNOWN VIOLATION {key} ({where}): {what}. {why}. Found: {found[key]}", file=sys.stderr)
-    new = {k: v for k, v in found.items() if k not in owned}
-    test.assertEqual(new, {}, "violations that are not in KNOWN_VIOLATIONS: " + "; ".join(f"{k}: {v}" for k, v in new.items()))
-    gone = sorted(owned - set(found))
-    test.assertEqual(gone, [], "".join(f"{k} is no longer a violation: remove it from KNOWN_VIOLATIONS. " for k in gone))
-
-
 # ------------------------------------------------------------------ segflows
 
 # in /dev/shm when there is one (the ledger commits are fsyncs), and removed on exit with everything made under it
@@ -922,17 +891,16 @@ class ConfigureCrowdsec(unittest.TestCase):
         cfg.configure_crowdsec(str(c), str(k), url)
         self.assertEqual((c.read_bytes(), k.read_bytes()), first, "a second run must change nothing")
 
-    def test_known_violations_a_present_but_empty_section_crashes(self):
-        """api, api.client and api.server.tls present with a null value: yaml loads None, and setdefault returns it."""
-        found = {}
-        for key, text in (("crowdsec/api-null", "api:\n"), ("crowdsec/client-null", "api:\n  client:\n"),
-                          ("crowdsec/tls-null", "api:\n  server:\n    tls:\n")):
-            d, c, k = self.files(text, "url: x\n")
-            try:
+    def test_a_present_but_empty_section_is_the_same_as_a_missing_one(self):
+        """api:, api.client:, api.server: or api.server.tls: with nothing under it loads as None."""
+        d, c, k = self.files("api: {}\n", "url: x\n")
+        cfg.configure_crowdsec(str(c), str(k), "https://h")
+        want = c.read_bytes()
+        for text in ("api:\n", "api:\n  client:\n", "api:\n  server:\n", "api:\n  server:\n    tls:\n"):
+            with self.subTest(config=text):
+                d, c, k = self.files(text, "url: x\n")
                 cfg.configure_crowdsec(str(c), str(k), "https://h")
-            except AttributeError as e:
-                found[key] = f"AttributeError: {e}"
-        check_known(self, "crowdsec/", found)
+                self.assertEqual(yaml.safe_load(c.read_text()), yaml.safe_load(want))
 
     @prop(st.sampled_from(["http", "ftp", "HTTP", "", "file", "wss", "https+x"]), HOSTS, st.sampled_from(["u@", "u:p@", ":p@"]))
     def test_a_url_that_is_not_plain_https_changes_nothing(self, scheme, host, userinfo):

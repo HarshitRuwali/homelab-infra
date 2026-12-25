@@ -12,7 +12,7 @@ firewall only sees traffic that crosses it, so anything sharing a layer 2
 segment, or any multi-homed host, is invisible to it. That is why this stack
 pairs a network sensor with host agents rather than relying on either alone.
 
-Four guests, **8 vCPU, 15.5 GB RAM, 81 GB disk** in total, sized for roughly
+Four guests, **8 vCPU, 15.5 GB RAM, 96 GB disk** in total, sized for roughly
 15 monitored hosts at 30 day retention. Suricata and the NetFlow capture run on
 the firewall itself and need no guest. Full specs, and the working behind each
 number, in [docs/reference](docs/reference/index.md).
@@ -131,10 +131,9 @@ and against a sandboxed copy of the system directories it writes to, so it
 checks what the scripts would do to a host: dry runs, the upgrade preflight and
 holds, agent group creation, HTTPS-only downloads (no wget without
 `--max-redirect=0`, the cloud image checksum check against a stubbed curl), and
-the guest table against the docs. Both test files list the defects they found
-in the shipped code in a `KNOWN_VIOLATIONS` table: each is reported on every
-run, and a check fails with "no longer a violation: remove it" once the code is
-fixed.
+the guest table against the docs. A defect that is found and not fixed at once
+goes into its `KNOWN_VIOLATIONS` table (empty now): it is reported on every run,
+and a check fails with "no longer a violation: remove it" once the code is fixed.
 `properties-test.sh` runs in a `python:3.12-slim` container (or a python3 that
 has `hypothesis` and `pyyaml`) and installs nothing on the host.
 `PROP_EXAMPLES=N` changes the example count; the draws are fixed, and
