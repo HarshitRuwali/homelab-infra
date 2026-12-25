@@ -72,8 +72,9 @@ if [ "$REMOVE" -eq 1 ]; then
 fi
 
 if ! command -v conntrack >/dev/null || ! command -v nft >/dev/null; then
-    run env DEBIAN_FRONTEND=noninteractive apt-get update -q
-    run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q conntrack nftables
+    # This script may arrive on stdin, which a child must not read.
+    run env DEBIAN_FRONTEND=noninteractive apt-get update -q </dev/null
+    run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q conntrack nftables </dev/null
 fi
 
 put 0755 "$PROGRAM" <<'PROGRAM'
@@ -132,7 +133,8 @@ put 0755 "$NOTICE" <<'NOTICE'
 cat <<'TEXT'
 
   Network activity on this VM is recorded, in the VM and at the home firewall:
-  addresses, ports, times, amounts of data and site names, kept for 30 days.
+  addresses, ports, times, amounts of data and site names. The records are kept
+  for 30 days, daily totals per destination for longer.
   The content of the traffic and the commands you run are not recorded.
 
 TEXT

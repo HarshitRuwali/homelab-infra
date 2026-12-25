@@ -10,14 +10,14 @@ line per VM address, peer, protocol and port:
    "peer":...,"proto":...,"port":...,"opened":n,"closed":n,"up":bytes,"down":bytes}
 
 dir is who opened the connection (fwd: traffic the VM passed on, for example for its
-containers). up is what the VM sent. Bytes are known when a connection closes. port is the
+containers; vm is empty then). up is what the VM sent. Bytes are known when a connection closes. port is the
 port that was connected to. A line {"t":"state",...} is printed when a VM starts or stops
 answering; a VM that is switched off is normal.
 
 EVERYTHING THE VM SENDS IS UNTRUSTED: its user has root there. Output is capped in size and
-time, only complete conntrack lines are parsed, and only parsed addresses and numbers are
-printed again. Its user can also stop or fake the records; the last successful fetch is a
-metric, so silence raises an alert, and the firewall keeps its own records.
+time and added up as it arrives, only complete conntrack lines are parsed, and only parsed addresses and numbers are
+printed again. Its user can also stop or fake the records; the last fetch that
+brought a record is a metric, so silence raises an alert, and the firewall keeps its own records.
 
     lease-netlog-collector.py CONFIG.json           run until stopped
     lease-netlog-collector.py CONFIG.json --once    one round
@@ -33,8 +33,9 @@ import threading
 import time
 
 MAX_LINES = 40000             # recorder lines per VM and round; the rest waits for the next
-MAX_BYTES = 24 * 1024 * 1024  # of output per VM and round
+MAX_LINE = 1024               # bytes; a record has about 250
 MAX_SECONDS = 45              # per VM and round
+SILENT_AFTER = 300            # seconds without a single record before a VM is called silent
 MAX_RECORDS = 300             # JSON lines per VM and round, largest first; the rest is summed
 METRIC = "fleet_lease_netlog_last_success_timestamp_seconds"
 
@@ -71,39 +72,63 @@ def network_of(address):
     return "internet" if address.is_global and not address.is_multicast else "private"
 
 
-def summarise(lines, target, ignored):
-    """The JSON records for one VM and round."""
-    own = {ipaddress.ip_address(a) for a in target["addresses"]}
-    groups = {}
-    for line in lines:
-        event = parse_event(line)
-        if event is None:
-            continue
-        kind, proto, src, dst, port, sent, replied = event
-        if src in own or dst not in own:
-            way, vm, peer, up, down = ("out" if src in own else "fwd"), src, dst, sent, replied
+class Round:
+    """Adds up the lines of one VM and round as they arrive, so nothing it sends is kept whole."""
+
+    def __init__(self, target, ignored):
+        self.guest = target["guest"]
+        self.own = {ipaddress.ip_address(a) for a in target["addresses"]}
+        self.ignored = ignored
+        self.groups = {}
+        self.events = 0
+        self.lines = 0
+        self.first = ""
+        self.cursor = None  # only the last line can be it
+
+    def take(self, line):
+        self.lines += 1
+        self.cursor = None
+        if self.lines == 1:
+            self.first = line.strip()
+        elif line.startswith("-- cursor: "):
+            self.cursor = line[len("-- cursor: "):].strip()
         else:
-            way, vm, peer, up, down = "in", dst, src, replied, sent
-        if way == "in" and proto == "tcp" and port == 22 and peer in ignored:
-            continue  # this collector's own logins
-        entry = groups.setdefault((way, network_of(peer), str(vm), str(peer), proto, port), [0, 0, 0, 0])
+            event = parse_event(line)
+            if event is not None:
+                self.events += 1
+                self.add(*event)
+
+    def add(self, kind, proto, src, dst, port, sent, replied):
+        if src in self.own:
+            way, vm, peer, up, down = "out", str(src), dst, sent, replied
+        elif dst in self.own:
+            way, vm, peer, up, down = "in", str(dst), src, replied, sent
+            if proto == "tcp" and port == 22 and peer in self.ignored:
+                return  # this collector's own logins
+        else:
+            # Neither address is the VM's: a container's traffic, or an invention. The source is
+            # not repeated, because it could be another VM's address.
+            way, vm, peer, up, down = "fwd", "", dst, sent, replied
+        entry = self.groups.setdefault((way, network_of(peer), vm, str(peer), proto, port), [0, 0, 0, 0])
         entry[0 if kind == "NEW" else 1] += 1
         entry[2] += up
         entry[3] += down
-    ordered = sorted(groups.items(), key=lambda kv: (-(kv[1][2] + kv[1][3]), -kv[1][0]))
-    rest = {}
-    for (way, net, vm, _peer, _proto, _port), entry in ordered[MAX_RECORDS:]:
-        total = rest.setdefault((way, net, vm, "other", "other", 0), [0, 0, 0, 0])
-        for i, value in enumerate(entry):
-            total[i] += value
-    names = ("dir", "net", "vm", "peer", "proto", "port")
-    return [{"t": "conn", "guest": target["guest"], **dict(zip(names, key)),
-             "opened": e[0], "closed": e[1], "up": e[2], "down": e[3]}
-            for key, e in ordered[:MAX_RECORDS] + list(rest.items())]
+
+    def records(self):
+        ordered = sorted(self.groups.items(), key=lambda kv: (-(kv[1][2] + kv[1][3]), -kv[1][0]))
+        rest = {}  # one line per direction and network, whatever addresses were sent
+        for (way, net, _vm, _peer, _proto, _port), entry in ordered[MAX_RECORDS:]:
+            total = rest.setdefault((way, net, "", "other", "other", 0), [0, 0, 0, 0])
+            for i, value in enumerate(entry):
+                total[i] += value
+        names = ("dir", "net", "vm", "peer", "proto", "port")
+        return [{"t": "conn", "guest": self.guest, **dict(zip(names, key)),
+                 "opened": e[0], "closed": e[1], "up": e[2], "down": e[3]}
+                for key, e in ordered[:MAX_RECORDS] + list(rest.items())]
 
 
-def fetch(target, cursor):
-    """(exit code or None when stopped, output) of one read of the recorder's journal."""
+def fetch(target, cursor, take):
+    """Read the recorder's journal once, line by line. The exit code, or None when it was cut off."""
     since = f"--after-cursor={shlex.quote(cursor)}" if cursor else "--since=-10min"
     remote = ("systemctl is-active lease-netlog.service && "
               f"journalctl -q -t lease-netlog -o cat --show-cursor -n +{MAX_LINES} {since}")
@@ -111,53 +136,61 @@ def fetch(target, cursor):
                "-o", "ClearAllForwardings=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
                "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "LogLevel=ERROR",
                target["ssh_host"], remote]
-    # stderr goes into the same capped pipe: a VM can flood that as well
+    # stderr goes into the same pipe: a VM can flood that as well
     proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     timer = threading.Timer(MAX_SECONDS, proc.kill)
     timer.start()
     try:
-        output = proc.stdout.read(MAX_BYTES + 1)
-        if len(output) > MAX_BYTES:
-            proc.kill()
-            return None, ""
-        code = proc.wait()
+        # The state line, the records and the position. The remote side was asked for no more, and
+        # a VM that sends more, or a line longer than any record, is cut off.
+        for _ in range(MAX_LINES + 2):
+            line = proc.stdout.readline(MAX_LINE)
+            if not line:
+                code = proc.wait()
+                return None if code < 0 else code
+            if len(line) == MAX_LINE:
+                return None
+            take(line.decode("utf-8", "replace"))
+        return None if proc.stdout.read(1) else proc.wait()
     finally:
         timer.cancel()
-        proc.stdout.close()
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-    return (None if code < 0 else code), output.decode("utf-8", "replace")
+        proc.stdout.close()
 
 
 def read_target(target, seen, ignored):
     """One VM, one round: (state word, records). Updates seen["cursor"] and seen["last_success"]."""
-    code, output = fetch(target, seen.get("cursor"))
-    lines = output.splitlines()
+    now = Round(target, ignored)
+    code = fetch(target, seen.get("cursor"), now.take)
     if code == 255:
         return "unreachable", []
     if code is None:
         return "too much output or too slow", []
-    if not lines or lines[0].strip() != "active":
+    if now.first != "active":
         return "recorder not running", []
     if code != 0:
         # The journal was cleared, so the position means nothing any more.
         seen["cursor"] = None
         return "journal not readable", []
-    lines = lines[1:]
-    if lines and lines[-1].startswith("-- cursor: "):
-        cursor = lines.pop()[len("-- cursor: "):].strip()
-        if not CURSOR.fullmatch(cursor):
+    if now.cursor is not None:
+        if not CURSOR.fullmatch(now.cursor):
             return "bad cursor", []
-        seen["cursor"] = cursor
-    elif lines:
+        seen["cursor"] = now.cursor
+    elif now.lines > 1:
         return "bad output", []
-    seen["last_success"] = int(time.time())
-    return "recording", summarise(lines, target, ignored)
+    # This login is a connection itself, so a recorder that works has seen at least that. One
+    # round may miss it; a recorder that runs and records nothing is not a success.
+    if now.events:
+        seen["last_success"] = int(time.time())
+    elif time.time() - seen.get("last_success", 0) > SILENT_AFTER:
+        return "recorder silent", []
+    return "recording", now.records()
 
 
 def write_metrics(path, targets, state):
-    text = (f"# HELP {METRIC} When the connection records of a leased VM were last fetched; 0 is never.\n"
+    text = (f"# HELP {METRIC} When a connection record of a leased VM was last fetched; 0 is never.\n"
             f"# TYPE {METRIC} gauge\n")
     for target in targets:
         text += f'{METRIC}{{guest="{target["guest"]}"}} {state.get(target["guest"], {}).get("last_success", 0)}\n'
@@ -189,10 +222,11 @@ def round_of(config, state):
         if word != seen.get("word"):
             say({"t": "state", "guest": target["guest"], "state": word})
             seen["word"] = word
+        # Kept before the lines are printed, and per VM, so trouble with one never repeats another's.
+        save_state(config["state_file"], state)
+        write_metrics(config["textfile"], config["targets"], state)
         for record in records:
             say(record)
-    save_state(config["state_file"], state)
-    write_metrics(config["textfile"], config["targets"], state)
 
 
 def main(argv):

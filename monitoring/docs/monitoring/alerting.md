@@ -189,8 +189,8 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `tenant-guest-egress-high` | warning | 0m | a guest on the tenant or lease bridges (`vmbr2`, `vmbr5`) averaged over **10 MB/s** sent for 15 min; the lease cap is 12.5 MB/s |
     | `tenant-smtp-dropped-counter` | critical | 0m | the Proxmox firewall's `smtp` rule dropped packets in the last 10 min (the exact counter behind `tenant-smtp-attempt`) |
     | `tenant-guest-exporter-stale` | warning | 5m | the Proxmox guest exporter has not completed a run for over 20 min; a failed read keeps the old file, so its age is how a failure shows |
-    | `tenant-lease-traffic-log-stopped` | warning | 5m | fewer than 5 `leaseflow` run lines in 10 min, **and no data also fires**: data per destination and site names are being lost |
-    | `tenant-lease-recorder-quiet` | warning | 10m | the connection records inside a leased VM have not been fetched for over 15 min while the VM is running; its user may have stopped the recorder |
+    | `tenant-lease-traffic-log-stopped` | warning | 5m | fewer than 5 `leaseflow` run lines in 10 min, **and no data also fires**: the script, NetFlow, Suricata or the syslog path stopped, and data per destination or site names are being lost |
+    | `tenant-lease-recorder-quiet` | warning | 10m | the connection records inside a leased VM have not brought a single record for over 15 min while the VM is running; its user may have stopped the recorder |
 
 ## Rule structure
 

@@ -113,6 +113,7 @@ if [ "$APPLY" -eq 1 ]; then
     echo "$last"
     case "$last" in
         '{"t":"run",'*) echo "ok: the last line is the run line the alert rule reads" ;;
+        '{"t":"stale",'*) die "flowd.log or eve.json has not grown for 30 minutes: fix NetFlow or Suricata first" ;;
         *) die "the last line is not the run line, so the alert rule could not read it" ;;
     esac
 else

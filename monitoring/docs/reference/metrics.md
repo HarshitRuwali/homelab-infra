@@ -178,7 +178,7 @@ minute). The records themselves are in Loki:
 
 | Metric | Meaning |
 |---|---|
-| `fleet_lease_netlog_last_success_timestamp_seconds` | Unix time the connection records of a leased VM were last fetched, labelled `guest`; `0` is never. Its age grows while the VM is switched off, so join it with the VM's tap device, as `tenant-lease-recorder-quiet` does |
+| `fleet_lease_netlog_last_success_timestamp_seconds` | Unix time of the last fetch that brought a connection record from a leased VM, labelled `guest`; `0` is never. The fetch's own login is one, so a working recorder never stays silent. Its age grows while the VM is switched off, so join it with the VM's tap device, as `tenant-lease-recorder-quiet` does |
 
 ## GPU telemetry
 

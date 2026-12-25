@@ -16,8 +16,9 @@ what was appended since the last one and writes JSON lines to syslog as the prog
   {"t":"flow", ...}  one per VM, peer, protocol, port and name: up and down are bytes,
                      up is what the VM sent; side says whose port it is (vm or peer)
   {"t":"site", ...}  one per VM, name and peer: connections that named that site
-  {"t":"run", ...}   always the last line, also when there was no traffic. It is the
-                     heartbeat the alert rule reads; a run that fails does not write it
+  {"t":"run", ...}   always the last line, also when no lease had traffic. It is the
+                     heartbeat the alert rule reads, so a run that fails does not write it,
+                     and a run whose sources went quiet writes {"t":"stale", ...} instead
 
 NetFlow reports a connection when it ends, or every 30 minutes while it lasts, so a long
 download appears late and in pieces. Names come from the first packets of a connection
@@ -63,6 +64,9 @@ MAX_LINES = 400
 # Names remembered for connections whose flow record has not arrived yet.
 MAX_NAMES = 10000
 NAME_TTL = 6 * 3600
+# Both files collect every inside segment, so one that has not grown for this long has lost its
+# writer (flowd, the NetFlow export or Suricata) and the leases would look idle.
+STALE_AFTER = 1800
 PROTO = {1: "icmp", 6: "tcp", 17: "udp"}
 
 
@@ -297,7 +301,9 @@ def run():
     state["names"] = dict(sorted(fresh, key=lambda kv: kv[1][1])[-MAX_NAMES:])
 
     lines = list(flow_lines(flows)) + list(site_lines(sites))
-    lines.append({"t": "run", "records": records, "flows": len(flows), "sites": len(sites),
+    ages = {f"{name}_age": max(0, now - int(os.stat(path).st_mtime))
+            for name, path in (("flowd", FLOWD_LOG), ("eve", EVE_LOG))}
+    lines.append({"t": "stale" if max(ages.values()) > STALE_AFTER else "run", **ages, "records": records, "flows": len(flows), "sites": len(sites),
                   "flows_cut": max(0, len(flows) - MAX_LINES), "sites_cut": max(0, len(sites) - MAX_LINES)})
     # State before lines: a crash between the two loses a minute instead of counting it twice.
     if not STDOUT:

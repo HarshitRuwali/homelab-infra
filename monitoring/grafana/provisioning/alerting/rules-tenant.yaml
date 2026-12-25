@@ -1066,8 +1066,8 @@ groups:
       # ---------------------------------------------------------------
       # Dead-man switch for the lease traffic log. leaseflows.py on the
       # firewall writes a run line every minute, traffic or not, and none when
-      # it fails, so silence means the script, the syslog path or Loki is
-      # broken, and data per destination and site names are being lost. No data
+      # it fails or when flowd.log or eve.json stopped growing, so silence means
+      # the script, NetFlow, Suricata, the syslog path or Loki is broken, and data per destination and site names are being lost. No data
       # alerts, like the pfstats rule above and for the same reason.
       - uid: tenant-lease-traffic-log-stopped
         title: Lease Traffic Log Stopped
@@ -1078,7 +1078,7 @@ groups:
           host: opnsense
         annotations:
           summary: "Fewer than 5 lease traffic log runs arrived in the last 10 minutes. Data per destination and site names of the leased VMs are not being recorded."
-          runbook: "On the firewall run LEASEFLOWS_STDOUT=1 /usr/local/sbin/leaseflows.py and read the error, then check the leaseflows cron job and that the remote syslog destination forwards leaseflow. If Firewall Stats Stopped fires too, the syslog path is the fault. The filter log and DNS log do not depend on this script."
+          runbook: "On the firewall run LEASEFLOWS_STDOUT=1 /usr/local/sbin/leaseflows.py and read the error. A stale line instead of a run line means flowd.log (NetFlow) or eve.json (Suricata) stopped growing: see its flowd_age and eve_age. Then check the leaseflows cron job and that the remote syslog destination forwards leaseflow. If Firewall Stats Stopped fires too, the syslog path is the fault. The filter log and DNS log do not depend on this script."
           __dashboardUid__: tenant-activity
           __panelId__: "31"
         noDataState: Alerting
@@ -1107,7 +1107,8 @@ groups:
 
       # ---------------------------------------------------------------
       # Only the recorder inside a leased VM sees its Tailscale traffic, and the leaseholder, who is root there, can stop it. The
-      # collector on the bastion notes each successful fetch; this fires when
+      # collector on the bastion notes each fetch that brought a record, and its
+      # own login is one, so a recorder that runs blind counts as quiet; this fires when
       # that is over 15 minutes old while the VM is running. Running means its
       # tap device exists on the hypervisor, which the VM cannot influence, so
       # a VM that is switched off is quiet here. The 10 minute wait covers a
@@ -1120,7 +1121,7 @@ groups:
           severity: warning
         annotations:
           summary: "The connection records of {{ $labels.guest }} have not been fetched for over 15 minutes while it is running."
-          runbook: "On the bastion: journalctl -u lease-netlog-collector -n 50 says why (unreachable, recorder not running). In the VM: systemctl status lease-netlog. Stopped by hand means someone turned it off: ask the leaseholder. The firewall's records continue either way."
+          runbook: "On the bastion: journalctl -u lease-netlog-collector -n 50 says why (unreachable, recorder not running, recorder silent). In the VM: systemctl status lease-netlog. Stopped by hand means someone turned it off: ask the leaseholder. The firewall's records continue either way."
           __dashboardUid__: tenant-activity
           __panelId__: "30"
         noDataState: OK

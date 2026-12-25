@@ -166,6 +166,11 @@ with tempfile.TemporaryDirectory() as tmp:
     lines, proc = run(expect=1, LEASEFLOWS_FLOWD_LOG=str(tmp / "missing"))
     check(not lines, "a failed run wrote the run line, so the dead-man rule would stay quiet")
 
+    for path in (flowd, eve):
+        os.utime(path, (1, 1))
+        lines, _ = run()
+        check([x["t"] for x in lines] == ["stale"], f"{path.name} lost its writer and the heartbeat went on: {lines}")
+        os.utime(path)
     before = (tmp / "state" / "state.json").read_text()
     _, proc = run(LEASEFLOWS_STDOUT="1")
     check(proc.stdout.strip().splitlines()[-1].startswith('{"t":"run",'), "the preview does not end with the run line")

@@ -15,7 +15,9 @@
  * default: prints before and after, validates through the models, saves nothing. --apply saves
  * and does what the GUI's Apply does, only for a part that changed: it restarts syslog-ng, and
  * Suricata, which listens on a copy of the traffic, so a restart interrupts inspection for some
- * seconds and no connection. It stops when Suricata runs inline.
+ * seconds and no connection. It stops when Suricata runs inline. A run that was interrupted
+ * after saving is completed by the next one: what counts is the configuration the services
+ * read, not only the saved one. It fails when a service does not run afterwards.
  */
 require_once 'script/load_phalcon.php';
 use OPNsense\Core\Config;
@@ -51,7 +53,7 @@ $syslogChanged = false;
 $found = false;
 foreach ($syslog->destinations->destination->iterateItems() as $uuid => $dest) {
     $programs = array_filter(explode(',', (string)$dest->program), 'strlen');
-    if (!in_array('pfstats', $programs, true)) {
+    if (!in_array($revert ? PROGRAM : 'pfstats', $programs, true)) {
         continue;
     }
     $found = true;
@@ -65,13 +67,13 @@ foreach ($syslog->destinations->destination->iterateItems() as $uuid => $dest) {
         $syslogChanged = true;
     }
 }
-if (!$found) {
+if (!$found && !$revert) {
     fwrite(STDERR, "no remote syslog destination forwards pfstats: set that up first\n");
     exit(1);
 }
 
 $ids = new \OPNsense\IDS\IDS();
-if ((string)$ids->general->mode !== 'pcap') {
+if (!$revert && (string)$ids->general->mode !== 'pcap') {
     fwrite(STDERR, "Suricata mode is '" . (string)$ids->general->mode . "', not pcap: a restart could cut traffic\n");
     exit(1);
 }
@@ -84,7 +86,15 @@ $idsChanged = (string)$log->tls->custom !== $wantFields || (string)$log->quic->e
 $log->tls->custom = $wantFields;
 $log->quic->enable = $wantQuic;
 
-if (!$syslogChanged && !$idsChanged) {
+// Saved is not enough: an earlier run may have stopped before the services got it.
+function rendered($file, $needle)
+{
+    return strpos((string)@file_get_contents($file), $needle) !== false;
+}
+$syslogReload = $syslogChanged || rendered('/usr/local/etc/syslog-ng.conf.d/syslog-ng-destinations.conf', PROGRAM) === $revert;
+$idsReload = $idsChanged || rendered('/usr/local/etc/suricata/suricata.yaml', 'custom: [' . TLS_FIELDS . ']') === $revert;
+
+if (!$syslogReload && !$idsReload) {
     echo "nothing to change\n";
     exit(0);
 }
@@ -104,13 +114,27 @@ Config::getInstance()->save();
 Config::getInstance()->unlock();
 
 $steps = [];
-if ($syslogChanged) {
+if ($syslogReload) {
     array_push($steps, 'template reload OPNsense/Syslog', 'syslog restart');
 }
-if ($idsChanged) {
+if ($idsReload) {
     array_push($steps, 'template reload OPNsense/IDS', 'ids install rules', 'ids restart');
 }
 foreach ($steps as $step) {
     echo "+ configctl $step: " . trim((string)shell_exec("/usr/local/sbin/configctl $step")) . "\n";
 }
-echo "saved\n";
+foreach (['syslog', 'ids'] as $service) {
+    for ($try = 0; $try < 20; $try++) {
+        $status = trim((string)shell_exec("/usr/local/sbin/configctl $service status"));
+        if (strpos($status, 'is running') !== false) {
+            break;
+        }
+        sleep(2);
+    }
+    echo "$service: $status\n";
+    if (strpos($status, 'is running') === false) {
+        fwrite(STDERR, "$service is not running after the change: start it in the GUI, then run this again\n");
+        exit(1);
+    }
+}
+echo "saved and loaded\n";

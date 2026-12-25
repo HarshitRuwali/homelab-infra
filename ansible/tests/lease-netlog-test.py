@@ -89,6 +89,15 @@ with tempfile.TemporaryDirectory() as tmp:
     call = answer("")
     check(f"--after-cursor='{CURSOR}'" in call, "the next round does not go on from the position: " + call)
     check(not said, f"a quiet round printed something: {said}")
+    # nft flush ruleset in the VM: the service is active and nothing comes any more
+    state["vm-a"]["last_success"] = int(time.time()) - 1000
+    was = state["vm-a"]["last_success"]
+    answer("")
+    check(said == [{"t": "state", "guest": "vm-a", "state": "recorder silent"}] and state["vm-a"]["last_success"] == was,
+          f"a recorder that records nothing counts as healthy: {said}")
+    answer(OWN_SSH)
+    check(state["vm-a"]["last_success"] > was and [r["t"] for r in said] == ["state"],
+          "the collector's own login does not prove that the recorder works, or is printed")
 
     good = dict(state["vm-a"])
     state["vm-a"]["last_success"] = 5
@@ -96,6 +105,7 @@ with tempfile.TemporaryDirectory() as tmp:
             ("off", {"code": 255, "first": "ssh: connect: timed out", "cursor": None}, "unreachable"),
             ("recorder stopped", {"code": 3, "first": "inactive", "cursor": None}, "recorder not running"),
             ("no cursor", {"text": NEW_OUT, "cursor": None}, "bad output"),
+            ("a longer line than any record", {"text": "[NEW] tcp " + "src=1 " * 300}, "too much output or too slow"),
             ("hostile cursor", {"text": NEW_OUT, "cursor": "x'; reboot #"}, "bad cursor")):
         answer(**kwargs)
         check(said == [{"t": "state", "guest": "vm-a", "state": word}], f"{what}: {said}")
@@ -103,16 +113,35 @@ with tempfile.TemporaryDirectory() as tmp:
     answer(code=1, cursor=None)
     check(state["vm-a"]["cursor"] is None and state["vm-a"]["last_success"] == 5, "a cleared journal keeps a dead position")
 
-    c.MAX_BYTES, c.MAX_SECONDS = 100000, 2
+    c.MAX_SECONDS = 2
     for what, extra in (("endless output", "exec yes '[NEW] tcp'"), ("a hanging VM", "exec sleep 60")):
         began = time.monotonic()
         answer(extra=extra)
         check(time.monotonic() - began < 10 and state["vm-a"]["word"] == "too much output or too slow", f"{what} was not cut off")
 
     many = [NEW_OUT.replace("192.0.2.1", f"192.0.{i // 250}.{i % 250 + 1}") for i in range(1000)]
-    records = c.summarise(many, TARGET, set())
+    def summarise(lines):
+        now = c.Round(TARGET, set())
+        for line in ["active"] + lines:
+            now.take(line)
+        return now.records()
+
+    records = summarise(many)
     # 300 lines and one remainder per network (192.0.2.0/24 is private, its neighbours are not)
     check(len(records) == 302 and sum(r["opened"] for r in records) == 1000, f"the cap lost connections: {len(records)}")
+    forged = summarise([f"[NEW] tcp 6 src=10.10.{i // 250}.{i % 250} dst=1.1.1.1 dport={i}" for i in range(20000)])
+    check(len(forged) <= 309 and sum(r["opened"] for r in forged) == 20000, f"invented sources get past the cap: {len(forged)}")
+    check(all(r["vm"] == "" for r in forged), "an invented source is printed as the VM")
+
+    # A hostile VM next to an honest one: the honest one's round is kept whatever the other sends.
+    (tmp / "answer").write_text(f'case "$*" in *vm-b*) exec yes "[NEW] tcp" ;; esac\ncat "{tmp}/out"\n')
+    (tmp / "out").write_text(f"active\n{NEW_OUT}\n-- cursor: {CURSOR}\n")
+    two = {**config, "targets": [TARGET, {**TARGET, "guest": "vm-b", "ssh_host": "vm-b"}]}
+    fresh = {}
+    c.round_of(two, fresh)
+    text = prom.read_text()
+    check(fresh["vm-b"]["word"] == "too much output or too slow" and fresh["vm-a"]["cursor"] == CURSOR
+          and re.search(r'"vm-a"\} \d{10}\n.*"vm-b"\} 0\n', text), f"one VM's output cost another's round: {fresh} {text}")
 
 check(c.network_of(c.ipaddress.ip_address("239.255.255.250")) == "private", "local multicast counts as internet")
 

@@ -286,7 +286,8 @@ regenerated. That's why step 4 comes first.
   hard-coded in the VM (such as `8.8.8.8`) is redirected to it. DNS over TLS
   (TCP 853) and DNS over QUIC (UDP 853) are blocked. DNS over HTTPS, and DNS
   inside your own Tailscale tunnel, can't be seen.
-- Network activity is recorded and kept for 30 days. The firewall logs the new
+- Network activity is recorded. The records are kept for 30 days, and daily totals
+  for the largest destinations without a limit. The firewall logs the new
   connections from the VM (addresses, ports, time), the amount of data, the site
   names and the DNS lookups it answers. A small recorder in the VM
   (`lease-netlog`) logs the same facts, names apart, for the connections inside

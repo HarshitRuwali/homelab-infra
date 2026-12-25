@@ -355,11 +355,13 @@ and logs JSON lines as the syslog program `leaseflow`:
 ```json
 {"t":"flow","vm":"10.10.90.10","peer":"192.0.2.10","proto":"tcp","port":443,"side":"peer","name":"example.org","up":1753,"down":6252,"up_pkts":11,"down_pkts":11,"records":2}
 {"t":"site","vm":"10.10.90.10","name":"example.org","peer":"192.0.2.10","port":443,"via":"tls","n":1}
-{"t":"run","records":2622,"flows":1,"sites":1,"flows_cut":0,"sites_cut":0}
+{"t":"run","flowd_age":2,"eve_age":0,"records":2622,"flows":1,"sites":1,"flows_cut":0,"sites_cut":0}
 ```
 
 `up` is what the VM sent, in bytes. The run line is written every minute, traffic
-or not, and is what `tenant-lease-traffic-log-stopped` watches. At most 400 lines
+or not, and is what `tenant-lease-traffic-log-stopped` watches. When `flowd.log` or
+`eve.json` has not grown for 30 minutes it is a `stale` line instead, so a dead
+NetFlow export or Suricata raises the same alert. At most 400 lines
 of each kind are written per run, largest first; the remaining flows are summed
 under the peer `other`, and `flows_cut` and `sites_cut` count what was left out.
 NetFlow reports a connection when it ends, or every 30 minutes while it lasts, so
