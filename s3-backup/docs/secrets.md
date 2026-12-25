@@ -27,7 +27,8 @@ you gain is:
   is not on the HDD, not in `backup.env`, and not in a config backup.
 - **Nothing sensitive is at rest after a run.** The password lives on tmpfs
   and is removed when the run ends; systemd's `RuntimeDirectory=` deletes
-  `/run/s3-backup` even if the process is `SIGKILL`ed.
+  `/run/s3-backup` even if the process is `SIGKILL`ed. A command started by hand
+  keeps its copy in its own `/run/s3-backup.XXXXXX`.
 
 If you want no long-lived key on disk at all, that is **IAM Roles Anywhere**:
 set `BOOTSTRAP_AWS_PROFILE` to a profile in `/root/.aws` that uses
@@ -109,8 +110,9 @@ exists, so this cannot silently replace a working password.
 ## Rotation
 
 **S3 access key** (routine). Delete the old key in IAM, then re-run setup: it
-notices the secret exists, keeps the restic password, mints a fresh S3 key and
-writes it into the secret.
+notices the stored key is no longer active, keeps the restic password, mints a
+fresh S3 key and writes it into the secret (or into `backup.env` with
+`SECRETS_BACKEND=file`). While the stored key is active, setup leaves it alone.
 
 ```bash
 aws iam list-access-keys --user-name s3-backup-homelab      # find the old one
@@ -127,14 +129,17 @@ sudo s3-backup preflight
 value only makes the repository unopenable. Use restic's own key management:
 
 ```bash
+# the tmpfs copy only exists while a command runs, so make one for this
+sudo install -m 0600 /dev/null /run/restic-pw    # then put the current password in it
+
 # add a new key to the repository, then remove the old one
 docker run --rm -it -e RESTIC_REPOSITORY -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   -e AWS_DEFAULT_REGION -e RESTIC_PASSWORD_FILE=/run/secrets/pw \
-  -v /run/s3-backup/restic-password:/run/secrets/pw:ro \
+  -v /run/restic-pw:/run/secrets/pw:ro \
   s3-backup-runner:1.0.0 restic key add
 ```
 
-Then update the secret to the new password, verify with `s3-backup snapshots`,
+Then delete `/run/restic-pw`, update the secret to the new password, verify with `s3-backup snapshots`,
 and only then `restic key remove` the old one.
 
 ## Disaster recovery

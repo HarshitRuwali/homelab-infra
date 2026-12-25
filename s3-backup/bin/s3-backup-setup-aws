@@ -71,11 +71,16 @@ check_deployment_freshness
 
 # Read the existing config for defaults, without the strict validation
 # load_config applies (the file is deliberately incomplete at this point).
+# The key names are cleared first, so what they hold afterwards came from the file.
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 # shellcheck source=/dev/null
 set -a
 # shellcheck source=/dev/null
 source "$CONFIG_FILE"
 set +a
+# The backup host's S3 key as currently stored. Kept apart from AWS_ACCESS_KEY_ID,
+# which from here on is only ever the admin key.
+STORED_KEY_ID="${AWS_ACCESS_KEY_ID:-}"; STORED_KEY_SECRET="${AWS_SECRET_ACCESS_KEY:-}"
 : "${SECRETS_BACKEND:=file}"
 : "${RUNNER_IMAGE:=s3-backup-runner:1.0.0}"
 : "${AWSCLI_IMAGE:=amazon/aws-cli:2.17.0}"
@@ -270,15 +275,23 @@ else
   plan "attach least-privilege policy for s3://$BUCKET"
 fi
 
-# Only mint a key when there is somewhere to put it and none is configured yet.
+# stored_key_works: a full key pair is stored and IAM still lists it as an active
+# key of $IAM_USER. A key deleted or disabled in IAM (that is how it is rotated)
+# does not count, so the next run mints a new one.
+stored_key_works() {
+  local active
+  [[ -n "$STORED_KEY_ID" && -n "$STORED_KEY_SECRET" ]] || return 1
+  (( S3_USER_EXISTED )) || return 1
+  active="$(awscli iam list-access-keys --user-name "$IAM_USER" \
+              --query "AccessKeyMetadata[?Status=='Active'].AccessKeyId" --output text)" \
+    || die "cannot list the access keys of $IAM_USER"
+  grep -qxF -- "$STORED_KEY_ID" <<<"${active//[[:space:]]/$'\n'}"
+}
+
+# Mint a key only when the one already stored does not work. With a secret, the
+# stored key is the one in it, read below.
 need_key=1
-if (( S3_USER_EXISTED )); then
-  if (( WANT_SECRET )); then
-    need_key=0   # decided below, once the existing secret has been inspected
-  elif [[ -n "${AWS_ACCESS_KEY_ID:-}" ]]; then
-    need_key=0
-  fi
-fi
+if (( ! WANT_SECRET )) && stored_key_works; then need_key=0; fi
 
 # --- 3. secret ---------------------------------------------------------------
 RESTIC_PW=""
@@ -297,11 +310,14 @@ if (( WANT_SECRET )); then
                    --query SecretString --output text)"
       RESTIC_PW="$(printf '%s' "$payload" | docker run --rm -i "$RUNNER_IMAGE" \
                      jq -r 'if type=="object" then (.restic_password // "") else . end')"
+      STORED_KEY_ID="$(printf '%s' "$payload" | docker run --rm -i "$RUNNER_IMAGE" \
+                         jq -r 'if type=="object" then (.aws_access_key_id // "") else "" end')"
+      STORED_KEY_SECRET="$(printf '%s' "$payload" | docker run --rm -i "$RUNNER_IMAGE" \
+                             jq -r 'if type=="object" then (.aws_secret_access_key // "") else "" end')"
       unset payload
       [[ -n "$RESTIC_PW" ]] || die "existing secret has no restic_password; refusing to overwrite it"
       skip "reusing the restic password already in the secret"
-      [[ -n "${AWS_ACCESS_KEY_ID:-}" ]] || need_key=1
-      (( S3_USER_EXISTED )) || need_key=1
+      if stored_key_works; then need_key=0; fi
     fi
   elif [[ -n "$PW_FILE" ]]; then
     [[ -r "$PW_FILE" ]] || die "cannot read $PW_FILE"
@@ -324,6 +340,8 @@ if (( need_key )); then
       --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)
     [[ -n "$S3_KEY_ID" ]] || die "failed to create an access key for $IAM_USER"
     did "created an access key for $IAM_USER (value not shown)"
+  elif (( WANT_SECRET && SECRET_EXISTS )); then
+    plan "create an access key for $IAM_USER, unless the one in $SECRET_ID is still active"
   else
     plan "create an access key for $IAM_USER"
   fi
@@ -331,7 +349,11 @@ else
   skip "keeping the S3 access key already configured"
 fi
 
-if (( WANT_SECRET )) && (( APPLY )); then
+# With no new key there is nothing to change in an existing secret, and writing
+# it again would drop the key pair it holds.
+if (( WANT_SECRET && APPLY && SECRET_EXISTS && ! need_key )); then
+  skip "$SECRET_ID left as it is"
+elif (( WANT_SECRET && APPLY )); then
   RP="$RESTIC_PW" AKID="$S3_KEY_ID" ASAK="$S3_KEY_SECRET" \
   docker run --rm -e RP -e AKID -e ASAK "$RUNNER_IMAGE" jq -n '
     {restic_password: env.RP}

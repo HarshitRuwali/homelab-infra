@@ -68,8 +68,9 @@ host, and writes the restic password to `/run/s3-backup`, a tmpfs.
 Secret values are passed to containers by environment *passthrough*
 (`docker run -e VAR`, no value in argv) and by stdin, never as command
 arguments, so nothing sensitive is visible in `ps`. The tmpfs copy is removed
-by an `EXIT` trap, and systemd's `RuntimeDirectory=s3-backup` deletes it even
-if the process is `SIGKILL`ed.
+by an `EXIT` trap, and systemd's `RuntimeDirectory=` deletes it even if the
+process is `SIGKILL`ed. The two units and every command started by hand each have
+their own copy, so one ending never removes another's.
 
 Full detail, including what this does and does not protect against, is in
 [Secrets](secrets.md).

@@ -114,8 +114,7 @@ cmd_list() {
     echo
     info "Immich mirror in S3"
     IMMICH_MOUNTS=()
-    local b c; read -r b c <<<"$(immich_remote_size)"
-    printf '  %s across %s objects at s3://%s/%s\n' "$(human "$b")" "$c" "$S3_BUCKET" "$IMMICH_PREFIX"
+    printf '  %s at s3://%s/%s\n' "$(immich_remote_summary)" "$S3_BUCKET" "$IMMICH_PREFIX"
     rclone_run lsd "s3:${S3_BUCKET}/${IMMICH_PREFIX}" 2>/dev/null | sed 's/^/  /' || true
   fi
 }
@@ -271,8 +270,8 @@ To load it:
 
   docker compose up -d ${NEXTCLOUD_DB_CONTAINER}
   sleep 20
-  docker exec -i ${NEXTCLOUD_DB_CONTAINER} sh -c 'mysql -u root -p"\$MYSQL_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS nextcloud; CREATE DATABASE nextcloud CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"'
-  ${dump_reader} ${dump} | docker exec -i ${NEXTCLOUD_DB_CONTAINER} sh -c 'mysql -u root -p"\$MYSQL_ROOT_PASSWORD"'
+  docker exec -i ${NEXTCLOUD_DB_CONTAINER} sh -c 'db="\${MYSQL_DATABASE:-\${MARIADB_DATABASE:-nextcloud}}"; mysql -u root -p"\${MYSQL_ROOT_PASSWORD:-\$MARIADB_ROOT_PASSWORD}" -e "DROP DATABASE IF EXISTS \\\`\$db\\\`; CREATE DATABASE \\\`\$db\\\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"'
+  ${dump_reader} ${dump} | docker exec -i ${NEXTCLOUD_DB_CONTAINER} sh -c 'mysql -u root -p"\${MYSQL_ROOT_PASSWORD:-\$MARIADB_ROOT_PASSWORD}"'
 EOF
   else
     cat <<EOF

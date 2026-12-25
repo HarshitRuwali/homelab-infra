@@ -86,9 +86,7 @@ check_s3_reachable() {
   local attempt out rc delay="${S3_PREFLIGHT_RETRY_DELAY:-2}"
   for attempt in 1 2 3 4 5; do
     RUNNER_MOUNTS=()
-    if out="$(run_in_runner rclone lsd "s3:${S3_BUCKET}" 2>&1)"; then
-      return 0
-    fi
+    out="$(run_in_runner rclone lsd "s3:${S3_BUCKET}" 2>&1)" && return 0
     rc=$?
     # Only InvalidAccessKeyId is retried: a freshly minted IAM access key is
     # genuinely eventually consistent. SignatureDoesNotMatch (wrong secret) and
