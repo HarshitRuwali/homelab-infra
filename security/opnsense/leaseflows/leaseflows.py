@@ -56,6 +56,7 @@ STDOUT = bool(os.environ.get("LEASEFLOWS_STDOUT"))
 PREVIEW_BYTES = 256 * 1024
 
 LEASE_NET = ipaddress.ip_network("10.10.90.0/24")
+LEASE_GATEWAY = ipaddress.ip_address("10.10.90.1")  # the firewall itself, not a VM
 LEASE_IFACE = "vtnet5"
 # Most that is read from each file in one run; the rest waits for the next run.
 MAX_READ = 24 * 1024 * 1024
@@ -72,9 +73,10 @@ PROTO = {1: "icmp", 6: "tcp", 17: "udp"}
 
 def is_lease(addr):
     try:
-        return ipaddress.ip_address(addr) in LEASE_NET
+        ip = ipaddress.ip_address(addr)
     except ValueError:
         return False
+    return ip in LEASE_NET and ip != LEASE_GATEWAY
 
 
 def clean_name(value):

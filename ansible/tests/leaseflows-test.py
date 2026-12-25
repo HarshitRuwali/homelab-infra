@@ -133,8 +133,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(names) == 3, f"an event with no name was logged: {names}")
     check(lines[-1]["t"] == "run" and lines[-1]["records"] == 5, f"the last line is not the run line: {lines[-1]}")
 
+    # The firewall's own address is in the lease subnet: its DNS replies belong to the VM that asked.
+    add(flowd, torn[20:] + flow(VM, 3333, "10.10.90.1", 53, 60, proto=17) + flow("10.10.90.1", 53, VM, 3333, 200, proto=17))
+    lines, _ = run()
+    dns = [(x["vm"], x["peer"], x["port"], x["up"], x["down"]) for x in lines if x["t"] == "flow" and x["proto"] == "udp"]
+    check(dns == [(VM, "10.10.90.1", 53, 60, 200)], f"the firewall counts as a leased VM: {dns}")
+
     # The torn records are completed, then both logs rotate and go on in new files.
-    add(flowd, torn[20:] + flow(VM, 40009, WEB, 443, 11))
+    add(flowd, torn + flow(VM, 40009, WEB, 443, 11))
     flowd.rename(tmp / "logs" / "flowd.log.000001")
     flowd.write_bytes(flow(WEB, 443, VM, 40001, 500))
     eve.rename(tmp / "logs" / "eve.json.0")
