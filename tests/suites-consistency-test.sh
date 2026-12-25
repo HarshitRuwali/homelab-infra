@@ -40,6 +40,12 @@ while IFS=$'\t' read -r file module tier needs cmd extra; do
 done <"$TABLE"
 ((rows > 0)) && ok || no "$TABLE has no rows"
 
+# --- run.sh: an option without its value is an error, not an endless loop -----
+for opt in --tier --module --needs --jobs -j --timeout --keep-logs; do
+  out="$(ulimit -v 2000000; timeout 10 tests/run.sh --list "$opt" 2>&1)"; rc=$?
+  [[ "$rc" == 2 && "$out" == *"$opt needs a value"* ]] && ok || no "tests/run.sh $opt without a value: exit $rc, want 2 and a message"
+done
+
 # --- the allowlist: existence, reason, not also a row -----------------------
 while IFS=$'\t' read -r file reason extra; do
   [[ -z "$file" || "$file" == \#* ]] && continue
@@ -59,12 +65,6 @@ while IFS= read -r f; do
 done < <(find . \( -path ./memory -o -path ./.git -o -path ./.claude -o -name node_modules -o -name __pycache__ \) -prune -o \
   -type f \( -path '*/tests/*.sh' -o -path '*/tests/*.py' -o -path './.github/scripts/*-test.sh' \) -print | sort)
 ((found > 0)) && ok || no "found no test files at all: the discovery patterns are broken"
-
-# --- run.sh: an option without its value is an error, not an endless loop -----
-for opt in --tier --module --needs --jobs -j --timeout --keep-logs; do
-  out="$(ulimit -v 2000000; timeout 10 tests/run.sh --list "$opt" 2>&1)"; rc=$?
-  [[ "$rc" == 2 && "$out" == *"$opt needs a value"* ]] && ok || no "tests/run.sh $opt without a value: exit $rc, want 2 and a message"
-done
 
 printf '%d checks passed, %d failed (%d table rows, %d test-shaped files found)\n' "$PASS" "$FAIL" "$rows" "$found"
 ((FAIL == 0))
