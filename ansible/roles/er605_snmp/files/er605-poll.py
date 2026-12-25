@@ -845,7 +845,7 @@ def run(data_dir=None, once=False, wans=None):
             try:
                 write_prom(render(sample, {"success": sample is not None, "duration": time.time() - start,
                                            "last_ok": last_ok}, ledger.reconnect_counts(), ledger.reboot_info()))
-            except OSError as e:
+            except (OSError, sqlite3.Error) as e:  # a locked or unreadable ledger too
                 if start - last_error >= ERROR_EVERY:
                     last_error = start
                     print(logfmt("poll_error", error=str(e)), flush=True)

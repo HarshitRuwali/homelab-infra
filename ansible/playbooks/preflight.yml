@@ -93,12 +93,16 @@
       ansible.builtin.shell:
         # pipefail matters: without it the exit status is grep's, so an
         # apt-get failure is invisible and this silently reports 0 pending.
+        # grep exits 1 when nothing matches, which is the honest answer 0; only
+        # that is forgiven, not the whole pipeline.
         cmd: |
           set -o pipefail
-          apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | grep -c '^Inst ' || true
+          apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | { grep -c '^Inst ' || [ $? -eq 1 ]; }
         executable: /bin/bash
       register: pf_pending
       changed_when: false
+      # A survey reports what it could not read instead of stopping.
+      failed_when: false
 
     - name: Report
       vars:
@@ -121,7 +125,7 @@
           ansible_managed={{ pf_marker_state }}
           docker={{ pf_docker.stat.exists }}
           reboot_pending={{ pf_reboot.stat.exists }}
-          pending_pkgs={{ pf_pending.stdout | trim }}
+          pending_pkgs={{ (pf_pending.stdout | trim) if pf_pending.rc == 0 else 'UNREADABLE (apt-get failed)' }}
 
     - name: Warn where Ansible cannot reach root
       ansible.builtin.debug:

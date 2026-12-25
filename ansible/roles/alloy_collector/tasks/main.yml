@@ -215,7 +215,6 @@
     group: root
     mode: "0644"
   when: alloy_docker_effective | bool
-  register: alloy_cadvisor_dropin
   notify: Restart alloy
 
 - name: Remove the cAdvisor root drop-in on non-Docker hosts
@@ -223,6 +222,7 @@
     path: /etc/systemd/system/alloy.service.d/10-cadvisor-root.conf
     state: absent
   when: not (alloy_docker_effective | bool)
+  register: alloy_cadvisor_dropin_removed
   notify: Restart alloy
 
 # --- Memory backstop -----------------------------------------------------
@@ -283,23 +283,36 @@
   notify: Restart alloy
 
 # Alloy's WAL and storage path are created by the packaged unit as the alloy
-# user. Once the unit runs as root, root-owned WAL segments appear alongside
-# them. Root can still write those, so nothing breaks now; the hazard is only
-# on the way back, if the drop-in is ever removed and the unprivileged user
+# user. While the unit runs as root, root-owned WAL segments appear alongside
+# them. Root can write those, so nothing breaks then; the hazard is the way
+# back, when the drop-in above was just removed and the unprivileged user
 # inherits files it cannot open.
 #
-# Deliberately conditioned on the drop-in having just changed rather than
-# running every time. `recurse: true` re-chowns whatever root wrote since the
-# last run, so an unconditional version reports `changed` on every single play
-# forever, and an Ansible run that is never green is one nobody reads.
-- name: Reclaim the Alloy storage path for the alloy user
-  ansible.builtin.file:
-    path: /var/lib/alloy
-    state: directory
-    owner: alloy
-    group: alloy
-    recurse: true
-  when: alloy_cadvisor_dropin is defined and alloy_cadvisor_dropin.changed
+# Alloy is stopped first: the running process is still root and would go on
+# writing root-owned files behind the chown. It is started again at once, as the
+# alloy user, so a later failure in this play does not leave the host without a
+# collector.
+- name: Hand the Alloy storage path back to the alloy user
+  when: alloy_cadvisor_dropin_removed is changed and not ansible_check_mode
+  block:
+    - name: Stop the Alloy that still runs as root
+      ansible.builtin.systemd:
+        name: alloy
+        state: stopped
+        daemon_reload: true
+
+    - name: Reclaim the Alloy storage path for the alloy user
+      ansible.builtin.file:
+        path: /var/lib/alloy
+        state: directory
+        owner: alloy
+        group: alloy
+        recurse: true
+  always:
+    - name: Start Alloy as the alloy user
+      ansible.builtin.systemd:
+        name: alloy
+        state: started
 
 # --- Config --------------------------------------------------------------
 # `validate` runs `alloy fmt` against the candidate file BEFORE it is moved
