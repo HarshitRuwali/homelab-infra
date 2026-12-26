@@ -53,7 +53,7 @@ request are.
 | `app/routers/` | `/health`, `/embed`, `/memory/*`, `/llm/infer` |
 | `app/http_client.py` | the one shared `httpx.AsyncClient` (opened in the lifespan, closed on shutdown) used by `/embed`, `/llm/infer` and the embedding step of `/memory/*` |
 | `app/logging_filters.py` | drops successful `GET /health` lines from the uvicorn access log |
-| `tests/` | pytest suite (no database, Qdrant or AI box needed) |
+| `tests/` | pytest suite (no database, Qdrant or AI box needed; the `../scripts` checks are skipped when only this directory is mounted) |
 | `app/scope.py` | multi-agent scope constants and normalisation |
 | `app/qdrant_store.py` | collection creation, dimension validation, payload indexes |
 | `app/models.py` | SQLAlchemy models |

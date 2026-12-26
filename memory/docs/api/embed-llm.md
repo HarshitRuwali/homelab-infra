@@ -35,14 +35,12 @@ The upstream call is llama.cpp's **native** `POST /embedding` with a `content`
 key — not the OpenAI-style `/v1/embeddings` with `input`. A server exposing only
 the OpenAI route returns 404 and every embed and memory write fails.
 
-!!! warning "`/embed` does not validate what it got back"
-    Unlike the memory endpoints, `/embed` neither rejects an unparseable
-    response nor checks the vector against `VECTOR_DIM`. If the model replies
-    in a shape it does not recognise, it returns **200** with
-    `{"vector": [], "dim": 0}`. Check `dim` rather than assuming success from
-    the status code.
+A response without a vector in one of these shapes is a **502**.
 
-    `/memory/store` is strict on both counts and returns 502 instead.
+!!! warning "`/embed` does not check the dimension"
+    Unlike the memory endpoints, `/embed` does not compare the vector with
+    `VECTOR_DIM`. Compare `dim` yourself. `/memory/store` returns 502 on a
+    mismatch.
 
 ---
 
