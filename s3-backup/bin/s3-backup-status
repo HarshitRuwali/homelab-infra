@@ -22,6 +22,8 @@ if [[ -n "${METRICS_DIR:-}" && -r "${METRICS_DIR%/}/s3_backup.prom" ]]; then
     age=$(( $(date +%s) - last ))
     printf '\nlast success: %s (%d hours ago)\n' "$(date -d "@$last" -Is)" "$((age/3600))"
     (( age > 172800 )) && echo "WARNING: no successful backup in over 48 hours"
+  else
+    printf '\nWARNING: no successful backup on record\n'
   fi
 else
   echo "(no metrics file; has a run completed yet?)"
@@ -37,8 +39,7 @@ RESTIC_MOUNTS=(); restic_run stats --mode raw-data 2>/dev/null || true
 
 echo
 echo "== immich mirror =="
-read -r b c <<<"$(immich_remote_size)"
-printf '%s across %s objects\n' "$(human "$b")" "$c"
+printf '%s\n' "$(immich_remote_summary)"
 
 echo
 echo "== journal (last run) =="

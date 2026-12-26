@@ -7,7 +7,9 @@ After=docker.service
 Type=oneshot
 ExecStart=/opt/s3-backup/bin/s3-backup-restore-drill --deep
 TimeoutStartSec=infinity
-RuntimeDirectory=s3-backup
+# Not s3-backup: systemd deletes this directory when the unit stops, and a backup
+# may be running with its own password file at that moment.
+RuntimeDirectory=s3-backup-drill
 RuntimeDirectoryMode=0700
 Nice=15
 IOSchedulingClass=idle

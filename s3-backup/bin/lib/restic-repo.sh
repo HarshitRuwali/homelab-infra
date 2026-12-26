@@ -13,9 +13,26 @@ restic_run() {
   run_in_runner restic "$@"
 }
 
+# Set by restic_ensure_repo when a dry run finds no repository. restic cannot dry-run
+# against one that does not exist, so the restic steps are then only described.
+RESTIC_REPO_MISSING=""
+
 restic_ensure_repo() {
-  if restic_run cat config >/dev/null 2>&1; then
+  local out rc=0
+  out="$(restic_run cat config 2>&1)" || rc=$?
+  if (( rc == 0 )); then
     info "restic: repository present at ${RESTIC_REPOSITORY}"
+    return 0
+  fi
+  if [[ -n "${DRY_RUN:-}" ]]; then
+    # 10 is restic's code for "repository does not exist" (since 0.17.0). A wrong
+    # password or an unreachable bucket would fail the real run, so it fails here.
+    if (( rc != 10 )); then
+      printf '%s\n' "$out" | redact | tail -10 | sed 's/^/  /' >&2
+      die "restic: cannot open the repository at ${RESTIC_REPOSITORY} (restic exit $rc)"
+    fi
+    RESTIC_REPO_MISSING=1
+    info "restic: no repository at ${RESTIC_REPOSITORY}; a real run would create it"
     return 0
   fi
   info "restic: initialising new repository at ${RESTIC_REPOSITORY}"
@@ -82,6 +99,9 @@ restic_backup() {
   # from the latest snapshot in the group. The default, host,paths, would find no
   # parent as soon as the set of paths changes (an extra path added, Nextcloud
   # enabled) and re-read every file once. Grouping by host matches `forget`.
+  if [[ -n "$RESTIC_REPO_MISSING" ]]; then
+    info "restic: would back up ${paths[*]}"; return 0
+  fi
   info "restic: backing up ${#paths[@]} path(s)"
   restic_run backup \
     --host "$RESTIC_HOST" \
@@ -95,6 +115,7 @@ restic_backup() {
 }
 
 restic_retention() {
+  [[ -n "$RESTIC_REPO_MISSING" ]] && { info "restic: no snapshots to forget yet"; return 0; }
   local prune=0 today
   today="$(date +%u)"
   [[ -n "$RESTIC_PRUNE_DAY" && "$today" == "$RESTIC_PRUNE_DAY" ]] && prune=1

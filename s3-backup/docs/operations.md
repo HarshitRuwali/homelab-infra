@@ -5,7 +5,7 @@
 | Command | Purpose |
 |---|---|
 | `s3-backup run` | Full backup. What the timer runs. |
-| `s3-backup --dry-run run` | Full run that writes nothing. |
+| `s3-backup --dry-run run` | The full run without changing anything: no maintenance mode, no dumps, no metrics. restic and rclone report what they would transfer, using the dumps already in staging. |
 | `s3-backup preflight` | Safety and credential checks only. |
 | `s3-backup snapshots` | List restic snapshots. |
 | `s3-backup verify` | Full restic integrity check, downloads all data, costs egress. |
@@ -29,10 +29,10 @@ directory your Alloy `unix` exporter uses for the textfile collector.
 | Metric | Meaning |
 |---|---|
 | `s3_backup_success` | 1 if the last run completed, 0 if it failed. |
-| `s3_backup_last_success_timestamp_seconds` | Only updated on success. |
+| `s3_backup_last_success_timestamp_seconds` | Only updated on success; a failed run keeps the old value. |
 | `s3_backup_duration_seconds` | Wall clock of the last run. |
 | `s3_backup_phase_success{phase=…}` | Per-phase: `dumps`, `restic`, `immich`, `retention`. |
-| `s3_backup_immich_remote_bytes` / `_files` | Size and object count of the S3 mirror. |
+| `s3_backup_immich_remote_bytes` / `_files` | Size and object count of the S3 mirror. Absent when the run did not get to read it. |
 
 The alert that matters is **staleness**, not failure, a backup that stops
 running produces no failures at all:
