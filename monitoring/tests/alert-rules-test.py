@@ -811,7 +811,7 @@ COMPANION_DASHBOARDS = {
 
 def dashboards():
     v, uids, hosts = [], {}, {}
-    ds_ok = {"prometheus", "loki", "net-history", "${ds}", "-- Grafana --"}
+    ds_ok = {"prometheus", "loki", "net-history", "lease-history", "${ds}", "-- Grafana --"}
     docs = dashboard_docs()
     need(v, "dashboards", len(docs), 10)
     for rel, (text, d, err) in docs.items():

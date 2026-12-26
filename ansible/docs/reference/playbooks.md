@@ -173,8 +173,10 @@ outage of the database shorter than Loki's retention loses nothing.
 | Installs the collector | `/opt/lease-history/lease-history.py` in a virtualenv, `lease-history.timer`; the play runs it once, so a fault shows in the play |
 | Installs the datasource | `lease-history` in Grafana, as the reader. Grafana restarts when the file changes |
 
-Tables: `person`, `lease`, `sign_in`, `ssh_login`, `action`, `model_request`. Views without the admins: `per_week`, `per_person`,
-`totals`. Only the names of Google accounts, times and tailnet addresses are in there: no keys, no commands, no traffic.
+Tables: `person`, `lease`, `usage` (what each lease used: GPU, CPU, memory, files, network), `sign_in`, `ssh_login`, `action`, `model_request`. View `report`: every lease with its person and
+its use. Views without the admins: `per_week`, `per_person`,
+`totals`. Only the names of Google accounts, times and tailnet addresses are in there: no keys, no commands, no
+content of traffic. The dashboard is [GPU Leases](https://harshitruwali.github.io/homelab-infra/monitoring/monitoring/dashboards/#gpu-leases).
 
 What somebody did who was never let in is deleted after 30 days.
 

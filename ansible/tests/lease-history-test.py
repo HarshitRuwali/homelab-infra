@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -63,7 +64,9 @@ for name, text in (
         ("a time that makes no sense", line(event="row", table="lease", row={**LEASE, "starts": 5})),
         ("another table", line(event="row", table="users", row=PERSON)), ("a list", "gpu-lease [1]")):
     check("not " + name, lh.portal_record(1, text) is None)
-for text in ("login 1798270000 u7 999.1.1.1", "login 1 u7 1.2.3.4", "login 1798270000 root 1.2.3.4", "xlogin 1798270000 u7 1.2.3.4"):
+check("the use of a lease", lh.host_record(1, "usage u7 1798270000 58 91 97 22000 210 12 9000 4100 6200 80")
+      == ("usage", (7, 1798270000.0, 58, 91, 97, 22000, 210, 12, 9000, 4100, 6200, 80)))
+for text in ("usage u7 1798270000 58 91 97", "usage u7 1798270000 58 91 97 22000 210 12 9000 4100 6200 80 1", "usage root 1798270000 1 1 1 1 1 1 1 1 1 1", "login 1798270000 u7 999.1.1.1", "login 1 u7 1.2.3.4", "login 1798270000 root 1.2.3.4", "xlogin 1798270000 u7 1.2.3.4"):
     check("not " + text, lh.host_record(1, text) is None)
 
 print("the role")
@@ -156,6 +159,7 @@ else:
                 (NOW - 100, line(event="row", table="lease", row={**LEASE, "id": 6, "person": 1})),
                 (NOW - 50, '127.0.0.1 GET /gpu-lease {"event": "sign_in", "person": 1} 404')]
             logs["host"].append((NOW - 3590, "login %d u2 100.64.0.9" % (NOW - 7100)))
+            logs["host"].append((NOW - 3589, "usage u2 %d 118 60 75 22000 200 12 9000 4100 6200 80" % (NOW - 7139)))
             check("a run works", lh.main(run) == 0)
             check("and says so to monitoring", 0 <= int(pathlib.Path(folder, "x.prom").read_text().split()[-1]) - NOW < 300)
             check("the newest record of a person counts", ask("SELECT approved, plan FROM lease.person WHERE id=2") == [[True, "beta"]])
@@ -166,6 +170,16 @@ else:
             hours = ask("SELECT leases, hours, usual_wait_seconds FROM lease.per_week")[0]
             check("a week adds up", (hours[0], float(hours[1]), int(hours[2])) == (1, 1.0, 60))
             check("the list of people has the login", ask("SELECT name, ssh_logins, leases FROM lease.per_person") == [["ann@example.com", 1, 1]])
+            check("a lease has its use", ask("SELECT name, gpu_busy_percent, gpu_memory_mib FROM lease.report WHERE id=5") == [["ann@example.com", 75, 22000]])
+            check("and one without has none", ask("SELECT gpu_busy_percent FROM lease.report WHERE id=6") == [[None]])
+            board = json.loads((ANSIBLE.parent / "monitoring/grafana/dashboards/fleet/gpu-leases.json").read_text())
+            got = {}
+            for panel in board["panels"]:
+                query = re.sub(r"\$__timeFilter\(([a-z.]+)\)", r"\1 > now() - interval '30 days'", panel["targets"][0]["rawSql"])
+                got[panel["title"]] = ask(query.replace("$owner", "false").replace("$price", "30"))
+            check("every panel of the dashboard gets an answer", len(got) == len(board["panels"]) and all(got.values()) or print(got))
+            check("the dashboard adds up", (got["People"][0][0], got["Leases"][0][0], *(round(float(got[t][0][0]), 1) for t in (
+                "Hours used", "GPU busy", "Worth at the price per hour"))) == (1, 1, 1.0, 75.0, 29.5) and got["Everybody"][0][0] == "ann@example.com")
             check("a second run changes nothing", lh.main(run) == 0 and before == ask(
                 "SELECT (SELECT count(*) FROM lease.action), (SELECT count(*) FROM lease.sign_in), (SELECT count(*) FROM lease.ssh_login)"))
             lh.PAGE = 3
@@ -186,7 +200,7 @@ else:
                 and ask("SELECT count(*) FROM lease.sign_in WHERE at < now() - interval '20 days'") == [[2]])
             check("forgetting somebody", lh.main(run + ["--forget", "2"]) == 0 and ask(
                 "SELECT (SELECT count(*) FROM lease.person WHERE id=2), (SELECT count(*) FROM lease.lease WHERE person=2), (SELECT count(*) FROM lease.action WHERE who<>'stranger@example.com'), "
-                "(SELECT count(*) FROM lease.ssh_login)") == [[0, 0, 0, 0]])
+                "(SELECT count(*) FROM lease.ssh_login) + (SELECT count(*) FROM lease.usage)") == [[0, 0, 0, 0]])
             server.shutdown()
             server.server_close()
             check("without Loki the run fails", lh.main(run) == 1)
