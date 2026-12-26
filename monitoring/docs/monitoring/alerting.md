@@ -111,7 +111,12 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `fleet-compute-lease-cannot-start` | warning | 5m | a booked lease has waited over 15 min to start |
     | `fleet-compute-agent-gone` | warning | 5m | the agent on the hypervisor or the model VM has not asked for work for 15 min |
     | `fleet-compute-portal-stuck` | critical | 5m | the portal's scheduler has not run for 15 min |
-    | `fleet-compute-access-requested` | info | 0m | somebody waits for approval |
+    | `fleet-compute-access-requested` | info | 24h | somebody has waited a day for approval |
+
+    The request itself, and what else happens on the portal, is posted to the same
+    room by [`lease_history`](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#lease_history)
+    where `lease_history_matrix_enabled` is set. That is no alert, and it needs the
+    relay, not Grafana. Without it, a request is only heard of after a day.
 
 === "Network (5)"
 

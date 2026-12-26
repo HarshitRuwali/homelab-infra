@@ -203,7 +203,7 @@ fills every 5 minutes and keeps for good.
 | GPU busy | share of the leased time in which the GPU did anything; low means that people hold it without using it |
 | Worth at the price per hour | hours times the price picked at the top; nobody is charged |
 | Hours per day and person, Time of day | when the GPU is wanted, in India's time |
-| Everybody | who was let in: hours, GPU busy, energy, last lease, last sign-in, SSH logins |
+| Everybody | who was let in: who they say referred them, hours, GPU busy, energy, last lease, last sign-in, SSH logins |
 | Lease by lease | one line each: load of GPU and CPU, peak memory, files, data moved, energy |
 | What happened | requests, approvals, bookings and what admins did |
 

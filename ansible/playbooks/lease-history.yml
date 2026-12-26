@@ -8,7 +8,8 @@
 # (lease_history_db_host, the memory LXC, which must be in the inventory). In --check
 # mode it prints the SQL it would run, with the passwords masked, and changes nothing.
 # It restarts Grafana when the datasource file changes. Skipped unless
-# lease_history_enabled is set. Docs: docs/reference/playbooks.md#lease_history.
+# lease_history_enabled is set. With lease_history_matrix_enabled the collector also posts
+# to Matrix; central-alerting.yml must have run on the host first. Docs: docs/reference/playbooks.md#lease_history.
 
 - name: Collect the records of the GPU lease portal
   hosts: central

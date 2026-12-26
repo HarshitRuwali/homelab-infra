@@ -7,8 +7,11 @@ Needs jinja2 and pyyaml (both come with ansible-core). The database checks need 
 postgres:16-alpine on 127.0.0.1) and the pure-python pg8000; without either they are SKIPPED and the output says
 so. LEASE_HISTORY_TEST_PYLIB=<dir> names a directory that has pg8000.
 """
+import contextlib
+import datetime
 import http.server
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -78,6 +81,7 @@ env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline
 env.filters["quote"] = __import__("shlex").quote
 env.filters["to_json"] = json.dumps
 env.filters["dirname"] = os.path.dirname
+env.filters["bool"] = bool
 sql = env.from_string((ROLE / "templates/db-provision.sql.j2").read_text()).render(values)
 unit = env.from_string((ROLE / "templates/lease-history.service.j2").read_text()).render(values)
 source = yaml.safe_load(env.from_string((ROLE / "templates/lease-history-datasource.yml.j2").read_text()).render(values))["datasources"][0]
@@ -86,8 +90,134 @@ check("the reader cannot write", "lease_history_reader SET default_transaction_r
 check("the unit has no password in it", "WPW" not in unit and "writer.password" in unit)
 check("Grafana uses the reader", source["user"] == "lease_history_reader" and source["uid"] == "lease-history")
 documented = (ANSIBLE / "docs/reference/variables.md").read_text()
+check("nothing goes to Matrix unless asked", defaults["lease_history_matrix_enabled"] is False and "--matrix" not in unit)
+posting = env.from_string((ROLE / "templates/lease-history.service.j2").read_text()).render(
+    {**values, "lease_history_matrix_enabled": True, "lease_history_matrix_url": "http://127.0.0.1:4785/",
+     "lease_history_matrix_env_file": "/etc/default/grafana-monitoring"})
+check("then the unit names the relay and the file with the key, not the key",
+      "--matrix-url http://127.0.0.1:4785/" in posting and "--matrix-env /etc/default/grafana-monitoring" in posting and "API_KEY" not in posting)
 for name in defaults:
     check(name + " is in variables.md", "| `%s` |" % name in documented)
+
+def matrix(ask, run, folder, logs):
+    """The messages to the room, against a fake relay."""
+    print("the room")
+    got, answer = [], [200]
+
+    class Relay(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            self.send_response(answer[0])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+    threading.Thread(target=relay.serve_forever, daemon=True).start()
+    secrets = pathlib.Path(folder, "grafana-env")
+    secrets.write_text('OTHER="no"\nMATRIX_WEBHOOK_API_KEY="SECRETKEY"\nMATRIX_ALERT_ROOM_ID="!room:example.com"\n')
+    post = run + ["--matrix-url", "http://127.0.0.1:%d/" % relay.server_port, "--matrix-env", str(secrets)]
+
+    def go(at=None):
+        out, err, clock = io.StringIO(), io.StringIO(), lh.time.time
+        if at:
+            lh.time.time = lambda: at
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = lh.main(post)
+        finally:
+            lh.time.time = clock
+        return code, out.getvalue() + err.getvalue()
+
+    # A fresh start: what earlier runs left is older than the news by now, or removed.
+    con = pg8000.dbapi.connect(user="lease_history_writer", password="WPW", host="127.0.0.1", port=int(run[run.index("--db-port") + 1]),
+                               database="lease_history")
+
+    def do(query, values=()):
+        con.cursor().execute(query, values)
+        con.commit()
+    do("DELETE FROM lease.action")
+    logs["portal"].clear()
+    logs["host"].clear()
+    lh.PAGE = 5000
+    do("INSERT INTO lease.action VALUES (now() - interval '150 minutes', 'ann@example.com', 'asked for help')")  # too old to be news
+    now = int(time.time())
+    eve = {**PERSON, "id": 3, "name": "eve@example.com", "full_name": "Eve <img src=x>\n@room", "referred_by": 2}
+    logs["portal"] += [
+        (now - 600, line(event="row", table="person", row={**PERSON, "full_name": "Ann Lee"})),
+        (now - 600, line(event="row", table="person", row=eve)),
+        (now - 600, line(event="row", table="person", row={**PERSON, "id": 1, "name": "owner", "admin": 1})),
+        (now - 600, line(event="row", table="lease", row={**LEASE, "id": 7, "state": "ended", "began": now - 4000, "starts": now - 4000,
+                                                          "ends": now - 300, "ended_at": now - 400})),
+        (now - 600, line(event="row", table="lease", row={**LEASE, "id": 8, "person": 1}))]
+    logs["host"].append((now - 401, "usage u2 %d 118 60 75 22000 200 12 9000 4100 6200 80" % (now - 4000)))
+    said = [(500, "new@example.com", "asked for access"),
+            (490, "ann@example.com", "booked the VM for 1 h, extra time (lease 7)"), (480, "ann@example.com", "lease 7 started"),
+            (470, "ann@example.com", "set an SSH key"), (460, "owner", "approved eve@example.com, owner vouches"),
+            (450, "owner", "booked the VM for 1 h (lease 8)"), (440, "owner", "lease 8 started"),
+            (420, "ann@example.com", "ended lease 7"), (400, "ann@example.com", "lease 7 ended, the card is back"),
+            (390, "owner", "turned off access for eve@example.com after misuse"),
+            (380, "eve@example.com", "lease 9 ended: no card")]
+    logs["portal"] += [(now - ago, line(event="lease", who=who, what=what)) for ago, who, what in said]
+
+    answer[0] = 500
+    code, out = go()
+    check("a relay that is down does not fail the run", code == 0 and "matrix success=0 error=HTTPError 500" in out and "run success=1" in out)
+    check("and neither key nor room is printed", "SECRETKEY" not in out and "room" not in out)
+    check("the records are kept all the same", ask("SELECT count(*) FROM lease.action") == [[len(said) + 1]])
+    answer[0] = 200
+    got.clear()
+    code, out = go()
+    check("the next run posts it, in one message", code == 0 and len(got) == 1 and "lines=6" in out)
+    path, sent = got[0] if got else ("", {"body": "", "formatted_body": "", "key": ""})
+    print("    " + sent["body"].replace("\n", "\n    "))
+    check("to the alert room, the key in the body and not in the address",
+          sent["key"] == "SECRETKEY" and "room_id=%21room%3Aexample.com" in path and "SECRETKEY" not in path)
+    starts = lh.clock(now - 4000)
+    check("saying what happened", sent["body"].split("\n") == [
+        "Dibs",
+        "new@example.com asked for access",
+        "Ann Lee (ann@example.com) booked the VM for 1 h, extra time, from %s (lease 7)" % starts,
+        "Ann Lee (ann@example.com): lease 7 started",
+        "Ann Lee (ann@example.com): lease 7 ended after 1.0 h, GPU busy 75%",
+        "Access turned off for Eve <img src=x> @\u200broom (eve@example.com) after misuse",
+        "Eve <img src=x> @\u200broom (eve@example.com): lease 9 could not start: no card"])
+    check("what people typed stays text", "<img" not in sent["formatted_body"] and "&lt;img src=x&gt;" in sent["formatted_body"]
+          and "@room" not in sent["body"] and sent["formatted_body"].count("<br>") == sent["body"].count("\n"))
+    got.clear()
+    check("and only once", go()[0] == 0 and not got)
+    check("who sent somebody is kept", ask("SELECT full_name, referred_by FROM lease.person WHERE id=3") == [[eve["full_name"], 2]])
+    logs["portal"].append((now - 100, line(event="row", table="person", row={**PERSON, "plan": "friend"})))
+    check("a line without the new fields keeps them", go()[0] == 0 and ask(
+        "SELECT plan, full_name FROM lease.person WHERE id=2") == [["friend", "Ann Lee"]])
+    check("the views show the full name", ask("SELECT name, account, person FROM lease.report WHERE id=7") == [["Ann Lee", "ann@example.com", 2]]
+          and ["Ann Lee"] in ask("SELECT name FROM lease.per_person"))
+    board = json.loads((ANSIBLE.parent / "monitoring/grafana/dashboards/fleet/gpu-leases.json").read_text())
+    rows = {}
+    for panel in board["panels"]:
+        query = re.sub(r"\$__timeFilter\(([a-z.]+)\)", r"\1 > now() - interval '30 days'", panel["targets"][0]["rawSql"])
+        rows[panel["title"]] = ask(query.replace("$owner", "false").replace("$price", "30"))
+    check("the dashboard shows names and who referred", any(row[:2] == [eve["full_name"], "Ann Lee"] for row in rows["Everybody"])
+          and any(row[1] == "Ann Lee" for row in rows["What happened"]))
+
+    # Monday 09:00 in India, in the week after the one with the leases.
+    india = datetime.datetime.fromtimestamp(now, lh.INDIA)
+    monday = (india - datetime.timedelta(days=india.weekday())).replace(hour=9, minute=1, second=0, microsecond=0)
+    monday = int((monday + datetime.timedelta(days=7)).timestamp())
+    got.clear()
+    check("no summary before 09:00", go(monday - 120)[0] == 0 and not got)
+    check("a summary on Monday", go(monday)[0] == 0 and len(got) == 1)
+    text = got[0][1]["body"] if got else ""
+    print("    " + text.replace("\n", "\n    "))
+    check("with people, leases, hours, GPU busy and the top users", all(part in text for part in (
+        "Week of ", "People: 1 (", "Leases: ", "Hours: ", "GPU busy: 75% (", "Most hours: Ann Lee ")))
+    check("once a week", go(monday + 300)[0] == 0 and len(got) == 1)
+    check("none without a lease in both weeks", go(monday + 21 * 86400)[0] == 0 and len(got) == 1)
+    con.close()
+    relay.shutdown()
+    relay.server_close()
+
 
 print("the database")
 try:
@@ -201,6 +331,7 @@ else:
             check("forgetting somebody", lh.main(run + ["--forget", "2"]) == 0 and ask(
                 "SELECT (SELECT count(*) FROM lease.person WHERE id=2), (SELECT count(*) FROM lease.lease WHERE person=2), (SELECT count(*) FROM lease.action WHERE who<>'stranger@example.com'), "
                 "(SELECT count(*) FROM lease.ssh_login) + (SELECT count(*) FROM lease.usage)") == [[0, 0, 0, 0]])
+            matrix(ask, run, folder, logs)
             server.shutdown()
             server.server_close()
             check("without Loki the run fails", lh.main(run) == 1)
