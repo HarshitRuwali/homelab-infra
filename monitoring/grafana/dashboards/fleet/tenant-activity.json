@@ -1,6 +1,6 @@
 {
   "annotations": {"list": [{"builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"}, "enable": true, "hide": true, "iconColor": "rgba(0, 211, 255, 1)", "name": "Annotations & Alerts", "type": "dashboard"}]},
-  "description": "What the work VMs (vtnet2, 10.10.60.0/24) and the leased VMs (vtnet5, 10.10.90.0/24) are doing, from the firewall's filter log, state counters, resolver log and Suricata alerts in Loki, and from the hypervisor's view of each guest. For the leased VMs also data per destination, site names and the connections recorded inside the VM. The alerts in rules-tenant.yaml each point at a panel here. Wiring, and what these logs do not cover: security/docs/wiring, section 3.",
+  "description": "What the work VMs (vtnet2, 10.10.60.0/24) and the leased VMs (vtnet5, 10.10.90.0/24, and vtnet6, 10.10.100.0/24) are doing, from the firewall's filter log, state counters, resolver log and Suricata alerts in Loki, and from the hypervisor's view of each guest. For the leased VMs also data per destination, site names and the connections recorded inside the VM. The alerts in rules-tenant.yaml each point at a panel here. Wiring, and what these logs do not cover: security/docs/wiring, section 3.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -87,22 +87,22 @@
     },
     {
       "datasource": {"type": "loki", "uid": "loki"},
-      "description": "Packets per second through the firewall's lease (vtnet5) and work (vtnet2) interfaces, in the firewall's direction: in is what the VMs send. Both segments always show; the Segment picker does not apply. Alerts at 15000 in for the lease segment (75% of one lease's ceiling of 20000 packets/s) and 50000 in for the work segment, each for 5 minutes (Lease Segment Packet Rate High, Work Segment Packet Rate High). A single lease cannot exceed its own ceiling; see Packets Dropped by the Lease Limit for the exact per-guest count.",
+      "description": "Packets per second through the firewall's lease (vtnet5 plus vtnet6) and work (vtnet2) interfaces, in the firewall's direction: in is what the VMs send. Both segments always show; the Segment picker does not apply. Alerts at 15000 in for the lease segment (75% of one lease's ceiling of 20000 packets/s) and 50000 in for the work segment, each for 5 minutes (Lease Segment Packet Rate High, Work Segment Packet Rate High). A single lease cannot exceed its own ceiling; see Packets Dropped by the Lease Limit for the exact per-guest count.",
       "fieldConfig": {"defaults": {"unit": "pps", "min": 0}, "overrides": []},
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet5_ipkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "A", "queryType": "range", "legendFormat": "lease in"}, {"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet5_opkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "B", "queryType": "range", "legendFormat": "lease out"}, {"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet2_ipkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "C", "queryType": "range", "legendFormat": "work in"}, {"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet2_opkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "D", "queryType": "range", "legendFormat": "work out"}],
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet5_ipkts=(?P<v>[0-9]+)\" | unwrap v [5m])) + sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet6_ipkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "A", "queryType": "range", "legendFormat": "lease in"}, {"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet5_opkts=(?P<v>[0-9]+)\" | unwrap v [5m])) + sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet6_opkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "B", "queryType": "range", "legendFormat": "lease out"}, {"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet2_ipkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "C", "queryType": "range", "legendFormat": "work in"}, {"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum(rate_counter({job=\"pfstats\"} | regexp \"vtnet2_opkts=(?P<v>[0-9]+)\" | unwrap v [5m]))", "refId": "D", "queryType": "range", "legendFormat": "work out"}],
       "title": "Interface Packet Rates",
       "type": "timeseries",
       "id": 8
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "What each guest sends, read from the hypervisor's side of its virtual NIC (the host's receive counter on the tap device), averaged over 5 minutes and named by roles/pve_guest_metrics. Only guests on the tenant and lease bridges (vmbr2 and vmbr5) are listed, so the firewall VM and other infrastructure are not; the Guest picker narrows it and the Segment picker does not apply. Dashed lines: 10 MB/s, where Guest Sending Over 10 MB/s fires (15 minute average), and the lease cap of 12.5 MB/s.",
+      "description": "What each guest sends, read from the hypervisor's side of its virtual NIC (the host's receive counter on the tap device), averaged over 5 minutes and named by roles/pve_guest_metrics. Only guests on the tenant and lease bridges (vmbr2, vmbr5 and vmbr6) are listed, so the firewall VM and other infrastructure are not; the Guest picker narrows it and the Segment picker does not apply. Dashed lines: 10 MB/s, where Guest Sending Over 10 MB/s fires (15 minute average), and the lease cap of 12.5 MB/s.",
       "fieldConfig": {"defaults": {"unit": "Bps", "min": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 10000000}, {"color": "red", "value": 12500000}]}, "custom": {"thresholdsStyle": {"mode": "dashed"}}}, "overrides": []},
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum by (host, guest, nic) (rate(node_network_receive_bytes_total{device=~\"tap[0-9]+i[0-9]+\"}[5m]) * on (host, device) group_left (guest, nic) fleet_pve_guest_nic_info{bridge=~\"vmbr(2|5)\",guest=~\"$guest\"})", "refId": "A", "editorMode": "code", "legendFormat": "{{guest}} {{nic}}"}],
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum by (host, guest, nic) (rate(node_network_receive_bytes_total{device=~\"tap[0-9]+i[0-9]+\"}[5m]) * on (host, device) group_left (guest, nic) fleet_pve_guest_nic_info{bridge=~\"vmbr(2|5|6)\",guest=~\"$guest\"})", "refId": "A", "editorMode": "code", "legendFormat": "{{guest}} {{nic}}"}],
       "title": "Egress per Guest",
       "type": "timeseries",
       "id": 9
@@ -176,7 +176,7 @@
     },
     {
       "datasource": {"type": "loki", "uid": "loki"},
-      "description": "Which VM opened the new flows: the source address (the VM's own address, the filter log is before NAT) and its interface, most flows first, passed IPv4 flows only. The 10.10.60 addresses are work VMs, the 10.10.90 addresses are lease VMs. Counts flows the firewall saw: a tunnel inside the VM is one flow, not the flows inside it.",
+      "description": "Which VM opened the new flows: the source address (the VM's own address, the filter log is before NAT) and its interface, most flows first, passed IPv4 flows only. The 10.10.60 addresses are work VMs, the 10.10.90 and 10.10.100 addresses are lease VMs. Counts flows the firewall saw: a tunnel inside the VM is one flow, not the flows inside it.",
       "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": []},
       "gridPos": {"h": 9, "w": 6, "x": 10, "y": 36},
       "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Flows"}]},
@@ -204,7 +204,7 @@
       "fieldConfig": {"defaults": {"custom": {"align": "auto", "cellOptions": {"type": "auto"}}}, "overrides": []},
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 45},
       "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Queries"}]},
-      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(20, sum by (name) (count_over_time({job=\"unbound\"} | regexp `info: (?P<client>10\\.10\\.(?:60|90)\\.[0-9]+) (?P<name>[^ ]+) (?P<qtype>[A-Z0-9]+) IN\\s*$` | client!=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "topk(20, sum by (name) (count_over_time({job=\"unbound\"} | regexp `info: (?P<client>10\\.10\\.(?:60|90|100)\\.[0-9]+) (?P<name>[^ ]+) (?P<qtype>[A-Z0-9]+) IN\\s*$` | client!=\"\" [$__range])))", "refId": "A", "queryType": "instant"}],
       "title": "Top DNS Names",
       "type": "table",
       "transformations": [{"id": "labelsToFields", "options": {"mode": "columns"}}, {"id": "merge", "options": {}}, {"id": "organize", "options": {"excludeByName": {"Time": true}, "indexByName": {"name": 0, "Value": 1}, "renameByName": {"name": "Name", "Value": "Queries"}}}],
@@ -212,11 +212,11 @@
     },
     {
       "datasource": {"type": "loki", "uid": "loki"},
-      "description": "Queries per client address over time (10.10.60 work, 10.10.90 lease), the interval chosen by the time range. A client far above its neighbours is the one to look at. Plain DNS on port 53 only; encrypted DNS and DNS inside a Tailscale tunnel do not appear.",
+      "description": "Queries per client address over time (10.10.60 work, 10.10.90 and 10.10.100 lease), the interval chosen by the time range. A client far above its neighbours is the one to look at. Plain DNS on port 53 only; encrypted DNS and DNS inside a Tailscale tunnel do not appear.",
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 45},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum by (client) (count_over_time({job=\"unbound\"} | regexp `info: (?P<client>10\\.10\\.(?:60|90)\\.[0-9]+) (?P<name>[^ ]+) (?P<qtype>[A-Z0-9]+) IN\\s*$` | client!=\"\" [$__auto]))", "refId": "A", "queryType": "range", "legendFormat": "{{client}}"}],
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum by (client) (count_over_time({job=\"unbound\"} | regexp `info: (?P<client>10\\.10\\.(?:60|90|100)\\.[0-9]+) (?P<name>[^ ]+) (?P<qtype>[A-Z0-9]+) IN\\s*$` | client!=\"\" [$__auto]))", "refId": "A", "queryType": "range", "legendFormat": "{{client}}"}],
       "title": "DNS Queries per Client",
       "type": "timeseries",
       "id": 15
@@ -227,7 +227,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "min": 0, "custom": {"drawStyle": "bars", "fillOpacity": 80, "lineWidth": 1, "stacking": {"group": "A", "mode": "normal"}}}, "overrides": []},
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 45},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum by (client) (count_over_time({job=\"unbound\"} |= \"NXDOMAIN\" | regexp `info: (?P<client>10\\.10\\.(?:60|90)\\.[0-9]+) ` | client!=\"\" [$__auto]))", "refId": "A", "queryType": "range", "legendFormat": "{{client}}"}],
+      "targets": [{"datasource": {"type": "loki", "uid": "loki"}, "editorMode": "code", "expr": "sum by (client) (count_over_time({job=\"unbound\"} |= \"NXDOMAIN\" | regexp `info: (?P<client>10\\.10\\.(?:60|90|100)\\.[0-9]+) ` | client!=\"\" [$__auto]))", "refId": "A", "queryType": "range", "legendFormat": "{{client}}"}],
       "title": "NXDOMAIN Replies per Client",
       "type": "timeseries",
       "id": 16
@@ -342,7 +342,7 @@
       "fieldConfig": {"defaults": {"unit": "s", "min": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 900}]}, "custom": {"thresholdsStyle": {"mode": "dashed"}}}, "overrides": []},
       "gridPos": {"h": 10, "w": 8, "x": 8, "y": 93},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "max by (guest) (time() - fleet_lease_netlog_last_success_timestamp_seconds) and on (guest) count by (guest) (node_network_receive_bytes_total{device=~\"tap[0-9]+i[0-9]+\"} * on (host, device) group_left (guest) fleet_pve_guest_nic_info{bridge=\"vmbr5\"})", "refId": "A", "editorMode": "code", "legendFormat": "{{guest}}"}],
+      "targets": [{"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "max by (guest) (time() - fleet_lease_netlog_last_success_timestamp_seconds) and on (guest) count by (guest) (node_network_receive_bytes_total{device=~\"tap[0-9]+i[0-9]+\"} * on (host, device) group_left (guest) fleet_pve_guest_nic_info{bridge=~\"vmbr(5|6)\"})", "refId": "A", "editorMode": "code", "legendFormat": "{{guest}}"}],
       "title": "VM Recorder Age",
       "type": "timeseries",
       "id": 30
@@ -372,7 +372,7 @@
   "refresh": "1m",
   "schemaVersion": 39,
   "tags": ["security", "network", "tenants", "fleet"],
-  "templating": {"list": [{"current": {"selected": true, "text": "All", "value": "$__all"}, "description": "Which firewall interface the flow, alert and log panels follow. DNS, the Proxmox firewall panels, packet rates and per-guest panels always show every tenant.", "hide": 0, "includeAll": true, "allValue": "vtnet(2|5)", "label": "Segment", "multi": false, "name": "segment", "options": [], "query": "Work VMs : vtnet2, Lease VMs : vtnet5", "skipUrlSync": false, "type": "custom"}, {"current": {"selected": true, "text": "All", "value": "$__all"}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "definition": "label_values(fleet_pve_guest_nic_info{bridge=~\"vmbr(2|5)\"}, guest)", "hide": 0, "includeAll": true, "label": "Guest", "multi": true, "name": "guest", "options": [], "query": {"query": "label_values(fleet_pve_guest_nic_info{bridge=~\"vmbr(2|5)\"}, guest)", "refId": "PrometheusVariableQueryEditor-VariableQuery"}, "refresh": 1, "regex": "", "skipUrlSync": false, "sort": 1, "type": "query", "allValue": ".*"}]},
+  "templating": {"list": [{"current": {"selected": true, "text": "All", "value": "$__all"}, "description": "Which firewall interface the flow, alert and log panels follow. DNS, the Proxmox firewall panels, packet rates and per-guest panels always show every tenant.", "hide": 0, "includeAll": true, "allValue": "vtnet(2|5|6)", "label": "Segment", "multi": false, "name": "segment", "options": [], "query": "Work VMs : vtnet2, Lease VMs : vtnet5, Shared VMs : vtnet6", "skipUrlSync": false, "type": "custom"}, {"current": {"selected": true, "text": "All", "value": "$__all"}, "datasource": {"type": "prometheus", "uid": "prometheus"}, "definition": "label_values(fleet_pve_guest_nic_info{bridge=~\"vmbr(2|5|6)\"}, guest)", "hide": 0, "includeAll": true, "label": "Guest", "multi": true, "name": "guest", "options": [], "query": {"query": "label_values(fleet_pve_guest_nic_info{bridge=~\"vmbr(2|5|6)\"}, guest)", "refId": "PrometheusVariableQueryEditor-VariableQuery"}, "refresh": 1, "regex": "", "skipUrlSync": false, "sort": 1, "type": "query", "allValue": ".*"}]},
   "time": {"from": "now-6h", "to": "now"},
   "timepicker": {},
   "timezone": "browser",

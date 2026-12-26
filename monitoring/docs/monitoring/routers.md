@@ -53,6 +53,7 @@ flowchart TB
       dmz["DMZ 10.10.70.0/24"]
       lab["LAB 10.10.80.0/24"]
       lea["LEASE 10.10.90.0/24"]
+      sha["SHARE 10.10.100.0/24"]
     end
   end
 
@@ -71,6 +72,7 @@ flowchart TB
   opn --- dmz
   opn --- lab
   opn --- lea
+  opn --- sha
   mon -.-|"eth1"| lan
   inet --- archer5
   ts -.- skull
@@ -235,7 +237,7 @@ because it is installed on the firewall by an installer, not by Ansible.
 
 Every 5 minutes (cron, as root) it reads the flows newer than the last run,
 puts the source and destination of each into a segment by subnet (`LAN`,
-`TENANT`, `DMZ`, `LAB`, `LEASE`, `HOME`, `TAILNET`, `FIREWALL`, `INTERNET`, plus
+`TENANT`, `DMZ`, `LAB`, `LEASE`, `SHARE`, `HOME`, `TAILNET`, `FIREWALL`, `INTERNET`, plus
 `LINKLOCAL` and `PRIVATE`; the list is in
 [the metrics](../reference/metrics.md#inter-segment-traffic)) and writes two
 things:
@@ -252,7 +254,7 @@ things:
 firewall's NAT, so past the firewall (on the ER605 and the home port mirror)
 the whole homelab is one client, `10.10.0.114`. The capture is on the internal
 interfaces, where a flow still carries the VM's private address, so a flow
-between an internal segment (`LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE`) and
+between an internal segment (`LAN`, `TENANT`, `DMZ`, `LAB`, `LEASE`, `SHARE`) and
 `INTERNET` is also added to that host: `upload` when the host is the source,
 `download` when it is the destination. That gives
 `opnsense_segflow_host_internet_bytes_total` (and `_packets_total`) per

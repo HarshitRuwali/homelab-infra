@@ -273,7 +273,7 @@ firewall; see [Routers and firewall](routers.md#inter-segment-traffic) and
 |---|---|---|
 | Connectivity | LAN targets up or down, LAN availability and outages in range, LAN round-trip time per target, LAN outages (30 days, Loki) | one lane per site and target from `internet_probe_lan_up` (lowest value per interval, so a short outage shows); availability is `1 - downtime / range` from confirmed outages; the Loki table lists closed outages from the `lan_up` journal lines |
 | Traffic between segments | Bytes between segments (bar gauge), Segment pairs table, Matrix, Rate between segments | `increase()` and `rate()` of `opnsense_segflow_*_total` per source and destination segment; the matrix has the source in rows and the destination in columns |
-| Segments | Received per segment, Transmitted per segment | `opnsense_interfaces_{received,transmitted}_bytes_total` for LAN, TENANT, DMZ, LAB, LEASE and WAN; these see every interface, unlike the pair counters |
+| Segments | Received per segment, Transmitted per segment | `opnsense_interfaces_{received,transmitted}_bytes_total` for LAN, TENANT, DMZ, LAB, LEASE, SHARE and WAN; these see every interface, unlike the pair counters |
 | Tailnet | Tailnet received per host, Tailnet transmitted per host | `node_network_{receive,transmit}_bytes_total{device="tailscale0"}`, the inter-site link |
 | Coverage | Collector lag, Last run, Run duration, Interfaces NetFlow captures, Segments NetFlow does not capture, What is not measured | whether `segflows.py` is running and what it can see; WAN is never captured and is not listed, so an empty table means every internal interface is captured |
 | Monthly history (permanent) | LAN availability and outages per target, bytes per segment pair, bytes per segment, tailnet per host, LAN outage history | `net.monthly_lan`, `monthly_segflow`, `monthly_segment`, `monthly_tailnet` and `net.outage_events` (kind `lan`) |
@@ -306,7 +306,7 @@ Prometheus (7 days); logs from the firewall's syslog in Loki (30 days). See
 | Row | Panels | Query intent |
 |---|---|---|
 | Overview | API exporter, Node exporter, Uptime, CPU, Memory, pf states, mbuf clusters, Services stopped, Internet out and in over the range, Blocked packets, TCP connections, ARP entries, Pending package updates, CPU and load, pf states | exporter health from `up{job=~"opnsense-(api\|node)"}`, never `opnsense_up` (always 0 on OPNsense 26.7); memory is active plus wired over the total; pf states and mbufs as a share of their limits |
-| Interfaces | Traffic in and out per interface, Bytes per interface in the selected range, Errors per interface | `opnsense_interfaces_*` per OPNsense interface label (WAN, LAN, TENANT, DMZ, LAB, LEASE) |
+| Interfaces | Traffic in and out per interface, Bytes per interface in the selected range, Errors per interface | `opnsense_interfaces_*` per OPNsense interface label (WAN, LAN, TENANT, DMZ, LAB, LEASE, SHARE) |
 | Internet per VM | Internet per VM in the selected range, Internet rate (top 10 VMs), Hourly internet per VM, Internet per segment | `opnsense_segflow_host_internet_bytes_total` per `host`, `name`, `segment` and `direction`: internet bytes per homelab VM before NAT |
 | Firewall | Blocked and passed packets per interface, Top blocked sources, Top blocked destinations | `opnsense_firewall_*_ipv4_*_packets` with `vtnetN` renamed to the segment; the top tables parse `{job="filterlog",action="block"}` |
 | DNS (Unbound) | Queries per client, Top queried names, Answers by code, Unbound uptime | Unbound's query log, `{job="unbound"}`, answered queries only |
@@ -410,7 +410,7 @@ a signature all work.
 ## Tenant Activity
 
 `uid: tenant-activity`: what the work VMs (`vtnet2`, 10.10.60.0/24) and the
-leased VMs (`vtnet5`, 10.10.90.0/24) are doing. From Loki it reads the
+leased VMs (`vtnet5`, 10.10.90.0/24, and `vtnet6`, 10.10.100.0/24) are doing. From Loki it reads the
 firewall's filter log, `pfstats` line and `leaseflow` lines, Unbound's query log, Suricata's alerts
 the Proxmox firewall's drops and the connection records from inside the leased
 VMs; from Prometheus, the hypervisor's view of each guest NIC. Each rule in `rules-tenant.yaml` opens one of its panels; the rules
@@ -428,7 +428,7 @@ firewall and the hypervisor saw, which is not everything a tenant did: see
 | Limit Hits and Banned Sources | the three small counters together; all should be zero |
 | New Flows per Minute | passed and blocked new flows per interface |
 | Interface Packet Rates | packets/s in and out of the lease and work interfaces; the lease alert is at 15000, 75% of one lease's ceiling |
-| Egress per Guest | what each guest on the tenant and lease bridges (`vmbr2`, `vmbr5`) sends, from the tap device, with the 10 and 12.5 MB/s lines |
+| Egress per Guest | what each guest on the tenant and lease bridges (`vmbr2`, `vmbr5`, `vmbr6`) sends, from the tap device, with the 10 and 12.5 MB/s lines |
 | Conntrack Entries per Tenant VM | conntrack entries per tenant or lease address |
 | Packets Dropped by the Lease Limit | packets/s each lease's packet-rate ceiling dropped, per guest, averaged over 15 minutes, with the 100 packets/s alert line |
 | Lease Packet Limit Active | 1 while a running lease has its ceiling, 0 when it lost it |
@@ -453,7 +453,7 @@ firewall and the hypervisor saw, which is not everything a tenant did: see
 | Lease Traffic Log Runs | runs of the firewall's `leaseflows` script per 10 minutes; about 10 is healthy |
 | Records from inside the VM | the newest lines from the recorder's collector |
 
-Two pickers. **Segment** (work `vtnet2`, lease `vtnet5`, or both) drives the
+Two pickers. **Segment** (work `vtnet2`, lease `vtnet5`, shared `vtnet6`, or all) drives the
 firewall panels: new flows, destinations, flows by VM, Suricata and Recent
 Flows. It does not drive the DNS, Proxmox firewall, packet rate or per-guest
 panels, because those are keyed by client address, chain or guest, not by

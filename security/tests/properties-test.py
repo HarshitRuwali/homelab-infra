@@ -458,10 +458,10 @@ class Classification(unittest.TestCase):
                 earlier = [n for n, other in sf.NETS[: sf.NETS.index((name, net))] if other.version == net.version and addr in other]
                 self.assertEqual(got, earlier[0] if earlier else name, f"{addr}")
 
-    def test_the_six_homelab_segments_are_not_swallowed_by_broader_ones(self):
+    def test_the_homelab_segments_are_not_swallowed_by_broader_ones(self):
         c = sf.Classifier(set())
         for seg, cidr in [("LAN", "10.10.50.9"), ("TENANT", "10.10.60.9"), ("DMZ", "10.10.70.9"), ("LAB", "10.10.80.9"),
-                          ("LEASE", "10.10.90.9"), ("HOME", "10.10.1.9"), ("HOME", "192.168.5.5"), ("TAILNET", "100.100.100.100")]:
+                          ("LEASE", "10.10.90.9"), ("SHARE", "10.10.100.9"), ("HOME", "10.10.1.9"), ("HOME", "192.168.5.5"), ("TAILNET", "100.100.100.100")]:
             self.assertEqual(c.segment(cidr), seg)
         self.assertEqual(c.segment("10.10.51.1"), "PRIVATE")
 

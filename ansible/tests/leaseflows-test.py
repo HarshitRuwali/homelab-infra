@@ -61,6 +61,7 @@ def event(kind, src, sport, dst, dport, iface="vtnet5", **fields):
 
 
 VM, WEB = "10.10.90.10", "192.0.2.10"
+SHARED = "10.10.100.10"  # on the second lease interface, vtnet6
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
@@ -113,6 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
     torn = flow(VM, 5555, "192.0.2.77", 80, 50)
     add(eve, event("tls", VM, 40000, WEB, 443, sni="Example.ORG.") + event("tls", "10.10.60.2", 1, WEB, 443, "vtnet2", sni="work.example")
         + event("quic", WEB, 443, VM, 40001, sni="quic.example") + event("tls", VM, 40002, WEB, 443)
+        + event("tls", SHARED, 40009, WEB, 443, "vtnet6", sni="shared.example")
         + event("http", VM, 40003, WEB, 80, hostname='evil"},{"t":"run\n<b>') + b'{"in_iface":"vtnet5","event_ty')
     add(flowd, flow(VM, 40000, WEB, 443, 1000, packets=3) + flow(WEB, 443, VM, 40000, 9000, packets=8)
         + flow("10.10.60.2", 1, WEB, 443, 7) + flow("100.64.0.9", 50000, VM, 41641, 60, proto=17)
@@ -127,10 +129,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check((inbound.get("up"), inbound.get("down"), inbound.get("side")) == (0, 60, "vm"), f"the inbound flow is wrong: {inbound}")
     check(flows.get((WEB, "icmp", 0), {}).get("up") == 84, "icmp is missing")
     names = {(x["name"], x["via"]) for x in lines if x["t"] == "site"}
-    check(("example.org", "tls") in names and ("quic.example", "quic") in names, f"site names: {names}")
+    check(("example.org", "tls") in names and ("quic.example", "quic") in names and ("shared.example", "tls") in names, f"site names: {names}")
     check(not any("work" in n for n, _ in names), "a name of another segment was logged")
     check(all(re.fullmatch(r"[a-z0-9._:-]+", n) for n, _ in names), f"a hostile name got through: {names}")
-    check(len(names) == 3, f"an event with no name was logged: {names}")
+    check(len(names) == 4, f"an event with no name was logged: {names}")
     check(lines[-1]["t"] == "run" and lines[-1]["records"] == 5, f"the last line is not the run line: {lines[-1]}")
 
     # The torn records are completed, then both logs rotate and go on in new files.

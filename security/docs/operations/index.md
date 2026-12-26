@@ -200,7 +200,7 @@ work and lease interfaces:
 ```logql
 count_over_time({job="pfstats"} [10m])
 count_over_time({job="leaseflow"} |= "\"t\":\"run\"" [10m])
-sum by (iface) (count_over_time({job="filterlog", iface=~"vtnet(2|5)"} [10m]))
+sum by (iface) (count_over_time({job="filterlog", iface=~"vtnet(2|5|6)"} [10m]))
 ```
 
 !!! tip "A check you have never seen fail proves nothing"

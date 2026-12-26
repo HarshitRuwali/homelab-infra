@@ -380,7 +380,7 @@ check(any("|| ' ' || mac AS metric" in t["rawSql"] for p in panels_of(dash("rout
 
 lan = dash("inter-lan")
 p22 = next(p for p in panels_of(lan) if p["title"] == "Segments NetFlow does not capture")
-check("WAN" not in p22["targets"][0]["expr"] and "LAN|TENANT|DMZ|LAB|LEASE" in p22["targets"][0]["expr"], "inter-lan: the not-captured query no longer lists WAN")
+check("WAN" not in p22["targets"][0]["expr"] and "LAN|TENANT|DMZ|LAB|LEASE|SHARE" in p22["targets"][0]["expr"], "inter-lan: the not-captured query no longer lists WAN")
 check(any("WAN" in t["expr"] for p in panels_of(lan) if p["title"].startswith("Received per segment") for t in p["targets"]), "inter-lan: the segment rate panels still show WAN")
 
 home = dash("home-isp")
