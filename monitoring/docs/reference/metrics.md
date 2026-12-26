@@ -180,6 +180,21 @@ minute). The records themselves are in Loki:
 |---|---|
 | `fleet_lease_netlog_last_success_timestamp_seconds` | Unix time of the last fetch that brought a connection record from a leased VM, labelled `guest`; `0` is never. The fetch's own login is one, so a working recorder never stays silent. Its age grows while the VM is switched off, so join it with the VM's tap device, as `tenant-lease-recorder-quiet` does |
 
+## GPU lease portal
+
+Written by the compute-share portal every 3 seconds to `gpu-lease.prom` in its runtime
+directory; link that file into the textfile directory on the portal's host. No names.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `gpu_lease_live` | gauge | `kind`, `state` | leases by kind (`vm`, `inference`) and state (`booked`, `starting`, `active`, `ending`) |
+| `gpu_lease_late_seconds` | gauge | | how long the card is overdue |
+| `gpu_lease_start_waiting_seconds` | gauge | | how long the oldest due lease has waited to start |
+| `gpu_lease_people_waiting` | gauge | | accounts that wait for approval |
+| `gpu_lease_inference_requests_total` | counter | | inference requests since the portal started |
+| `gpu_lease_last_tick_timestamp_seconds` | gauge | | when the scheduler last ran |
+| `gpu_lease_agent_last_seen_timestamp_seconds` | gauge | `agent` | when the `hypervisor` or `model` agent last asked for work |
+
 ## GPU telemetry
 
 Scraped from the standalone `nvidia_gpu_exporter` service (see

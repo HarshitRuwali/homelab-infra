@@ -1,0 +1,201 @@
+apiVersion: 1
+
+# The compute-share portal, where people lease the GPU in turns. It writes
+# gpu-lease.prom for the textfile collector every 3 seconds: counts and times, no names.
+#
+# EVERY RULE USES noDataState: OK: only the host that runs the portal has these series.
+# A host that is down is Host Down (rules-availability). What leased VMs send and receive
+# is in rules-tenant.yaml.
+
+groups:
+  - orgId: 1
+    name: compute
+    folder: Fleet
+    interval: 1m
+    rules:
+
+      # ---------------------------------------------------------------
+      # The one that matters: the home VM is off for as long as somebody else has the card.
+      # The host ends a lease by itself, so this means both the portal and the host timer
+      # failed to finish it.
+      - uid: fleet-compute-card-not-returned
+        title: GPU Lease Not Ended
+        condition: C
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A GPU lease ended more than 10 minutes ago and the card is not back with its home VM."
+          runbook: "On the hypervisor: gpu-lease-host status, then journalctl -t gpu-lease -n 50. The home VM's services (models, embeddings, photo search) are down until it is back."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              range: false
+              expr: |
+                max by (host) (gpu_lease_late_seconds)
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [600]}
+
+      # ---------------------------------------------------------------
+      # A lease waits while the card is used outside the portal, so somebody with a booking
+      # is sitting in front of a page that does not move.
+      - uid: fleet-compute-lease-cannot-start
+        title: GPU Lease Cannot Start
+        condition: C
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A booked GPU lease has been waiting more than 15 minutes to start."
+          runbook: "The portal page says what it waits for. Usually another process holds the card: nvidia-smi on the home VM."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              range: false
+              expr: |
+                max by (host) (gpu_lease_start_waiting_seconds)
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [900]}
+
+      # ---------------------------------------------------------------
+      # Both agents ask all the time (long polling). After a restart of the portal the value
+      # is 0 until an agent asks, which takes seconds, hence the wait.
+      - uid: fleet-compute-agent-gone
+        title: GPU Lease Agent Gone
+        condition: C
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.agent }} agent has not asked the portal for work for more than 15 minutes."
+          runbook: "On that machine: systemctl status gpu-lease-agent, journalctl -u gpu-lease-agent -n 50. A running lease still ends on time: the hypervisor enforces that alone."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              range: false
+              expr: |
+                time() - max by (host, agent) (gpu_lease_agent_last_seen_timestamp_seconds)
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [900]}
+
+      # ---------------------------------------------------------------
+      # The scheduler writes this file every 3 seconds. When the portal stops, systemd removes
+      # its runtime directory and the series ends, so max_over_time keeps the last value visible.
+      # A whole VM that is down is Host Down, not this rule.
+      - uid: fleet-compute-portal-stuck
+        title: GPU Lease Portal Stuck
+        condition: C
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The GPU lease portal has not run its scheduler for more than 15 minutes."
+          runbook: "On the portal VM: systemctl status gpu-lease-portal, journalctl -u gpu-lease-portal -n 100."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              range: false
+              expr: |
+                time() - max by (host) (max_over_time(gpu_lease_last_tick_timestamp_seconds[1d]))
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [900]}
+
+      # ---------------------------------------------------------------
+      # Not a fault. Nobody can do anything until an admin approves them.
+      - uid: fleet-compute-access-requested
+        title: GPU Access Requested
+        condition: C
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: "Somebody signed up for the GPU portal and waits for approval."
+          runbook: "Approve or refuse them on the People page of the portal, on its tailnet address."
+        noDataState: OK
+        execErrState: Error
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              range: false
+              expr: |
+                max by (host) (gpu_lease_people_waiting)
+          - refId: B
+            datasourceUid: __expr__
+            model: {refId: B, type: reduce, expression: A, reducer: last}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
