@@ -55,6 +55,7 @@ aibox-model-queue/tests/test_reasoning.py	aibox-model-queue	fast	none	cd aibox-m
 aibox-model-queue/tests/test_release_cancel.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_release_cancel.py
 aibox-model-queue/tests/test_schema.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_schema.py
 aibox-model-queue/tests/test_properties.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_properties.py
+aibox-model-queue/tests/test_aliases.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_aliases.py
 ingress/tests/docs-consistency-test.sh	ingress	fast	none	cd ingress/tests && ./docs-consistency-test.sh
 ingress/tests/install-test.sh	ingress	fast	none	cd ingress/tests && ./install-test.sh
 ingress/tests/render-test.sh	ingress	fast	none	cd ingress/tests && ./render-test.sh
