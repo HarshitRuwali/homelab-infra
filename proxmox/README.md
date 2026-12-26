@@ -218,11 +218,18 @@ then hand it over.
    AVX state, so AVX2 is not the line. `--uncapped` VMs are not held to the
    list; `--cpu host` is still refused for them.
 
-2. **Log in through OPNsense**, the only host a tenant VM accepts SSH from:
+2. **Open the SSH window and log in through OPNsense.** A tenant VM accepts
+   SSH from no network. `ssh-window` lets OPNsense in, to this one VM, for 30
+   minutes (`--minutes`, 120 at most):
 
    ```bash
+   ./pve-guest.sh ssh-window --vmid 113 --apply      # on the Proxmox host
    ssh -J root@10.10.0.114 alice@10.10.90.10
    ```
+
+   A timer on disk closes it, also after a reboot or a power cut. A session
+   that is open at that moment stays until it ends. To close it early:
+   `systemctl start pve-ssh-window-113.service`. Later repairs work the same way.
 
    `-J`, not `ssh -A` and a second hop: your key stays on your laptop
    instead of being forwarded into OPNsense.
@@ -551,7 +558,7 @@ your own. Which one a VM is on depends on what it is:
 | Attacking other guests through the CPU | A lease's CPU model hides AVX and AVX2, so its guest cannot run the gather instructions that GDS (Downfall) style attacks need. This adds to the host's microcode and kernel mitigations and does not replace them. The script refuses any model for a lease that is not on its list of ones that hide AVX. |
 | Joining your tailnet | Tailscale in the VM is logged in with **the tenant's** account, never yours. Your tailnet routes `10.10.0.0/24` and its ACLs allow everything, so one login with your account would hand them your network. |
 | Reaching your network | A lease is on `vmbr5`, a bridge only OPNsense is on, never `vmbr0` (which carries the hypervisor's own address). The `lease` firewall group drops every private range in both directions, except the lease gateway, and logs each drop; the ranges are listed below, IPv6 included. OPNsense blocks the same ranges. |
-| Reaching each other | A lease shares no segment with a work VM (`vmbr2`). Every tenant's inbound policy is DROP, the only exception being SSH from OPNsense (your setup path), and other leases and work VMs are private addresses. `ipfilter` pins each VM to its one IP, and `macfilter` to its MAC, so it can't pose as a neighbour. `dhcp: 0` and `radv: 0` stop it handing out DHCP leases or router advertisements. |
+| Reaching each other | A lease shares no segment with a work VM (`vmbr2`). Every tenant's inbound policy is DROP, with no exception for SSH: OPNsense gets in only while an `ssh-window` is open, so whoever holds a key to OPNsense does not hold one to the VMs. Other leases and work VMs are private addresses. `ipfilter` pins each VM to its one IP, and `macfilter` to its MAC, so it can't pose as a neighbour. `dhcp: 0` and `radv: 0` stop it handing out DHCP leases or router advertisements. |
 | Starving your services | Reserved RAM (no ballooning), half the default CPU weight, disk capped at 100 MB/s and 2000 IOPS each way, network at 12.5 MB/s (`TENANT_*` to change). `--uncapped` drops all but the reserved RAM, so it's for your own VMs only. |
 | Filling the host's conntrack table | A packets-per-second ceiling on each lease's tap (see [Packet-rate limit](#packet-rate-limit)), which the byte cap on the NIC does not give. `host.fw` also raises the table size and shortens the half-open timeout. |
 | Abuse from your home IP | Outbound port 25 is blocked, in the hypervisor group and on OPNsense. On the LEASE interface OPNsense allows each source 10000 states in the TCP pass rule and 10000 in the rule for every other protocol, so up to 20000 in all, and 300 new TCP connections per 10 seconds; a source over the connection rate is banned for up to an hour. DNS over TLS (TCP 853) and DNS over QUIC (UDP 853) are blocked. Suricata on OPNsense sees their traffic. |
@@ -716,7 +723,7 @@ is missing. It never rewrites a `cluster.fw` that has both groups. It does not:
 
 - install the SMT unit, the sysctl file or the modules-load file above;
 - touch OPNsense: the LEASE and TENANT interfaces, their rules, the DNS
-  redirect, Unbound logging, Suricata, the syslog forwarding, the SSH setup path;
+  redirect, Unbound logging, Suricata, the syslog forwarding, SSH on it for the setup hop;
 - configure Alloy or Loki, or run the `pve_guest_metrics` role: the log and
   metric pipeline is Ansible's;
 - create the bridges (`vmbr5`, `vmbr2`) or attach OPNsense's NICs to them;
