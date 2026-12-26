@@ -24,6 +24,11 @@ Read (no approval; any host Argus may see):
   deploy-check                          deploy-live check
   playbook-check <host> <playbook>      ansible-playbook --check --limit <host>
   pending                               open approval requests
+  tailnet-devices                       every tailnet device: name, addresses, tags, last seen
+  tailnet-policy                        the live tailnet policy file, as stored
+  tailnet-propose < policy.hujson       check a complete new policy (from stdin) with
+                                        Tailscale, show its diff against the live one and
+                                        keep it under a proposal id; changes nothing
 
 Mitigate (no approval; mutate-allowed hosts only; rate-limited):
   restart|reload|reset-failed|start <host> <unit>
@@ -39,6 +44,12 @@ Mitigate (no approval; mutate-allowed hosts only; rate-limited):
 
 Ask first (only through `request` and the owner's `approve <id>` in Homelab Urgent):
   run <host> <command...>               one exact command, run over ssh as argv
+  tailnet-apply <proposal>              put a proposed tailnet policy live; the request
+                                        shows its whole diff, and a policy that changed
+                                        since the proposal is not overwritten
+  tailnet-join <vmid>                   join a guest of the inventory's tailscale_nodes to
+                                        the tailnet, under the inventory's name and tags,
+                                        with a single-use key that is never shown
   any mitigate action refused by its host class, the unit denylist, the
   playbook allowlist, a protected guest or a rate limit
 
@@ -55,9 +66,12 @@ the identifier argus-act.
 """
 from __future__ import annotations
 
+import difflib
 import fcntl
 import fnmatch
+import hashlib
 import html
+import http.client
 import json
 import os
 import pwd
@@ -88,6 +102,17 @@ MAX_LINES = 500
 MAX_SILENCE_HOURS = 4.0
 MAX_WORDS = 64
 MAX_ARG = 2000
+MAX_POLICY_BYTES = 256 * 1024
+# A policy change must be readable in the approval message: no more lines, and no
+# longer lines, than an owner can check on a phone (and a Matrix event holds 64 KiB).
+MAX_DIFF_LINES = 250
+MAX_DIFF_CHARS = 12000
+MAX_DIFF_LINE = 160
+MAX_INDENT = 40
+PROPOSAL_SECONDS = 24 * 3600
+JOIN_KEY_SECONDS = 600
+
+TAILSCALE_API = "https://api.tailscale.com/api/v2"
 
 READ, MITIGATE, ASK = "read", "mitigate", "ask"
 
@@ -105,6 +130,10 @@ RULE_UID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 FILTER_RE = re.compile(r"[A-Za-z0-9 _.:()/-]{0,100}")
 FIRST_WORD_RE = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./+-]{0,127}")
 MXID_RE = re.compile(r"@[a-z0-9._=/+-]+:[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+PROPOSAL_RE = re.compile(r"[0-9a-f]{64}")
+TAG_RE = re.compile(r"tag:[a-z][a-z0-9-]{0,49}")
+TAILNET_NAME_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+TSKEY_RE = re.compile(r"tskey-[A-Za-z0-9-]+")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 # name: (class, positional fields, options)
@@ -118,6 +147,9 @@ SPECS = {
     "central": (READ, None, ()),
     "deploy-check": (READ, (), ()),
     "playbook-check": (READ, ("host", "playbook"), ()),
+    "tailnet-devices": (READ, (), ()),
+    "tailnet-policy": (READ, (), ()),
+    "tailnet-propose": (READ, (), ()),
     "restart": (MITIGATE, ("host", "unit"), ()),
     "reload": (MITIGATE, ("host", "unit"), ()),
     "reset-failed": (MITIGATE, ("host", "unit"), ()),
@@ -131,6 +163,8 @@ SPECS = {
     "playbook": (MITIGATE, ("host", "playbook"), ()),
     "silence": (MITIGATE, ("alertname", "label_host", "hours"), ()),
     "run": (ASK, None, ()),
+    "tailnet-apply": (ASK, ("proposal",), ()),
+    "tailnet-join": (ASK, ("vmid",), ()),
 }
 UNIT_VERBS = {"restart", "reload", "reset-failed", "start"}
 # central subcommand: (min args, max args)
@@ -141,7 +175,8 @@ CONFIG_KEYS = ("callers", "fleet_user", "ssh_config", "deploy_repo", "deploy_bra
                "deploy_live", "central", "ansible_playbook", "extra_vars", "owner", "urgent_room", "homeserver",
                "token_file", "state_dir", "local_host", "hypervisor", "monitor_ct", "hosts", "guests",
                "protected_guests", "unit_denylist", "playbooks", "check_playbooks", "limits",
-               "approval_ttl_minutes", "silence_max_hours", "silence_host_label", "journal_vacuum_size")
+               "approval_ttl_minutes", "silence_max_hours", "silence_host_label", "journal_vacuum_size",
+               "tailscale_token_file", "tailnet_guests")
 
 # Runs inside the monitoring container (pct exec), like the central script: the
 # Grafana admin credentials are read there and never leave it.
@@ -168,6 +203,17 @@ req = urllib.request.Request("http://127.0.0.1:3000/api/alertmanager/grafana/api
                              headers={"Content-Type": "application/json", "Authorization": "Basic " + auth})
 with urllib.request.urlopen(req, timeout=30) as r:
     print("silence", json.load(r).get("silenceID", "?"), "until", body["endsAt"])
+'''
+
+# Runs in the guest as root, with the auth key on stdin and the tags and the name
+# as $1 and $2. The key only ever exists in a root-only file in /run, for as long
+# as `tailscale up` runs, and never on a command line.
+JOIN_SH = '''set -eu
+umask 077
+f=$(mktemp /run/tailscale-authkey.XXXXXX)
+trap 'rm -f "$f"' EXIT
+cat > "$f"
+tailscale up "--auth-key=file:$f" "--advertise-tags=$1" "--hostname=$2" --accept-dns=false --ssh=false --timeout=60s
 '''
 
 
@@ -200,6 +246,10 @@ class NotApproved(ActError):
 class Unreachable(ActError):
     code = 1
     decision = "matrix_unreachable"
+
+
+class TailnetError(ActError):
+    decision = "tailscale_error"
 
 
 # --- configuration -----------------------------------------------------------------------
@@ -250,6 +300,14 @@ def load_config(path: str, strict: bool = True) -> dict:
     for vmid, g in cfg["guests"].items():
         if not VMID_RE.fullmatch(vmid) or g.get("type") not in ("lxc", "qemu"):
             raise ActError(f"{path}: guest {vmid} needs a numeric id and type lxc or qemu")
+    for vmid, g in cfg["tailnet_guests"].items():
+        tags = g.get("tags")
+        if not VMID_RE.fullmatch(vmid) or g.get("type") not in ("lxc", "qemu"):
+            raise ActError(f"{path}: tailnet guest {vmid} needs a numeric id and type lxc or qemu")
+        if not TAILNET_NAME_RE.fullmatch(str(g.get("hostname"))):
+            raise ActError(f"{path}: tailnet guest {vmid} needs a tailnet machine name")
+        if not isinstance(tags, list) or not tags or not all(TAG_RE.fullmatch(str(x)) for x in tags):
+            raise ActError(f"{path}: tailnet guest {vmid} needs a list of tag:<name> tags")
     cfg["protected_guests"] = [str(int(v)) for v in cfg["protected_guests"]]
     return cfg
 
@@ -306,6 +364,7 @@ def validate_field(kind: str, value: str) -> str:
         "container": lambda v: CONTAINER_RE.fullmatch(v),
         "playbook": lambda v: PLAYBOOK_RE.fullmatch(v),
         "vmid": lambda v: VMID_RE.fullmatch(v),
+        "proposal": lambda v: PROPOSAL_RE.fullmatch(v),
         "alertname": lambda v: ALERT_RE.fullmatch(v) and v == v.strip(),
         "hours": lambda v: HOURS_RE.fullmatch(v) and float(v) > 0,
         "lines": lambda v: INT_RE.fullmatch(v) and 1 <= int(v) <= MAX_LINES,
@@ -401,8 +460,10 @@ def unit_denied(cfg: dict, unit: str) -> bool:
 
 
 def target_of(a: Action) -> str:
-    if a.name == "guest-restart":
+    if a.name in ("guest-restart", "tailnet-join"):
         return "guest:" + a.fields["vmid"]
+    if a.name == "tailnet-apply":
+        return "tailnet-policy"
     if a.name == "silence":
         return "silence:" + a.fields["label_host"]
     return a.host or "-"
@@ -415,6 +476,14 @@ def decide(rt, a: Action) -> list:
     hclass = host_class(rt, a.host) if a.host else None
     if a.name == "run":
         reasons.append("`run` is ask-first: an arbitrary command always needs the owner's approval")
+    elif a.name == "tailnet-apply":
+        load_proposal(rt, a.fields["proposal"])
+        reasons.append("the tailnet policy decides which device reaches which: a change always needs the owner's approval")
+    elif a.name == "tailnet-join":
+        if a.fields["vmid"] not in cfg["tailnet_guests"]:
+            raise Refused(f"guest {a.fields['vmid']} is not in the inventory's tailscale_nodes with a vmid and tags")
+        host_class(rt, cfg["hypervisor"])
+        reasons.append("a new device on the tailnet always needs the owner's approval")
     elif a.name == "playbook-check":
         if a.fields["playbook"] not in set(cfg["check_playbooks"]) | set(cfg["playbooks"]):
             raise Refused(f"{a.fields['playbook']} is not in the check list")
@@ -456,9 +525,18 @@ def check_limits(rt, a: Action, history: list) -> None:
 
 # --- what runs -----------------------------------------------------------------------------
 class Step:
-    def __init__(self, argv, display, cwd=None, env=None, capture=False, timeout=300):
+    def __init__(self, argv, display, cwd=None, env=None, capture=False, timeout=300, stdin=None):
         self.argv, self.display, self.cwd, self.env = argv, display, cwd, env
-        self.capture, self.timeout = capture, timeout
+        self.capture, self.timeout, self.stdin = capture, timeout, stdin
+
+
+class Call:
+    """A step that is a function of this program (the Tailscale API) rather than
+    one command: run() returns the exit status. `detail` is shown to the owner in
+    the approval request."""
+
+    def __init__(self, run, display, detail=""):
+        self.run, self.display, self.detail = run, display, detail
 
 
 def fleet_env(rt) -> dict:
@@ -544,6 +622,20 @@ def plan(rt, a: Action) -> tuple:
         step.display = (f"on {cfg['hypervisor']}: Grafana silence in CT {cfg['monitor_ct']}: alertname={f['alertname']!r} "
                         f"{cfg['silence_host_label']}={f['label_host']!r} for {f['hours']} h")
         steps = [step]
+    elif n == "tailnet-devices":
+        steps = [Call(lambda: tailnet_devices(rt), "Tailscale API: list the devices")]
+    elif n == "tailnet-policy":
+        steps = [Call(lambda: tailnet_policy(rt), "Tailscale API: read the policy file")]
+    elif n == "tailnet-propose":
+        steps = [Call(lambda: tailnet_propose(rt), "Tailscale API: read the policy file and validate the one on stdin")]
+    elif n == "tailnet-apply":
+        prop = load_proposal(rt, f["proposal"])
+        steps = [Call(lambda: tailnet_apply(rt, prop), "Tailscale API: replace the policy file, only if it is still the one "
+                      "this change was made from", detail=policy_diff(prop["old"], prop["new"]))]
+    elif n == "tailnet-join":
+        g = cfg["tailnet_guests"][f["vmid"]]
+        steps = [Call(lambda: tailnet_join(rt, f["vmid"]), f"on {cfg['hypervisor']}: tailscale up inside guest {f['vmid']} "
+                      f"({g.get('name', '?')}) as {g['hostname']} with {', '.join(g['tags'])}, using a new single-use key")]
     elif n == "run":
         steps = [on_host(rt, host, a.words, timeout=600)]
     else:  # pragma: no cover - SPECS and plan() list the same names
@@ -643,7 +735,7 @@ class Matrix:
         return list(reversed(out))
 
 
-def load_token(path: str, strict: bool = True) -> str:
+def load_token(path: str, strict: bool = True, name: str = "MATRIX_ACCESS_TOKEN", what: str = "Matrix") -> str:
     try:
         if strict:
             check_private(path, "token file")
@@ -651,12 +743,12 @@ def load_token(path: str, strict: bool = True) -> str:
                 raise Refused(f"token file {path} must be mode 0600")
         text = open(path).read()
     except OSError as e:
-        raise ActError(f"cannot read the Matrix token file {path}: {e.strerror}") from None
+        raise ActError(f"cannot read the {what} token file {path}: {e.strerror}") from None
     for line in text.splitlines():
         k, _, v = line.strip().partition("=")
-        if k.strip() == "MATRIX_ACCESS_TOKEN" and v.strip():
+        if k.strip() == name and v.strip():
             return v.strip().strip('"').strip("'")
-    raise ActError(f"{path} has no MATRIX_ACCESS_TOKEN")
+    raise ActError(f"{path} has no {name}")
 
 
 def strip_reply_fallback(body: str) -> str:
@@ -703,17 +795,269 @@ def approval_matches(ev: dict, req: dict, owner: str, room_id: str) -> bool:
     return body.strip().lower() == "approve " + req["id"]
 
 
+# --- Tailscale -----------------------------------------------------------------------------------
+def redact(text: str) -> str:
+    return TSKEY_RE.sub("tskey-(hidden)", text)
+
+
+class Tailnet:
+    """The Tailscale API for the token's own tailnet, with the token from the
+    root-only file. The token can change the whole tailnet, so no error text or
+    log line may carry it."""
+
+    def __init__(self, token: str):
+        self.token = token
+
+    def call(self, method: str, path: str, body=None, headers=None) -> tuple:
+        """(status, headers, text); an HTTP error status is returned, not raised."""
+        req = urllib.request.Request(TAILSCALE_API + path, data=body.encode() if body is not None else None, method=method,
+                                     headers={"User-Agent": UA, "Authorization": "Bearer " + self.token, **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, r.headers, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, e.headers, e.read().decode("utf-8", "replace")
+            except (OSError, http.client.HTTPException):
+                return e.code, e.headers, ""
+        except (OSError, http.client.HTTPException) as e:  # URLError and timeouts are OSErrors
+            raise TailnetError("no full answer from the Tailscale API: " + redact(str(getattr(e, "reason", e)))[:200]) from None
+
+
+def api_error(what: str, status: int, text: str) -> TailnetError:
+    try:
+        message = str(json.loads(text).get("message", ""))
+    except (ValueError, AttributeError):
+        message = ""
+    return TailnetError(f"{what}: Tailscale answered HTTP {status}" + (f": {redact(message)[:300]}" if message else ""))
+
+
+def api_json(rt, what: str, method: str, path: str, body=None) -> dict:
+    headers = {"Content-Type": "application/json"} if body is not None else None
+    status, _, text = rt.tailnet().call(method, path, json.dumps(body) if body is not None else None, headers)
+    if status != 200:
+        raise api_error(what, status, text)
+    try:
+        return json.loads(text or "{}") or {}
+    except ValueError:
+        raise TailnetError(f"{what}: Tailscale's answer is not JSON") from None
+
+
+def live_policy(rt) -> tuple:
+    """(etag, text) of the policy file as it is stored, comments included."""
+    status, headers, text = rt.tailnet().call("GET", "/tailnet/-/acl", headers={"Accept": "application/hujson"})
+    if status != 200:
+        raise api_error("reading the policy", status, text)
+    etag = headers.get("etag") or ""
+    if not etag:
+        raise TailnetError("reading the policy: Tailscale sent no etag, so a change could not be applied safely")
+    return etag, text
+
+
+def policy_diff(old: str, new: str) -> str:
+    """What the owner approves. Split on newlines only: a stray separator inside a
+    line must show up in that line, not as a line of its own."""
+    lines = difflib.unified_diff(old.split("\n"), new.split("\n"), "live policy", "proposed policy", n=8, lineterm="")
+    return "\n".join("".join(c if c == "\t" or c.isprintable() else ascii(c)[1:-1] for c in line) for line in lines)
+
+
+def line_problem(line: str) -> str:
+    """Why a changed line could mislead the owner who reads the diff, or ""."""
+    if not all(c == "\t" or " " <= c <= "~" for c in line):
+        return "is not plain ASCII"
+    wide = line.expandtabs(8).rstrip()
+    if len(wide) > MAX_DIFF_LINE or len(wide) - len(wide.lstrip()) > MAX_INDENT:
+        return f"is over {MAX_DIFF_LINE} columns, or indented over {MAX_INDENT}"
+    # Tailscale's own formatting lines values up with a few spaces.
+    if re.search(r"\t| {9}", line.strip()):
+        return "has a gap in it that could push text out of view"
+    if "\\" in line:
+        return "has a backslash escape, which hides what it stands for"
+    return ""
+
+
+def proposal_id(etag: str, old: str, new: str) -> str:
+    """The whole digest: the request records only this id, so two policies with the
+    same id would let an approval of one apply the other."""
+    return hashlib.sha256(json.dumps([etag, old, new]).encode()).hexdigest()
+
+
+def load_proposal(rt, pid: str) -> dict:
+    prop = load_state(rt, f"proposal-{pid}.json", None)
+    if not prop or rt.now() - prop["created"] > PROPOSAL_SECONDS:
+        raise Refused(f"no tailnet policy proposal {pid} from the last 24 hours; run tailnet-propose")
+    if proposal_id(prop["etag"], prop["old"], prop["new"]) != pid:
+        raise Refused(f"proposal {pid} does not match its content")
+    return prop
+
+
+def drop_old_proposals(rt) -> None:
+    for name in os.listdir(rt.state_dir):
+        if name.startswith("proposal-"):
+            path = os.path.join(rt.state_dir, name)
+            if rt.now() - (load_state(rt, name, None) or {"created": 0})["created"] > PROPOSAL_SECONDS:
+                os.unlink(path)
+
+
+def tailnet_devices(rt) -> int:
+    for d in sorted(api_json(rt, "listing the devices", "GET", "/tailnet/-/devices").get("devices", []),
+                    key=lambda d: str(d.get("name"))):
+        cols = [str(d.get("name", "?")), ",".join(d.get("addresses") or []) or "-", ",".join(d.get("tags") or []) or "untagged",
+                "last seen " + str(d.get("lastSeen") or "now")]
+        rt.say("  ".join("".join(c for c in col if c.isprintable()) for col in cols))
+    return 0
+
+
+def tailnet_policy(rt) -> int:
+    rt.say(live_policy(rt)[1].rstrip("\n"))
+    return 0
+
+
+def tailnet_propose(rt) -> int:
+    raw = (rt.stdin or sys.stdin.buffer).read(MAX_POLICY_BYTES + 1)
+    if len(raw) > MAX_POLICY_BYTES:
+        raise Usage(f"the policy is larger than {MAX_POLICY_BYTES // 1024} KiB")
+    try:
+        new = raw.decode()
+    except UnicodeDecodeError:
+        raise Usage("the policy is not UTF-8 text") from None
+    if not new.strip():
+        raise Usage("no policy on stdin; start from the output of tailnet-policy")
+    new = new.rstrip("\n") + "\n"
+    etag, old = live_policy(rt)
+    if new.rstrip("\n") == old.rstrip("\n"):
+        raise Usage("the proposed policy is the live one; nothing to change")
+    diff = policy_diff(old, new)
+    # Text the owner could misread must not reach an approval. A block comment can
+    # switch rules on or off far outside the lines the diff shows.
+    known = set(old.split("\n"))
+    for line in new.split("\n"):
+        if line not in known and line_problem(line):
+            raise Refused(f"a new line {line_problem(line)}: {ascii(line)[:120]}")
+    for line in diff.split("\n")[2:]:
+        if line[:1] in ("+", "-") and ("/*" in line or "*/" in line):
+            raise Refused(f"the change touches a block comment, use // instead: {ascii(line)[:120]}")
+    if len(diff.split("\n")) > MAX_DIFF_LINES or len(diff) > MAX_DIFF_CHARS:
+        raise Refused(f"the change is too large to check in an approval message (at most {MAX_DIFF_LINES} lines and "
+                      f"{MAX_DIFF_CHARS} characters of diff); split it")
+    status, _, text = rt.tailnet().call("POST", "/tailnet/-/acl/validate", new, {"Content-Type": "application/hujson"})
+    # A failing test in the policy is also HTTP 200, with a message.
+    try:
+        verdict = json.loads(text or "{}") or {}
+    except ValueError:
+        verdict = {"message": "the answer is not JSON"}
+    if status != 200 or verdict:
+        raise Refused(f"Tailscale does not accept this policy (HTTP {status}): {redact(json.dumps(verdict))[:1500]}")
+    pid = proposal_id(etag, old, new)
+    with locked(rt):
+        drop_old_proposals(rt)
+        save_state(rt, f"proposal-{pid}.json", {"created": rt.now(), "etag": etag, "old": old, "new": new})
+    rt.say(diff)
+    rt.say(f"valid. To ask the owner: argus-act request --reason TEXT tailnet-apply {pid}")
+    return 0
+
+
+def tailnet_apply(rt, prop: dict) -> int:
+    backup = "tailnet-policy-" + datetime.fromtimestamp(rt.now(), timezone.utc).strftime("%Y%m%dT%H%M%SZ") + ".json"
+    save_state(rt, backup, {"etag": prop["etag"], "policy": prop["old"]})
+    kept = f"the policy it was made from is in {os.path.join(rt.state_dir, backup)}"
+    try:
+        status, _, text = rt.tailnet().call("POST", "/tailnet/-/acl", prop["new"],
+                                            {"Content-Type": "application/hujson", "If-Match": prop["etag"]})
+    except TailnetError as e:
+        raise TailnetError(f"{e}. The new policy may be live: check with tailnet-policy; {kept}") from None
+    if status == 412:
+        raise Refused("the live policy changed since this proposal; nothing was written, run tailnet-propose again")
+    if status != 200:
+        raise api_error("writing the policy", status, text)
+    try:
+        same = live_policy(rt)[1].rstrip("\n") == prop["new"].rstrip("\n")
+    except TailnetError as e:
+        raise TailnetError(f"the new policy is live, but it could not be read back ({e}); {kept}") from None
+    if not same:
+        raise TailnetError(f"the policy was written, but reading it back gives something else: check it in the admin console; {kept}")
+    rt.say(f"the tailnet policy is live; the old one is in {os.path.join(rt.state_dir, backup)}")
+    return 0
+
+
+def in_guest(rt, vmid: str, argv: list, stdin=None) -> tuple:
+    """(exit status, stdout, stderr) of argv as root inside a guest of the hypervisor."""
+    if rt.cfg["tailnet_guests"][vmid]["type"] == "lxc":
+        step = on_host(rt, rt.cfg["hypervisor"], ["pct", "exec", vmid, "--", *argv], timeout=120)
+        step.capture, step.stdin = True, stdin
+        rc, out = rt.execute(step)
+        return rc, out, ""
+    opts = ["--timeout", "90"] + (["--pass-stdin", "1"] if stdin is not None else [])
+    step = on_host(rt, rt.cfg["hypervisor"], ["qm", "guest", "exec", vmid, *opts, "--", *argv], timeout=120)
+    step.capture, step.stdin = True, stdin
+    rc, out = rt.execute(step)
+    if rc != 0:
+        return rc, "", "qm guest exec failed: is the guest running, with its agent?"
+    try:
+        res = json.loads(out)
+        # Without an exit code the command is still running: not a success.
+        return int(res.get("exitcode", 124)), res.get("out-data", ""), res.get("err-data", "")
+    except (ValueError, AttributeError, TypeError):
+        return 1, "", "qm guest exec gave no JSON"
+
+
+def guest_tailnet_state(rt, vmid: str) -> dict:
+    rc, out, err = in_guest(rt, vmid, ["tailscale", "status", "--json", "--peers=false"])
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise TailnetError(f"guest {vmid} has no working tailscale (exit {rc}): install it first. "
+                           + redact(err).strip()[:300]) from None
+
+
+def tailnet_join(rt, vmid: str) -> int:
+    g = rt.cfg["tailnet_guests"][vmid]
+    state = guest_tailnet_state(rt, vmid).get("BackendState")
+    if state != "NeedsLogin":
+        raise Refused(f"guest {vmid} is in tailscale state {state}, not NeedsLogin: this only joins a new device")
+    create = {"reusable": False, "ephemeral": False, "preauthorized": True, "tags": g["tags"]}
+    key = api_json(rt, "creating the join key", "POST", "/tailnet/-/keys",
+                   {"capabilities": {"devices": {"create": create}}, "expirySeconds": JOIN_KEY_SECONDS,
+                    "description": f"argus-act join {vmid}"})
+    joined = False
+    try:
+        rc, out, err = in_guest(rt, vmid, ["/bin/sh", "-c", JOIN_SH, "join", ",".join(g["tags"]), g["hostname"]],
+                                stdin=str(key.get("key", "")))
+        if rc != 0:
+            raise TailnetError(f"tailscale up in guest {vmid} failed (exit {rc}): " + redact(out + err).strip()[:500])
+        after = guest_tailnet_state(rt, vmid)
+        me = after.get("Self") or {}
+        if after.get("BackendState") != "Running" or sorted(me.get("Tags") or []) != sorted(g["tags"]):
+            raise TailnetError(f"guest {vmid} is in state {after.get('BackendState')} with tags {me.get('Tags')}: "
+                               "check it in the admin console")
+        joined = True
+    finally:
+        # A used single-use key is already worthless; one that was not used is not.
+        if not joined and key.get("id"):
+            try:
+                status = rt.tailnet().call("DELETE", "/tailnet/-/keys/" + urllib.parse.quote(str(key["id"]), safe=""))[0]
+            except TailnetError:
+                status = 0
+            if status != 200:
+                print("argus-act: the unused join key could not be deleted; "
+                      f"it expires in {JOIN_KEY_SECONDS // 60} minutes", file=sys.stderr)
+    rt.say(f"guest {vmid} is on the tailnet as {me.get('DNSName', '?').rstrip('.')} ({', '.join(me.get('TailscaleIPs') or [])})")
+    return 0
+
+
 # --- runtime -------------------------------------------------------------------------------------
 class Runtime:
     """Everything the program touches outside itself. main() builds the real one;
     the tests build one with a fake executor, Matrix client and clock."""
 
-    def __init__(self, cfg, caller, ssh=None, execute=None, matrix=None, log=None, now=None, out=None, strict=True):
+    def __init__(self, cfg, caller, ssh=None, execute=None, matrix=None, log=None, now=None, out=None, strict=True,
+                 tailnet=None, stdin=None):
         self.cfg, self.caller, self.strict = cfg, caller, strict
         self.state_dir = cfg["state_dir"]
         self.ssh = ssh if ssh is not None else parse_ssh_config(cfg["ssh_config"])
         self.execute = execute or real_execute
-        self._matrix = matrix
+        self._matrix, self._tailnet = matrix, tailnet
+        self.stdin = stdin
         self.log_line = log or syslog_line
         self.now = now or time.time
         self.out = out or sys.stdout
@@ -729,6 +1073,12 @@ class Runtime:
             self._matrix = Matrix(self.cfg["homeserver"], load_token(self.cfg["token_file"], self.strict))
         return self._matrix
 
+    def tailnet(self):
+        if self._tailnet is None:
+            token = load_token(self.cfg["tailscale_token_file"], self.strict, "TAILSCALE_API_TOKEN", "Tailscale")
+            self._tailnet = Tailnet(token)
+        return self._tailnet
+
     def say(self, text: str) -> None:
         print(text, file=self.out)
 
@@ -739,14 +1089,17 @@ class Runtime:
 
 def real_execute(step: Step) -> tuple:
     sys.stdout.flush()
+    given = {"stdin": subprocess.DEVNULL} if step.stdin is None else {"input": step.stdin}
     try:
-        p = subprocess.run(step.argv, cwd=step.cwd, env=step.env, stdin=subprocess.DEVNULL,
-                           capture_output=step.capture, text=True, timeout=step.timeout)
+        p = subprocess.run(step.argv, cwd=step.cwd, env=step.env, capture_output=step.capture, text=True,
+                           errors="replace", timeout=step.timeout, **given)
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError as e:
         print(f"argus-act: cannot start {step.argv[0]}: {e.strerror}", file=sys.stderr)
         return 127, ""
+    if step.capture and p.returncode != 0 and p.stderr:
+        print(redact(p.stderr).rstrip(), file=sys.stderr)
     return p.returncode, (p.stdout if step.capture else "")
 
 
@@ -800,13 +1153,16 @@ def execute_action(rt, a: Action, dry: bool, approval: dict | None = None) -> in
         for s in pre:
             rt.say(f"  check  {s.display}\n         argv {json.dumps(s.argv)}")
         for s in steps:
-            rt.say(f"  run    {s.display}\n         argv {json.dumps(s.argv)}")
+            if isinstance(s, Call):
+                rt.say(f"  run    {s.display}" + ("\n" + s.detail if s.detail else ""))
+            else:
+                rt.say(f"  run    {s.display}\n         argv {json.dumps(s.argv)}")
         rt.log(decision="dry_run", **base)
         return 0
     run_prechecks(rt, a, pre)
     rc = 0
     for s in steps:
-        rc, _ = rt.execute(s)
+        rc = s.run() if isinstance(s, Call) else rt.execute(s)[0]
         if rc != 0:
             break
     rt.log(decision="approved" if approval else "allowed", rc=rc, **base)
@@ -822,6 +1178,8 @@ def cmd_request(rt, args: list, dry: bool) -> int:
     elif args[:1] and args[0].startswith("--reason="):
         reason, args = args[0].split("=", 1)[1], args[1:]
     check_clean(reason)
+    if not reason.isprintable():
+        raise Usage("--reason must be printable text")
     reason = reason[:300]
     a = parse(args)
     if a.cls == READ:
@@ -840,11 +1198,14 @@ def cmd_request(rt, args: list, dry: bool) -> int:
     lines += [f"Why it needs you: {why}"]
     if reason:
         lines.append(f"Argus's note (unverified, may quote alert text): {reason}")
-    lines += [f"To approve, reply here exactly: approve {rid}",
-              f"Valid until {until}. Only {owner} can approve; ignore this to refuse."]
-    body = "\n".join(lines)
+    detail = "\n".join(s.detail for s in steps if isinstance(s, Call) and s.detail)
+    end = [f"To approve, reply here exactly: approve {rid}",
+           f"Valid until {until}. Only {owner} can approve; ignore this to refuse."]
+    body = "\n".join(lines + ([detail] if detail else []) + end)
+    as_html = ["<br>".join(html.escape(x) for x in part) for part in (lines, end)]
     content = {"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html",
-               "formatted_body": "<br>".join(html.escape(x) for x in lines), "m.mentions": {"user_ids": [owner]}}
+               "formatted_body": (f"<pre><code>{html.escape(detail)}</code></pre>" if detail else "<br>").join(as_html),
+               "m.mentions": {"user_ids": [owner]}}
     base = {"action": a.name, "class": a.cls, "target": target_of(a), "argv": a.argv, "request": rid}
     if dry:
         rt.say("would post to Homelab Urgent:\n" + body)
@@ -891,6 +1252,7 @@ def cmd_approved(rt, args: list, dry: bool) -> int:
         rt.log(decision="not_approved", action="approved", request=rid, argv=req["argv"])
         raise NotApproved(f"no approval for {rid} from {cfg['owner']} yet")
     a = parse(req["argv"])
+    decide(rt, a)  # what is refused by now must not use up the approval
     if dry:
         return execute_action(rt, a, True, approval=req)
     with locked(rt):
@@ -950,6 +1312,10 @@ def guarded(rt, argv: list) -> int:
             msg += ". This needs the owner's approval: argus-act request <the same action>"
         print(f"argus-act: {msg}", file=sys.stderr)
         return e.code
+    except Exception as e:  # logged like every call; the type only, its text may quote anything
+        rt.log(decision="error", argv=[str(a) for a in argv][:MAX_WORDS], reason=type(e).__name__, rc=1)
+        print(f"argus-act: internal error ({type(e).__name__})", file=sys.stderr)
+        return 1
 
 
 def main(argv=None) -> int:

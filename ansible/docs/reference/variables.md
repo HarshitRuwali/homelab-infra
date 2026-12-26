@@ -701,6 +701,7 @@ from the inventory (`roles/argus_guard/vars/main.yml`).
 | `argus_guard_config_dir` | `/etc/argus-act` | root 0700; holds `config.json` (root 0600) |
 | `argus_guard_state_dir` | `/var/lib/argus-act` | root 0700: rate-limit history, approval requests |
 | `argus_guard_token_file` | `<config dir>/matrix.env` | `MATRIX_ACCESS_TOKEN=` for @argus, placed by hand; the role only keeps it root 0600 |
+| `argus_guard_tailscale_token_file` | `<config dir>/tailscale.env` | `TAILSCALE_API_TOKEN=` for the `tailnet-*` actions, placed by hand; the role only keeps it root 0600 |
 | `argus_guard_fleet_user` | `bastion_admin_user`, else `admin` | owns the fleet keys and the ssh config; argus-act runs ssh, central, deploy-live and ansible-playbook as this user |
 | `argus_guard_fleet_home` | `/home/<fleet user>` | |
 | `argus_guard_ssh_config` | `<fleet home>/.ssh/config` | the bastion role's ssh config; its `Host` names are the hosts argus-act can reach |

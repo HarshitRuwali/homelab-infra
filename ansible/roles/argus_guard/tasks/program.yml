@@ -1,6 +1,6 @@
 ---
 # The program, its configuration (root only) and its state directory. The Matrix
-# token file is placed by hand; the role never writes it.
+# and Tailscale token files are placed by hand; the role never writes them.
 
 - name: Create the configuration and state directories
   ansible.builtin.file:
@@ -44,3 +44,17 @@
     group: root
     mode: "0600"
   when: argus_guard_token.stat.exists
+
+- name: Look for the Tailscale token file
+  ansible.builtin.stat:
+    path: "{{ argus_guard_tailscale_token_file }}"
+  register: argus_guard_tailscale_token
+
+# Placed by hand like the Matrix one: it can change the whole tailnet.
+- name: Keep the Tailscale token file root-only
+  ansible.builtin.file:
+    path: "{{ argus_guard_tailscale_token_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: argus_guard_tailscale_token.stat.exists

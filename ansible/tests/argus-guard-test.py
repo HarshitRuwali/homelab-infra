@@ -19,8 +19,10 @@ Checks:
     negation), is root-owned 0440, and is installed with `validate: visudo -cf %s`
   * argus-act is installed from files/argus-act as root:root 0755; the config
     is root 0600 and validated as JSON; the config and state directories are
-    root 0700; the Matrix token file is never written, only kept root 0600
-    when it exists
+    root 0700; the Matrix and Tailscale token files are never written, only
+    kept root 0600 when they exist
+  * the guests tailnet-join may join come from `tailscale_nodes`, with their
+    type, name and tags
   * the argus user is a system user with its own home (0750), no supplementary
     group (groups "" and append false), and a privileged group fails the run
   * the gateway unit runs as argus, is installed only when
@@ -74,7 +76,12 @@ def render_mode(out_dir):
     out = pathlib.Path(out_dir)
     inv = out / "inventory"
     (inv / "group_vars").mkdir(parents=True)
-    shutil.copy(ANSIBLE / "inventory" / "hosts.example.yml", inv / "hosts.yml")
+    example = (ANSIBLE / "inventory" / "hosts.example.yml").read_text()
+    nodes = "    tailscale_nodes:\n      hosts:"
+    assert nodes + " {}\n" in example
+    (inv / "hosts.yml").write_text(example.replace(
+        nodes + " {}\n", nodes + "\n        monitor-lxc: {tailscale_node_tags: ['tag:app'], tailscale_node_hostname: monitor}\n"
+        "        sec-dns: {}\n"))
     for group_dir in (ANSIBLE / "inventory" / "group_vars").iterdir():
         if group_dir.is_dir():
             (inv / "group_vars" / group_dir.name).mkdir()
@@ -119,7 +126,7 @@ def render_mode(out_dir):
         result["templates"][name] = t.template(trust_as_template((ROLE / "templates" / name).read_text()))
     result["ssh_config"] = t.template(trust_as_template((ANSIBLE / "roles" / "bastion" / "templates" / "ssh_config.j2").read_text()))
     for var in ("argus_guard_mutate", "argus_guard_read_only", "argus_guard_forbidden", "argus_guard_guests",
-                "argus_guard_protected", "argus_guard_hypervisor", "argus_guard_monitor_ct", "argus_guard_fleet_user"):
+                "argus_guard_protected", "argus_guard_tailnet_guests", "argus_guard_hypervisor", "argus_guard_monitor_ct", "argus_guard_fleet_user"):
         result["values"][var] = t.template(trust_as_template("{{ %s }}" % var))
     tasks = yaml.safe_load((ROLE / "tasks" / "preflight.yml").read_text())
 
@@ -131,6 +138,7 @@ def render_mode(out_dir):
     result["preflight"]["no_owner"] = holds(templar(host, argus_guard_owner=""))
     result["preflight"]["display_name_owner"] = holds(templar(host, argus_guard_owner="owner"))
     result["preflight"]["silence_5h"] = holds(templar(host, argus_guard_silence_max_hours=5))
+    result["preflight"]["bad_tag"] = holds(templar(host, argus_guard_tailnet_guests={"103": {"hostname": "a", "tags": ["app"]}}))
     result["preflight"]["agent_is_fleet_user"] = holds(templar(host, argus_guard_user=hostvars[host].get("bastion_admin_user", "admin"),
                                                               argus_guard_fleet_user=hostvars[host].get("bastion_admin_user", "admin")))
     (out / "render.json").write_text(json.dumps(result, default=str))
@@ -220,9 +228,13 @@ check('mode: "0700"' in dirs and "owner: root" in dirs and "argus_guard_config_d
 token = task_block(program, "Keep the Matrix token file root-only")
 check('mode: "0600"' in token and "owner: root" in token and "when: argus_guard_token.stat.exists" in token
       and "ansible.builtin.file:" in token, "the token file must only get root 0600, and only when it exists:\n" + token)
+token = task_block(program, "Keep the Tailscale token file root-only")
+check('mode: "0600"' in token and "owner: root" in token and "when: argus_guard_tailscale_token.stat.exists" in token
+      and "ansible.builtin.file:" in token, "the Tailscale token file must only get root 0600, and only when it exists:\n" + token)
 all_tasks = "".join(read(p) for p in (ROLE / "tasks").glob("*.yml"))
 for m in re.finditer(r"(ansible\.builtin\.(?:copy|template|lineinfile|blockinfile)):\n(.*?)(?=^- name: |\Z)", all_tasks, re.S | re.M):
-    check("argus_guard_token_file" not in m.group(2), "no task may write the Matrix token file: %s" % m.group(2))
+    check("argus_guard_token_file" not in m.group(2) and "argus_guard_tailscale_token_file" not in m.group(2),
+          "no task may write a token file: %s" % m.group(2))
 check(re.search(r"(?i)token|secret|password", read(ROLE / "templates" / "config.json.j2").replace("token_file", "")
                 .replace("No secrets", "").replace("the Matrix token is in", "")) is None,
       "the config template must carry no secret")
@@ -288,6 +300,7 @@ guide = read(GUIDE)
 for name in list(act.SPECS) + ["request", "approved", "pending"]:
     check(re.search(r"`(sudo argus-act |argus-act )?%s[ `]" % re.escape(name), guide), "the guide does not document the action %s" % name)
 for needle in ("approve <id>", "/etc/sudoers.d/argus-act", "/etc/argus-act/config.json", "/etc/argus-act/matrix.env",
+               "/etc/argus-act/tailscale.env", "TAILSCALE_API_TOKEN",
                "/var/lib/argus-act", "/usr/local/sbin/argus-act", "SYSLOG_IDENTIFIER=argus-act", "hermes-gateway-argus.service",
                "argus_guard_gateway_unit", "SOUL.md", "matrix-alerts", "infra-triage-watchdog", "pyvenv.cfg", "--dry-run",
                "visudo -cf"):
@@ -365,8 +378,11 @@ if interpreter and os.path.exists(interpreter):
             check(g.get("103", {}).get("type") == "lxc" and g.get("110", {}).get("type") == "qemu" and g.get("111", {}).get("type") == "lxc",
                   "guest types from the lxc and vm groups: %r" % g)
             check(v["argus_guard_protected"] == [106], "the bastion's VM id is protected: %r" % v["argus_guard_protected"])
+            check(v["argus_guard_tailnet_guests"] == {"103": {"type": "lxc", "name": "monitor-lxc", "hostname": "monitor", "tags": ["tag:app"]}},
+                  "tailnet guests are the tailscale_nodes with an id and tags: %r" % v["argus_guard_tailnet_guests"])
             p = res["preflight"]
             check(p["example"] is True, "the preflight must pass on the example inventory: %r" % p)
+            check(not p["bad_tag"], "the preflight must stop a tag argus-act would refuse: %r" % p)
             check(not p["no_owner"] and not p["display_name_owner"] and not p["silence_5h"] and not p["agent_is_fleet_user"],
                   "the preflight must stop an empty or non-MXID owner, a 5 h silence and argus being the fleet user: %r" % p)
             sud = res["templates"]["sudoers.j2"]

@@ -19,7 +19,7 @@ from `site.yml`.
 | Tag | Does |
 |---|---|
 | `user` | the system user `argus` with its own home (0750) and no supplementary group; a sudo or adm membership fails the run |
-| `program` | `/usr/local/sbin/argus-act` (root:root 0755), `/etc/argus-act/config.json` (root 0600, checked as JSON), the config and state directories (root 0700), and owner and mode of the hand-placed Matrix token file when it exists |
+| `program` | `/usr/local/sbin/argus-act` (root:root 0755), `/etc/argus-act/config.json` (root 0600, checked as JSON), the config and state directories (root 0700), and owner and mode of the hand-placed Matrix and Tailscale token files when they exist |
 | `sudoers` | `/etc/sudoers.d/argus-act`: `argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act`, checked with `visudo -cf` |
 | `gateway` | the system unit `hermes-gateway-argus.service`, only when `argus_guard_gateway_unit` is true; never enabled or started |
 
