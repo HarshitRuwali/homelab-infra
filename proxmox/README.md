@@ -574,9 +574,9 @@ drop in both directions:
 | `fc00::/7` | IPv6 unique local, which includes the tailnet's `fd7a::/48` |
 
 The script refuses to create a tenant while either firewall group (`tenant` or
-`lease`) is missing from `cluster.fw`, while the lease gateway alias
-(`lease_gw`) is missing or points elsewhere, or while the datacenter firewall
-is off, so there is never a moment when a tenant VM is unfiltered.
+`lease`) is missing from `cluster.fw`, while the gateway alias of the VM's
+segment (`lease_gw`, or `tenant_gw` with `--uncapped`) is missing or points
+elsewhere, or while the datacenter firewall is off, so there is never a moment when a tenant VM is unfiltered.
 
 What you can't prevent from the outside: a tenant can make their VM an exit
 node on their own tailnet, and then their browsing leaves from your home IP.

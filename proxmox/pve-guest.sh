@@ -1404,7 +1404,7 @@ check_tenant() {
   else
     ok "firewall groups ${FW_GROUPS[*]} present and datacenter firewall on"
   fi
-  if [[ "$SEG_NAME" == lease && -z "$missing" ]]; then check_gw_alias; fi
+  if [[ -z "$missing" ]]; then check_gw_alias; fi
 }
 
 cmd_tenant() {
@@ -1594,7 +1594,7 @@ next_steps() {
     info "       sudo tailscale up --hostname $NAME"
     info "     Send the login URL it prints to the tenant, and have them log in"
     info "     with THEIR account. Never yours: your tailnet routes"
-    info "     10.10.0.0/24, and one login would hand them your network."
+    info "     $MGMT_LAN, and one login would hand them your network."
     info "  3. $0 handover --vmid $VMID --key <their key>.pub"
     info "  4. It is deliberately not in Ansible, Wazuh or Grafana's host list:"
     info "     the tenant is root inside and could read or forge anything there."
