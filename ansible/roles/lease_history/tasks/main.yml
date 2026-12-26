@@ -87,6 +87,17 @@
         mode: "0755"
         validate: /usr/bin/python3 -m py_compile %s
 
+    # -q: neither value is printed.
+    - name: Require the Matrix relay's key and the room in Grafana's environment file
+      ansible.builtin.command:
+        argv: [grep, -q, "^{{ item }}=.", "{{ lease_history_matrix_env_file }}"]
+      loop:
+        - MATRIX_WEBHOOK_API_KEY
+        - MATRIX_ALERT_ROOM_ID
+      changed_when: false
+      check_mode: false
+      when: lease_history_matrix_enabled | bool
+
     - name: Install the service and the timer
       ansible.builtin.template:
         src: "{{ item }}.j2"
