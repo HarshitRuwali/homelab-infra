@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -198,13 +199,14 @@ async def collect_work_progress_data() -> list[dict[str, Any]]:
             if result.returncode == 0:
                 commits = result.stdout.strip()
                 if commits:
-                    chunks.append({
-                        "text": f"Recent commits in {proj_name}:\n{commits}",
-                        "source_file": f"projects/{proj_name}/.git",
-                        "type": "work_progress",
-                        "tags": ["work", "git", proj_name],
-                        "priority": "medium",
-                    })
+                    for text_chunk in _chunk_text(f"Recent commits in {proj_name}:\n{commits}"):
+                        chunks.append({
+                            "text": text_chunk,
+                            "source_file": f"projects/{proj_name}/.git",
+                            "type": "work_progress",
+                            "tags": ["work", "git", proj_name],
+                            "priority": "medium",
+                        })
         except Exception as e:
             logger.warning(f"Could not collect git data for {proj_name}: {e}")
 
@@ -229,13 +231,14 @@ async def collect_daily_notes() -> list[dict[str, Any]]:
             if mtime == today:
                 content = md_file.read_text()
                 if content.strip():
-                    chunks.append({
-                        "text": content,
-                        "source_file": f"obsidian/{folder_name}/{md_file.name}",
-                        "type": "daily_notes",
-                        "tags": ["obsidian", "daily", "notes"],
-                        "priority": "medium",
-                    })
+                    for text_chunk in _chunk_text(content):
+                        chunks.append({
+                            "text": text_chunk,
+                            "source_file": f"obsidian/{folder_name}/{md_file.name}",
+                            "type": "daily_notes",
+                            "tags": ["obsidian", "daily", "notes"],
+                            "priority": "medium",
+                        })
 
     return chunks
 
@@ -299,12 +302,19 @@ async def ingest_all_data():
         consecutive_failures = 0
         aborted = False
 
+        # The index is part of the chunk's ID, so it counts within the source file:
+        # a file that grows must not give new IDs to every file after it.
+        next_index: Counter[str] = Counter()
+
         for idx, chunk_data in enumerate(all_chunks):
+            source_file = chunk_data["source_file"]
+            chunk_index = next_index[source_file]
+            next_index[source_file] += 1
             try:
                 await store_chunk(
                     chunk_text=chunk_data["text"],
-                    file_path=chunk_data["source_file"],
-                    chunk_index=idx,
+                    file_path=source_file,
+                    chunk_index=chunk_index,
                     tags=chunk_data.get("tags", []),
                     chunk_type=chunk_data.get("type", "daily_data"),
                     summary=chunk_data.get("summary"),
@@ -313,7 +323,7 @@ async def ingest_all_data():
                 stored_count += 1
                 consecutive_failures = 0
             except Exception as e:
-                logger.error(f"Failed to store chunk {idx}: {e}")
+                logger.error(f"Failed to store chunk {chunk_index} of {source_file}: {e}")
                 failed_count += 1
                 consecutive_failures += 1
                 if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:

@@ -48,4 +48,7 @@ Each source is an async function that returns a list of chunk dictionaries:
 }
 ```
 
+Split long text with `_chunk_text()`: the embedding model rejects a chunk that is
+too long. `chunk_index` is set for you, counted per `source_file`.
+
 Add your function to `ingest_all_data()` in `scripts/ingest_daily_data.py`.

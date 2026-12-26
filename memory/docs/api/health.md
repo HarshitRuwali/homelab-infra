@@ -2,8 +2,8 @@
 
 ## `GET /health`
 
-Liveness probe that checks PostgreSQL connectivity, Qdrant connectivity, and
-vector dimension consistency.
+Liveness probe that checks PostgreSQL connectivity, Qdrant connectivity, that
+the collection can be read, and vector dimension consistency.
 
 **Response (200):**
 
