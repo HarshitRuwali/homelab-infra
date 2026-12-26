@@ -132,6 +132,8 @@ See [Security notes](docs/security.md).
   meters, the process list. Only lists hosts with the opt-in process exporter
 - **GPU**: nvtop as a dashboard, utilisation and VRAM graphs, clocks, throttle
   reasons, and which process is holding the VRAM
+- **GPU Leases**: who leases the GPU, how long, and how much of it they use, from
+  PostgreSQL (`ansible/roles/lease_history`)
 - **Guest Traffic**: what each Proxmox guest sends and receives, read from the
   hypervisor's side of its NIC
 - **Internet and Usage**: whether the internet is up at each site, outages and

@@ -190,6 +190,26 @@ a hostname, so every legend shows the MAC as well.
     (`~/.local/share/tplink-router-blr`). Read it with `--report`; see
     [the role](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#tplink_router_poll).
 
+## GPU Leases
+
+Who leases the GPU of the lease portal, for how long, and how much of it they use. Folder Monitoring (`fleet/`), uid
+`gpu-leases`, default range 30 days, refresh 5 minutes. Everything comes from the PostgreSQL database `lease_history`
+(datasource `lease-history`), which [`lease_history`](https://harshitruwali.github.io/homelab-infra/ansible/reference/playbooks/#lease_history)
+fills every 5 minutes and keeps for good.
+
+| Panel | What it says |
+|---|---|
+| People, Leases, Hours used, Ended on time | the time range in numbers |
+| GPU busy | share of the leased time in which the GPU did anything; low means that people hold it without using it |
+| Worth at the price per hour | hours times the price picked at the top; nobody is charged |
+| Hours per day and person, Time of day | when the GPU is wanted, in India's time |
+| Everybody | who was let in: hours, GPU busy, energy, last lease, last sign-in, SSH logins |
+| Lease by lease | one line each: load of GPU and CPU, peak memory, files, data moved, energy |
+| What happened | requests, approvals, bookings and what admins did |
+
+The owner's own leases are left out until **The owner's own leases** is set to counted. A lease has no use figures while it
+is on, and when it was cut off by a power cut, because they are noted when it ends.
+
 ## Network dashboards: tiers and the history row
 
 [Internet and Usage](#internet-and-usage), [Home ISP](#home-isp), [Inter-LAN](#inter-lan)

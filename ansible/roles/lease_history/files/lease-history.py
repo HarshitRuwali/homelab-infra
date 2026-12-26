@@ -12,9 +12,10 @@ Lines it reads (anything else is ignored):
           gpu-lease {"event": "lease", "who": "...", "what": "..."}     what somebody did
           gpu-lease {"event": "inference", "lease": 3, ...}             one model request
   host    login 1798270000 u7 100.64.0.9                                one SSH login
+          usage u7 1798270000 58 91 97 22000 210 12 9000 4100 6200 80   what one lease used, see lease.usage
 
-Tables (schema lease): person, lease, sign_in, ssh_login, action, model_request, meta.
-Views, all without the admins: per_week, per_person, totals.
+Tables (schema lease): person, lease, usage, sign_in, ssh_login, action, model_request, meta.
+Views: report has every lease with its person and its use; per_week, per_person and totals leave the admins out.
 
   lease-history.py --forget 7 ...    delete person 7 and everything about them
 """
@@ -46,6 +47,10 @@ CREATE TABLE IF NOT EXISTS lease.action (at timestamptz, who text, what text, PR
 CREATE TABLE IF NOT EXISTS lease.model_request (
   at timestamptz, lease integer, path text, status integer, bytes_in bigint, bytes_out bigint, seconds real,
   PRIMARY KEY (at, lease, path));
+CREATE TABLE IF NOT EXISTS lease.usage (
+  person integer, started timestamptz, samples integer, gpu_percent integer, gpu_busy_percent integer, gpu_memory_mib integer, watt integer,
+  cpu_percent integer, memory_mib integer, files_mib integer, in_mib integer, out_mib integer, PRIMARY KEY (person, started));
+COMMENT ON TABLE lease.usage IS 'Measured in the leased VM every 30 seconds, noted when a lease ends. Percent and watt are averages, gpu_busy_percent is the share of the time in which the GPU did anything, memory is the peak, files is the home folder at the end';
 CREATE INDEX IF NOT EXISTS lease_by_person ON lease.lease (person, starts);
 COMMENT ON TABLE lease.person IS 'Everybody who ever signed in. name is the address of their Google account';
 COMMENT ON TABLE lease.lease IS 'Every lease and booking. began: when the person could log in. ended_at: when it was over';
@@ -55,6 +60,14 @@ CREATE OR REPLACE VIEW lease.used AS
   SELECT l.*, p.plan, least(coalesce(l.ended_at, now()), l.ends) AS until,
          greatest(0, extract(epoch FROM least(coalesce(l.ended_at, now()), l.ends) - l.began)) / 3600 AS hours
   FROM lease.lease l JOIN lease.person p ON p.id = l.person WHERE l.began IS NOT NULL AND NOT p.admin;
+CREATE OR REPLACE VIEW lease.report AS
+  SELECT l.id, p.name, p.plan, p.admin, l.state, l.booked_at, l.starts, l.began, l.ends, l.ended_at, l.why,
+         greatest(0, extract(epoch FROM least(coalesce(l.ended_at, now()), l.ends) - l.began)) / 3600 AS hours,
+         u.samples, u.gpu_percent, u.gpu_busy_percent, u.gpu_memory_mib, u.watt, u.cpu_percent, u.memory_mib, u.files_mib, u.in_mib, u.out_mib
+  FROM lease.lease l JOIN lease.person p ON p.id = l.person
+  LEFT JOIN LATERAL (SELECT * FROM lease.usage x WHERE x.person = l.person AND x.started >= l.began - interval '15 minutes'
+                     AND x.started <= coalesce(l.ended_at, now()) ORDER BY x.started DESC LIMIT 1) u ON l.began IS NOT NULL
+  WHERE l.kind = 'vm';
 CREATE OR REPLACE VIEW lease.per_week AS
   SELECT date_trunc('week', began AT TIME ZONE 'Asia/Kolkata')::date AS week, count(DISTINCT person) AS people, count(*) AS leases,
          round(sum(hours)::numeric, 1) AS hours,
@@ -124,6 +137,9 @@ def portal_record(at, line):
 
 
 def host_record(at, line):
+    found = re.fullmatch(r"usage u(\d{1,6}) (\d{10})((?: \d{1,9}){10})", line.strip(), re.A)
+    if found:
+        return "usage", (int(found[1]), float(found[2]), *map(int, found[3].split()))
     found = re.fullmatch(r"login (\d{10}) u(\d{1,6}) ([0-9A-Fa-f.:]+)", line.strip(), re.A)
     if not found:
         return None
@@ -143,6 +159,7 @@ INSERT = {
              "why=excluded.why, seen=excluded.seen WHERE lease.lease.seen <= excluded.seen",
     "sign_in": "INSERT INTO lease.sign_in VALUES (" + T + ",%s) ON CONFLICT DO NOTHING",
     "ssh_login": "INSERT INTO lease.ssh_login VALUES (" + T + ",%s,cast(%s AS inet)) ON CONFLICT DO NOTHING",
+    "usage": "INSERT INTO lease.usage VALUES (%s," + T + ",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
     "action": "INSERT INTO lease.action VALUES (" + T + ",%s,%s) ON CONFLICT DO NOTHING",
     "model_request": "INSERT INTO lease.model_request VALUES (" + T + ",%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
 }
@@ -185,7 +202,7 @@ def collect(con, args, now):
     row = cur.fetchone()
     start = max(float(row[0]) - OVERLAP, now - args.first_days * 86400) if row else now - args.first_days * 86400
     counts = dict.fromkeys(INSERT, 0)
-    for query, parse in ((args.portal + ' |= "gpu-lease {"', portal_record), (args.host + ' |~ "^login [0-9]{10} u[0-9]"', host_record)):
+    for query, parse in ((args.portal + ' |= "gpu-lease {"', portal_record), (args.host + ' |~ "^(login [0-9]{10} u|usage u)[0-9]"', host_record)):
         for at, line in loki(args.loki, query, start, now):
             record = parse(at, line)
             if record:
@@ -207,6 +224,7 @@ def forget(con, person):
         raise Bad("person %d is not in the database" % person)
     for statement, value in (("DELETE FROM lease.model_request WHERE lease IN (SELECT id FROM lease.lease WHERE person=%s)", person),
                              ("DELETE FROM lease.lease WHERE person=%s", person), ("DELETE FROM lease.sign_in WHERE person=%s", person),
+                             ("DELETE FROM lease.usage WHERE person=%s", person),
                              ("DELETE FROM lease.ssh_login WHERE person=%s", person), ("DELETE FROM lease.action WHERE who=%s", row[0]),
                              ("DELETE FROM lease.action WHERE position(%s IN what) > 0", row[0]),
                              ("DELETE FROM lease.person WHERE id=%s", person)):
