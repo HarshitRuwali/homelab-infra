@@ -145,6 +145,10 @@ done
 
 for i in "${failed[@]}"; do
   printf '\n==== FAILED: %s (%s)\n' "${sel_file[i]}" "${sel_cmd[i]}"
+  # A long suite can print its failing check well before the end.
+  head -n -60 "$logs/$i.log" | sed 's/\x1b\[[0-9;]*m//g' \
+    | grep -aE '(^|[^[:alnum:]_])(FAIL|FAILED|ERROR|not ok)([^[:alnum:]_]|$)' | head -n 20
+  printf -- '---- last 60 lines ----\n'
   tail -n 60 "$logs/$i.log"
 done
 

@@ -258,6 +258,10 @@ echo "== staging pruning covers plain and legacy gzip dumps =="
 for n in 1 2 3 4; do
   touch -d "2025-01-0${n}" "$T/staging/immich-db-2025010${n}T000000Z.sql.gz"
 done
+# The one older plain dump is made here, not left over from the run above: dump names carry a
+# one-second timestamp, so a run in the same second would overwrite that dump instead of adding one.
+rm -f "$T"/staging/immich-db-*.sql
+touch -d "2025-01-05" "$T/staging/immich-db-20250105T000000Z.sql"
 run_backup run
 check '[[ $(ls "$T"/staging/immich-db-* | wc -l) -eq 2 ]]' \
       "only STAGING_KEEP dumps remain across both formats"
