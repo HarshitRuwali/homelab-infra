@@ -29,6 +29,7 @@ ansible/tests/internet-probe-test.py	ansible	fast	none	python3 -I ansible/tests/
 ansible/tests/lease-netlog-test.py	ansible	fast	none	python3 -I ansible/tests/lease-netlog-test.py
 ansible/tests/leaseflows-test.py	ansible	fast	none	python3 -I ansible/tests/leaseflows-test.py
 ansible/tests/mirror-usage-test.py	ansible	fast	none	python3 -I ansible/tests/mirror-usage-test.py
+ansible/tests/lease-history-test.py	ansible	fast	none	python3 -I ansible/tests/lease-history-test.py
 ansible/tests/network-history-test.py	ansible	fast	none	python3 -I ansible/tests/network-history-test.py
 ansible/tests/opnsense-exporter-test.py	ansible	fast	none	python3 -I ansible/tests/opnsense-exporter-test.py
 ansible/tests/pfstats-test.py	ansible	fast	none	python3 -I ansible/tests/pfstats-test.py

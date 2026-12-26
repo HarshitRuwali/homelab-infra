@@ -332,6 +332,35 @@ inventory, not in `host_vars` in git.
 | `mirror_usage_data_dir` | `/var/lib/mirror-usage` | the ledger `usage.db`, never pruned or removed by the role |
 | `mirror_usage_textfile` | `{{ alloy_textfile_dir }}/mirror-usage.prom` | the metrics file Alloy reads |
 
+## Lease history (PostgreSQL)
+
+`roles/lease_history/defaults/main.yml`. Run by `playbooks/lease-history.yml`; see
+[playbooks and roles](playbooks.md#lease_history).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `lease_history_enabled` | `false` | **the switch**; set it for the central host |
+| `lease_history_portal_selector` | `{unit="gpu-lease-portal.service"}` | Loki stream of the portal's journal |
+| `lease_history_host_selector` | `{host="t7920", job="systemd-journal"}` | Loki stream of the Proxmox host's journal, for the SSH logins |
+| `lease_history_loki_url` | `http://127.0.0.1:3100` | Loki |
+| `lease_history_first_days` | `29` | how far back the first run reads |
+| `lease_history_db_host` | `memory` | inventory name of the PostgreSQL host; the setup runs there (delegated) |
+| `lease_history_db_address` | the `ansible_host` of `lease_history_db_host` | where the collector and Grafana connect to |
+| `lease_history_db_port` | `5432` | PostgreSQL port |
+| `lease_history_db_name` | `lease_history` | the database the role creates; it never touches any other |
+| `lease_history_db_writer` | `lease_history_writer` | owns schema `lease`; used by the collector |
+| `lease_history_db_reader` | `lease_history_reader` | SELECT only; used by Grafana |
+| `lease_history_db_container` | `postgres` | the docker container running PostgreSQL |
+| `lease_history_db_superuser` | `jarvis` | the superuser the setup SQL runs as, over the container's local socket |
+| `lease_history_db_admin_database` | `postgres` | the database that superuser connects to first |
+| `lease_history_secret_dir` | `/etc/lease-history` | `writer.password` and `reader.password`, generated once, root 0700; never in git |
+| `lease_history_home` | `/opt/lease-history` | the collector and its virtualenv |
+| `lease_history_pg8000` | `pg8000==1.31.6` | the pure-python PostgreSQL driver |
+| `lease_history_interval` | `5min` | how often it runs |
+| `lease_history_textfile` | `{{ alloy_textfile_dir }}/lease-history.prom` | the metrics file Alloy reads |
+| `lease_history_grafana_provisioning_dir` | `/etc/grafana/provisioning/datasources` | where `lease-history.yml` goes |
+| `lease_history_grafana_group` | `grafana` | group of the datasource file, which holds the reader password |
+
 ## Network history (90-day tier, PostgreSQL, nethist)
 
 `roles/network_history/defaults/main.yml`. Run by `playbooks/network-history.yml`; see
