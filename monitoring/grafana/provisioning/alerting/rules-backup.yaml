@@ -11,9 +11,10 @@ apiVersion: 1
 # backup is off. See the rule for how a backup that never succeeds is still caught.
 #
 # THE TIMESTAMPS ARE READ THROUGH max_over_time(...[7d]), NOT AS BARE GAUGES.
-# A failed run rewrites the file WITHOUT s3_backup_last_success_timestamp_seconds
-# (it is only written on success), so the series the critical rule depends on
-# disappears on the very first failure. A bare `time() - s3_backup_last_success...`
+# An installed s3-backup may rewrite the file WITHOUT
+# s3_backup_last_success_timestamp_seconds after a failed run (older versions
+# write it only on success), so the series the critical rule depends on can
+# disappear on the very first failure. A bare `time() - s3_backup_last_success...`
 # would go NoData, which is OK, at exactly the moment it should start counting.
 # max_over_time keeps the last value visible. 7d is the Prometheus retention; a
 # longer window would promise history that does not exist.

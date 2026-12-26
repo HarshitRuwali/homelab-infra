@@ -381,6 +381,18 @@ EOF
   done
   shopt -u nullglob
 
+  # The Matrix values usually come from Ansible (matrix_webhook and
+  # grafana_alerting write them into this file), not from .env. Read them before
+  # the file is rewritten, or a re-run would silence every alert.
+  local key
+  local -A matrix=()
+  for key in MATRIX_WEBHOOK_API_KEY MATRIX_ALERT_ROOM_ID MATRIX_SECURITY_ROOM_ID; do
+    matrix[$key]="${!key:-}"
+    if [[ -z "${matrix[$key]}" && -r "$env_file" ]]; then
+      matrix[$key]="$(sed -n "s/^$key=//p" "$env_file" | tail -n 1 | sed 's/^"\(.*\)"$/\1/')"
+    fi
+  done
+
   : > "$env_file"
   chmod 0600 "$env_file"
   write_env_assignment "$env_file" GF_SECURITY_ADMIN_USER "${GRAFANA_ADMIN_USER:-admin}"
@@ -402,8 +414,9 @@ EOF
 
   # Consumed by $__env{} in grafana/provisioning/alerting/contactpoints.yaml.
   # Kept out of git by living only in this 0600 file.
-  write_env_assignment "$env_file" MATRIX_WEBHOOK_API_KEY "${MATRIX_WEBHOOK_API_KEY:-}"
-  write_env_assignment "$env_file" MATRIX_ALERT_ROOM_ID "${MATRIX_ALERT_ROOM_ID:-}"
+  for key in MATRIX_WEBHOOK_API_KEY MATRIX_ALERT_ROOM_ID MATRIX_SECURITY_ROOM_ID; do
+    write_env_assignment "$env_file" "$key" "${matrix[$key]}"
+  done
 
   cat > /etc/systemd/system/grafana-server.service.d/monitoring.conf <<'EOF'
 [Service]

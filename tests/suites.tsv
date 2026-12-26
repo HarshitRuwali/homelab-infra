@@ -67,6 +67,7 @@ media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh
 media/tests/properties-test.py	media	fast	none	cd media/tests && python3 -I ./properties-test.py
 media/tests/walkman-test.sh	media	nightly	docker	cd media/tests && ./walkman-test.sh
 monitoring/tests/config-consistency-test.sh	monitoring	fast	none	bash monitoring/tests/config-consistency-test.sh
+monitoring/tests/grafana-env-test.sh	monitoring	fast	none	bash monitoring/tests/grafana-env-test.sh
 monitoring/tests/alert-rules-test.py	monitoring	fast	none	python3 -I monitoring/tests/alert-rules-test.py
 proxmox/tests/docs-consistency-test.sh	proxmox	fast	none	bash proxmox/tests/docs-consistency-test.sh
 proxmox/tests/lease-netlog-setup-test.sh	proxmox	fast	none	bash proxmox/tests/lease-netlog-setup-test.sh
