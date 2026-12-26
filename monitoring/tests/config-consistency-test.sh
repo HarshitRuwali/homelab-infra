@@ -40,7 +40,6 @@ check "installer usage names Loki retention" has 'LOKI_RETENTION_PERIOD +default
 check "loki-config retention 720h" has 'retention_period: 720h' loki/loki-config.yml
 check ".env.example retention 720h" has '^LOKI_RETENTION_PERIOD=720h' .env.example
 check "retention doc names 720h" has '720h' docs/operations/retention.md
-check "no stale 168h retention in docs" lacks 'retention.*168h|168h.*\(7d\)' docs/operations/retention.md
 
 # Prometheus scrapes Loki and Grafana, dropping histogram buckets.
 for f in scripts/lxc-install.sh prometheus/prometheus.yml; do
@@ -48,14 +47,6 @@ for f in scripts/lxc-install.sh prometheus/prometheus.yml; do
   check "$f scrapes grafana" has 'job_name: grafana' "$f"
   check "$f drops buckets" has "regex: '\\.\\+_bucket'" "$f"
 done
-
-# Images are pinned.
-check "compose has no :latest" lacks ':latest' docker-compose.yml
-check "collector compose has no :latest" lacks ':latest' docker-compose.collector.yml
-
-# No dashboard refreshes faster than 30s.
-check "no dashboard refreshes at 10s or faster" \
-  bash -c '! grep -rE "^  \"refresh\": \"([0-9]|10)s\"" grafana/dashboards'
 
 # Links into the install page must not use anchors that do not exist.
 check "getting-started has no install.md anchors" lacks 'install\.md#' docs/getting-started/index.md

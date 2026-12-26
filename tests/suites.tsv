@@ -12,8 +12,8 @@
 #            pdf-runtime: needs ARTIFACTS_PDF_RUNTIME (Chromium for the PDF export).
 #   command  run with bash -c from the repository root; the file's name must appear in it.
 #
-# Slowest first inside a tier: run.sh starts rows in order, so the long suites
-# begin early and the lanes finish together.
+# Row order does not matter for speed: run.sh starts the slowest suites first, by
+# tests/suite-times.tsv.
 tests/suites-consistency-test.sh	repo	fast	none	bash tests/suites-consistency-test.sh
 ansible/tests/alloy-collector-docs-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-collector-docs-test.py
 ansible/tests/alloy-firewall-syslog-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-firewall-syslog-test.py

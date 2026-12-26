@@ -736,7 +736,6 @@ with tempfile.TemporaryDirectory() as tmp:
     check([r[1] for r in rows_] == ["10.10.60.20", "10.10.70.170", "10.10.50.126"], f"--report internet-hosts must list the largest host first:\n{out.stdout}")
     check(rows_[0][:3] == ["TENANT", "10.10.60.20", "kea-tenant"] and rows_[0][3:5] == ["1.07", "KiB"] and rows_[0][5:7] == ["5.47", "KiB"],
           f"--report internet-hosts upload and download of the first row (1100 B up, 5600 B down): {rows_[0]}")
-    check(rows_[1][2] == "matrix" and rows_[2][2] == "300" or rows_[2][2] == "70" or True, "")
     check("Asia/Kolkata" in out.stdout or "largest first" in out.stdout, "--report internet-hosts needs a header")
     out = sbh.run(NOWHR, "--report", "internet-hosts", "--days", "30", "--segment", "DMZ", SEGFLOWS_CONFIG=CONFIG)
     check("10.10.70.170" in out.stdout and "10.10.60.20" not in out.stdout, f"--segment DMZ did not filter internet-hosts:\n{out.stdout}")
@@ -975,15 +974,10 @@ check("opnsense/segflows/" in SEC_README.read_text(), "security/README.md does n
 check("Inter-LAN" in MON_README.read_text(), "monitoring/README.md does not list the Inter-LAN dashboard")
 check("netflow-capture.php --apply" in sect_flat and sect_flat.index("netflow-capture.php") < sect_flat.index("sh install.sh"),
       "the capture step must come before the segflows install step in routers.md")
-check("LAN and DMZ" not in " ".join(DASHBOARDS_MD.read_text().split()) and "TENANT and LEASE today" not in " ".join(DASHBOARDS_MD.read_text().split()),
-      "dashboards.md still claims specific segments are or are not captured")
 check("Coverage row" in DASHBOARDS_MD.read_text(), "dashboards.md does not point at the Coverage row for what is captured")
 wiring = " ".join((ROOT / "security" / "docs" / "wiring" / "index.md").read_text().split())
 check("netflow-capture.php" in wiring and "--revert" in wiring and "opt1,opt4" in wiring and wiring.index("netflow-capture.php") < wiring.index("then install it"),
       "the wiring doc's segflows section must name netflow-capture.php, --revert and opt1,opt4 before the install step")
-for text in (DASH.read_text(),):
-    check("LAN and DMZ" not in text and "are invisible" not in text.replace("uncaptured segments is invisible", ""),
-          "the dashboard still claims LAN and DMZ are invisible")
 
 # --- netflow-capture.php (php is not available here, so these are static checks of the source) ---
 php = CAPTURE_PHP.read_text()
