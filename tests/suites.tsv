@@ -78,6 +78,7 @@ vault-viewer/tests/test_install.sh	vault-viewer	fast	none	cd vault-viewer && ./t
 vault-viewer/tests/test_obsidian.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/test_obsidian.sh
 vault-viewer/tests/test_viewer.py	vault-viewer	fast	none	cd vault-viewer && python3 tests/test_viewer.py
 s3-backup/tests/docs-consistency-test.sh	s3-backup	fast	none	bash s3-backup/tests/docs-consistency-test.sh
+s3-backup/tests/build-test.sh	s3-backup	fast	none	bash s3-backup/tests/build-test.sh
 s3-backup/tests/smoke-test.sh	s3-backup	fast	root	REPO=$PWD/s3-backup bash s3-backup/tests/smoke-test.sh
 s3-backup/tests/deploy-test-inner.sh	s3-backup	fast	root	rm -rf /src && cp -r $PWD/s3-backup /src && bash s3-backup/tests/deploy-test-inner.sh
 s3-backup/tests/secret-parse-test.sh	s3-backup	nightly	docker	s3-backup/docker/build.sh >/dev/null && s3-backup/tests/secret-parse-test.sh

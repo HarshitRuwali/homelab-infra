@@ -68,6 +68,7 @@ tests/                       smoke test (mocked docker), secret-parser test (rea
 ./tests/run.sh                     # orchestrator (mocked docker, throwaway container), then the property checks
 ./tests/secret-parse-test.sh       # secret parsing, against the real runner image
 ./tests/docs-consistency-test.sh   # the docs still match the code
+./tests/build-test.sh              # docker/build.sh against a fake docker
 ./tests/deploy-test.sh             # install.sh --check, and the automatic warning on every command
 python3 -I tests/properties-test.py   # properties over whole input sets; needs docker for the restic check
 ```
