@@ -7,7 +7,7 @@ the firewall already writes:
 
   * /var/log/flowd.log, the NetFlow records (addresses, ports, bytes, packets);
   * /var/log/suricata/eve.json, for the TLS and QUIC server names and the HTTP host
-    names Suricata saw on the lease interface.
+    names Suricata saw on the two lease interfaces.
 
 Run by cron every minute as root (configd action "leaseflows run"). Each run reads only
 what was appended since the last one and writes JSON lines to syslog as the program
@@ -55,8 +55,9 @@ EVE_LOG = os.environ.get("LEASEFLOWS_EVE_LOG", "/var/log/suricata/eve.json")
 STDOUT = bool(os.environ.get("LEASEFLOWS_STDOUT"))
 PREVIEW_BYTES = 256 * 1024
 
-LEASE_NET = ipaddress.ip_network("10.10.90.0/24")
-LEASE_IFACE = "vtnet5"
+# LEASE (one VM per person) and SHARE (VMs that several people use in turns).
+LEASE_NETS = (ipaddress.ip_network("10.10.90.0/24"), ipaddress.ip_network("10.10.100.0/24"))
+LEASE_IFACES = ("vtnet5", "vtnet6")
 # Most that is read from each file in one run; the rest waits for the next run.
 MAX_READ = 24 * 1024 * 1024
 # Lines per run and kind, largest first. What is left over is summed into one line per VM.
@@ -72,9 +73,10 @@ PROTO = {1: "icmp", 6: "tcp", 17: "udp"}
 
 def is_lease(addr):
     try:
-        return ipaddress.ip_address(addr) in LEASE_NET
+        address = ipaddress.ip_address(addr)
     except ValueError:
         return False
+    return any(address in net for net in LEASE_NETS)
 
 
 def clean_name(value):
@@ -153,13 +155,13 @@ def whole_flows(data):
 def names_in(chunk):
     """(vm, vm port, peer, peer port, name, how it was seen) for each named lease connection."""
     for line in chunk.splitlines():
-        if LEASE_IFACE.encode() not in line:
+        if not any(iface.encode() in line for iface in LEASE_IFACES):
             continue
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict) or event.get("in_iface") != LEASE_IFACE:
+        if not isinstance(event, dict) or event.get("in_iface") not in LEASE_IFACES:
             continue
         kind = event.get("event_type")
         key = {"tls": "sni", "quic": "sni", "http": "hostname"}.get(kind)

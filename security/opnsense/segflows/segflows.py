@@ -15,7 +15,7 @@ subnet, and keeps two things:
 Internet accounting per host: all homelab VMs reach the internet through the
 firewall's NAT, so downstream they look like one client. The NetFlow capture is
 on the internal interfaces, where records still carry the VM's private address,
-so a flow between an internal segment (LAN, TENANT, DMZ, LAB, LEASE) and INTERNET
+so a flow between an internal segment (LAN, TENANT, DMZ, LAB, LEASE, SHARE) and INTERNET
 is also added to that internal host: upload when the host is the source,
 download when it is the destination. At most 512 distinct (segment, host) pairs
 are tracked; later ones are counted under the host "other" of their segment and
@@ -107,11 +107,11 @@ TOP_KEEP = 50
 TOP_WORK = 200
 # Internet accounting per internal host: segments whose hosts are accounted, the
 # most distinct (segment, host) pairs tracked, and the host that collects the rest.
-INTERNAL_SEGMENTS = frozenset(("LAN", "TENANT", "DMZ", "LAB", "LEASE"))
+INTERNAL_SEGMENTS = frozenset(("LAN", "TENANT", "DMZ", "LAB", "LEASE", "SHARE"))
 HOST_CAP = 512
 HOST_OTHER = "other"
 
-# Subnets, first match wins. The six homelab segments are the firewall's own
+# Subnets, first match wins. The homelab segments are the firewall's own
 # interfaces (confirmed in /conf/config.xml, interfaces section).
 SEGMENT_NETS = [
     ("LAN", "10.10.50.0/24"),
@@ -119,6 +119,7 @@ SEGMENT_NETS = [
     ("DMZ", "10.10.70.0/24"),
     ("LAB", "10.10.80.0/24"),
     ("LEASE", "10.10.90.0/24"),
+    ("SHARE", "10.10.100.0/24"),
     ("HOME", "10.10.0.0/24"),
     ("HOME", "10.10.1.0/24"),
     ("HOME", "10.10.2.0/24"),
@@ -139,6 +140,7 @@ NETS = [(name, ipaddress.ip_network(net)) for name, net in SEGMENT_NETS]
 INTERFACE_SEGMENT = {
     "vtnet0": "WAN", "vtnet1": "LAN", "vtnet2": "TENANT",
     "vtnet3": "DMZ", "vtnet4": "LAB", "vtnet5": "LEASE",
+    "vtnet6": "SHARE",
 }
 
 IST_OFFSET = 19800  # Asia/Kolkata, UTC+5:30, no daylight saving

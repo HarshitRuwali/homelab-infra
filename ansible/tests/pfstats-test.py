@@ -103,8 +103,9 @@ vtnet2     - 10.10.60.1/24 10.10.60.1          5140000     -     - 3925000000  4
 vtnet3  1500 <Link#4>      bc:24:11:00:00:04  1300004     0     0  130000004   930004     0   93000004     0
 vtnet4  1500 <Link#5>      bc:24:11:00:00:05  1400005     0     0  140000005   940005     0   94000005     0
 vtnet5  1500 <Link#6>      bc:24:11:00:00:06  1500006     0     7  150000006   950006     0   95000006     0
-lo0    16384 <Link#7>                          66666     0     0    6666666    66666     0    6666666     0
-pflog0 33160 <Link#8>                              0     0     0          0        0     0          0     0
+vtnet6  1500 <Link#7>      bc:24:11:00:00:07  1600007     0     0  160000007   960007     0   96000007     0
+lo0    16384 <Link#8>                          66666     0     0    6666666    66666     0    6666666     0
+pflog0 33160 <Link#9>                              0     0     0          0        0     0          0     0
 """
 LOADAVG = "{ 0.99 0.82 0.75 }\n"
 FREE_PAGES = "115456\n"
@@ -119,6 +120,7 @@ EXPECTED = (
     " vtnet3_ipkts=1300004 vtnet3_opkts=930004 vtnet3_ibytes=130000004 vtnet3_obytes=93000004 vtnet3_idrop=0"
     " vtnet4_ipkts=1400005 vtnet4_opkts=940005 vtnet4_ibytes=140000005 vtnet4_obytes=94000005 vtnet4_idrop=0"
     " vtnet5_ipkts=1500006 vtnet5_opkts=950006 vtnet5_ibytes=150000006 vtnet5_obytes=95000006 vtnet5_idrop=7"
+    " vtnet6_ipkts=1600007 vtnet6_opkts=960007 vtnet6_ibytes=160000007 vtnet6_obytes=96000007 vtnet6_idrop=0"
 )
 
 # Where install.sh puts each file, and with what mode. The apply test and the docs table both read this.

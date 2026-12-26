@@ -159,7 +159,7 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
 
 === "Tenant and lease"
 
-    Work VMs (interface `vtnet2`) and leased VMs (`vtnet5`), from
+    Work VMs (interface `vtnet2`) and leased VMs (`vtnet5` and `vtnet6`), from
     `rules-tenant.yaml` in the `Security` folder. They go to the **fleet
     room** by severity, not to the security room; see
     [Tenant and lease alerts](#tenant-and-lease-alerts). Each rule opens a panel
@@ -173,20 +173,20 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `tenant-pf-state-limit-hit` | warning | 0m | pf refused to create a state because a state limit was reached in the last 10 min |
     | `tenant-pf-source-banned` | critical | 0m | a source is in the `virusprot` table: banned for flooding, cut off for up to an hour |
     | `tenant-pf-stats-stopped` | critical | 5m | fewer than 5 `pfstats` lines in 10 min, **and no data also fires**: the dead-man switch for every `pfstats` rule above |
-    | `tenant-lease-packet-rate-high` | warning | 5m | lease interface receiving over **15000** packets/s, summed over every lease: 75% of one lease's 20000 packets/s ceiling |
+    | `tenant-lease-packet-rate-high` | warning | 5m | lease interfaces receiving over **15000** packets/s, summed over every lease: 75% of one lease's 20000 packets/s ceiling |
     | `tenant-work-packet-rate-high` | warning | 5m | work interface receiving over **50000** packets/s |
     | `tenant-lease-packet-limit-reached` | warning | 5m | one leased VM has averaged more than 100 packets/s dropped by its own packet-rate ceiling over 15 min, the exact per-guest counter |
     | `tenant-lease-packet-limit-missing` | critical | 10m | a running lease has lost its packet-rate ceiling (the gauge reads 0), so nothing limits it |
     | `tenant-firewall-not-filtering` | critical | 10m | the Proxmox firewall is not filtering a tenant or lease VM (the gauge reads 0), so ipfilter, macfilter and the group rules do not apply to it |
-    | `tenant-lease-suricata-alert` | critical | 0m | a **severity 1** Suricata alert on `vtnet5` in the last 10 min |
-    | `tenant-lease-suricata-alerts` | warning | 0m | 3 or more Suricata alerts of any severity on `vtnet5` in the last 10 min; the git-over-SSH false positive lands here |
+    | `tenant-lease-suricata-alert` | critical | 0m | a **severity 1** Suricata alert on `vtnet5` or `vtnet6` in the last 10 min |
+    | `tenant-lease-suricata-alerts` | warning | 0m | 3 or more Suricata alerts of any severity on `vtnet5` or `vtnet6` in the last 10 min; the git-over-SSH false positive lands here |
     | `tenant-work-suricata-alerts` | warning | 0m | 5 or more Suricata alerts on `vtnet2` in the last 10 min, the outbound SSH scan signature (sid 2003068) not counted |
     | `tenant-smtp-attempt` | critical | 0m | a tenant or lease VM tried port 25 and the Proxmox firewall dropped it (log, last 10 min) |
     | `tenant-private-address-probing` | warning | 0m | over 20 **outbound** packets from tenant or lease VMs to private addresses dropped in 10 min (the OUT chains only), Tailscale's UDP 41641 (to and from that port) and MagicDNS `100.100.100.100` excluded |
     | `tenant-dns-nxdomain-storm` | warning | 0m | over 300 NXDOMAIN replies to work or lease clients in 5 min |
     | `tenant-new-flow-rate-high` | warning | 5m | over **3000** new flows a minute on the work and lease interfaces |
     | `tenant-conntrack-high` | warning | 10m | one tenant or lease VM holds over **20000** conntrack entries on the hypervisor |
-    | `tenant-guest-egress-high` | warning | 0m | a guest on the tenant or lease bridges (`vmbr2`, `vmbr5`) averaged over **10 MB/s** sent for 15 min; the lease cap is 12.5 MB/s |
+    | `tenant-guest-egress-high` | warning | 0m | a guest on the tenant or lease bridges (`vmbr2`, `vmbr5`, `vmbr6`) averaged over **10 MB/s** sent for 15 min; the lease cap is 12.5 MB/s |
     | `tenant-smtp-dropped-counter` | critical | 0m | the Proxmox firewall's `smtp` rule dropped packets in the last 10 min (the exact counter behind `tenant-smtp-attempt`) |
     | `tenant-guest-exporter-stale` | warning | 5m | the Proxmox guest exporter has not completed a run for over 20 min; a failed read keeps the old file, so its age is how a failure shows |
     | `tenant-lease-traffic-log-stopped` | warning | 5m | fewer than 5 `leaseflow` run lines in 10 min, **and no data also fires**: the script, NetFlow, Suricata or the syslog path stopped, and data per destination or site names are being lost |
@@ -438,7 +438,7 @@ module's [wiring page](https://harshitruwali.github.io/homelab-infra/security/wi
 | Stream | What it holds | Used by |
 |---|---|---|
 | `{job="pfstats"}` | one logfmt line a minute from the firewall: state table, limit hits, `banned`, per-interface counters; the producer is in [`security/opnsense/pfstats/`](https://harshitruwali.github.io/homelab-infra/security/wiring/#pfstats) | the state table, limit, ban, dead-man and packet rate rules |
-| `{job="filterlog"}` | pf's filter log: a line per new flow a logging pass rule lets through on `vtnet2` and `vtnet5`, and per block; lines from a banned source are rate-limited at ingest | the new flow rate rule |
+| `{job="filterlog"}` | pf's filter log: a line per new flow a logging pass rule lets through on `vtnet2`, `vtnet5` and `vtnet6`, and per block; lines from a banned source are rate-limited at ingest | the new flow rate rule |
 | `{job="unbound"}` | the resolver's query and reply lines, plain DNS on port 53 only | the NXDOMAIN rule |
 | `{job="suricata"}` | EVE alerts; `in_iface` says which interface saw it | the two Suricata rules |
 | `{job="pve-firewall"}` | what the Proxmox firewall dropped, with `chain` and `vmid` labels, at most one line a second per rule | the SMTP and private-address rules |
@@ -529,7 +529,7 @@ OUTBOUND) is not severity 1 and would otherwise page.
 **`tenant-guest-egress-high` covers only the tenant and lease bridges.** It
 reads each guest's tap device with the same name join as
 [Guest Traffic](dashboards.md#guest-traffic), and selects `fleet_pve_guest_nic_info`
-on its `bridge` label with `vmbr(2|5)`, so the firewall VM's own taps, which
+on its `bridge` label with `vmbr(2|5|6)`, so the firewall VM's own taps, which
 carry any large download on the LAN, are not counted. If a bridge is renamed or
 a segment moves, change the matcher in the rule, in the Egress per Guest panel
 and in the Guest picker.

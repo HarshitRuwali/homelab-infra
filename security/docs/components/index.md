@@ -380,7 +380,7 @@ inspecting traffic as it crosses the firewall.
 
 **There is nothing to provision.** OPNsense and pfSense both bundle it; enable
 it in the firewall UI and choose the interfaces to watch. Here it watches
-`vtnet1` to `vtnet5` (lan, tenants, DMZ, LAB and lease). It writes EVE JSON to
+`vtnet1` to `vtnet6` (lan, tenants, DMZ, LAB, lease and share). It writes EVE JSON to
 `/var/log/suricata/eve.json`. The syslog copy of that output carries **alerts
 only**, and reaches Grafana as `job="suricata"`; TLS server names and HTTP
 hosts stay in `eve.json` on the firewall.
@@ -400,7 +400,7 @@ summary, not the packets.
 
 **It runs on the firewall, and there is nothing to install.** OPNsense's
 NetFlow capture exports flow records from the work and lease interfaces
-(`vtnet2` and `vtnet5`) to the firewall's own local collector. The **Insight**
+(`vtnet2`, `vtnet5` and `vtnet6`) to the firewall's own local collector. The **Insight**
 reports in the OPNsense UI read from that collector. No plugin, guest or extra
 service is involved.
 
