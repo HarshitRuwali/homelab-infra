@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/monitoring-v0.3.0...monitoring-v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **ansible:** back up the network history nightly, off-site and into S3 ([#63](https://github.com/HarshitRuwali/homelab-infra/issues/63)) ([b9d04be](https://github.com/HarshitRuwali/homelab-infra/commit/b9d04bea945090d256d301cb375937e30269d293))
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **monitoring:** alert on the GPU lease portal ([#114](https://github.com/HarshitRuwali/homelab-infra/issues/114)) ([70643a2](https://github.com/HarshitRuwali/homelab-infra/commit/70643a29062e06e8655db54c3a97adad709e3c23))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+* **monitoring:** record what leased VMs send and receive, per destination and inside their tailnet tunnel ([#111](https://github.com/HarshitRuwali/homelab-infra/issues/111)) ([7ebb544](https://github.com/HarshitRuwali/homelab-infra/commit/7ebb544e23856af685b2218762dc829f59d7258a))
+* **monitoring:** t7920 power dashboard from RAPL and GPU counters ([#93](https://github.com/HarshitRuwali/homelab-infra/issues/93)) ([3298f3c](https://github.com/HarshitRuwali/homelab-infra/commit/3298f3ccef6aea17b47918104235131197749532))
+* **monitoring:** tell power cuts from ISP outages and keep monthly history ([#62](https://github.com/HarshitRuwali/homelab-infra/issues/62)) ([244a251](https://github.com/HarshitRuwali/homelab-infra/commit/244a2511c05f71ef34b712a5c7e6110e7476a144))
+* **monitoring:** watch the second lease segment for shared VMs ([#113](https://github.com/HarshitRuwali/homelab-infra/issues/113)) ([fe7eb39](https://github.com/HarshitRuwali/homelab-infra/commit/fe7eb391065046c3c069e7296ce77e51c15a553d))
+
+
+### Bug Fixes
+
+* **monitoring:** bump grafana/alloy from v1.22.0 to v1.23.0 in /monitoring ([#89](https://github.com/HarshitRuwali/homelab-infra/issues/89)) ([a956a5b](https://github.com/HarshitRuwali/homelab-infra/commit/a956a5b4dd7e1de4941167d1157e93e1757c458e))
+* **monitoring:** bump grafana/grafana from 13.3.1 to 13.3.2 in /monitoring ([#60](https://github.com/HarshitRuwali/homelab-infra/issues/60)) ([b8f7a5c](https://github.com/HarshitRuwali/homelab-infra/commit/b8f7a5cb4714bb86907198eef1f745438c5efb1a))
+* **monitoring:** bump grafana/grafana from 13.3.2 to 13.4.0 in /monitoring ([#90](https://github.com/HarshitRuwali/homelab-infra/issues/90)) ([4f1b121](https://github.com/HarshitRuwali/homelab-infra/commit/4f1b1219e89bcb957622aac6fcf199091602dfde))
+* **monitoring:** bump grafana/loki from 3.7.10 to 3.7.11 in /monitoring ([#59](https://github.com/HarshitRuwali/homelab-infra/issues/59)) ([daf0111](https://github.com/HarshitRuwali/homelab-infra/commit/daf0111955f3d1ff03ff4c0aaf6ae7ba7722edfe))
+* **monitoring:** do not report a host as down while its GPU is leased out ([#119](https://github.com/HarshitRuwali/homelab-infra/issues/119)) ([74d9578](https://github.com/HarshitRuwali/homelab-infra/commit/74d9578704e7257cae0619d9b4579abf083d9ac4))
+* **monitoring:** ignore read-only nullfs mounts in the filesystem read-only alert ([#88](https://github.com/HarshitRuwali/homelab-infra/issues/88)) ([626f8e8](https://github.com/HarshitRuwali/homelab-infra/commit/626f8e83d5709448aa1921b1c347f31aa848cc00))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/monitoring-v0.2.0...monitoring-v0.3.0) (2026-11-28)
 
 

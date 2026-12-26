@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/ansible-v0.3.0...ansible-v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **ansible:** admin jump host roles (sshd_hardening, bastion, admin_keys) ([#84](https://github.com/HarshitRuwali/homelab-infra/issues/84)) ([78d8a30](https://github.com/HarshitRuwali/homelab-infra/commit/78d8a3080c1829c87b1aef85613a5ee25ed32e75))
+* **ansible:** argus_guard, a root-owned action broker for the infra agent ([#87](https://github.com/HarshitRuwali/homelab-infra/issues/87)) ([1a13d25](https://github.com/HarshitRuwali/homelab-infra/commit/1a13d255c81cf7c2bb74d5ff109073002be0f376))
+* **ansible:** back up the network history nightly, off-site and into S3 ([#63](https://github.com/HarshitRuwali/homelab-infra/issues/63)) ([b9d04be](https://github.com/HarshitRuwali/homelab-infra/commit/b9d04bea945090d256d301cb375937e30269d293))
+* **ansible:** keep the records of the GPU lease portal in PostgreSQL ([#118](https://github.com/HarshitRuwali/homelab-infra/issues/118)) ([468dbde](https://github.com/HarshitRuwali/homelab-infra/commit/468dbde0c3832488baef1d65f898a059b224650d))
+* **ansible:** let wazuh_agent install a pinned agent version ([#81](https://github.com/HarshitRuwali/homelab-infra/issues/81)) ([33a7338](https://github.com/HarshitRuwali/homelab-infra/commit/33a7338bd22fd7a1e88c1c0992194eae1c254fff))
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **monitoring:** alert on the GPU lease portal ([#114](https://github.com/HarshitRuwali/homelab-infra/issues/114)) ([70643a2](https://github.com/HarshitRuwali/homelab-infra/commit/70643a29062e06e8655db54c3a97adad709e3c23))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+* **monitoring:** record what leased VMs send and receive, per destination and inside their tailnet tunnel ([#111](https://github.com/HarshitRuwali/homelab-infra/issues/111)) ([7ebb544](https://github.com/HarshitRuwali/homelab-infra/commit/7ebb544e23856af685b2218762dc829f59d7258a))
+* **monitoring:** t7920 power dashboard from RAPL and GPU counters ([#93](https://github.com/HarshitRuwali/homelab-infra/issues/93)) ([3298f3c](https://github.com/HarshitRuwali/homelab-infra/commit/3298f3ccef6aea17b47918104235131197749532))
+* **monitoring:** tell power cuts from ISP outages and keep monthly history ([#62](https://github.com/HarshitRuwali/homelab-infra/issues/62)) ([244a251](https://github.com/HarshitRuwali/homelab-infra/commit/244a2511c05f71ef34b712a5c7e6110e7476a144))
+* **monitoring:** watch the second lease segment for shared VMs ([#113](https://github.com/HarshitRuwali/homelab-infra/issues/113)) ([fe7eb39](https://github.com/HarshitRuwali/homelab-infra/commit/fe7eb391065046c3c069e7296ce77e51c15a553d))
+
+
+### Bug Fixes
+
+* **ansible:** let a dry run finish on a host that has no Alloy yet ([#117](https://github.com/HarshitRuwali/homelab-infra/issues/117)) ([02341b8](https://github.com/HarshitRuwali/homelab-infra/commit/02341b8dafd248aa46173cafc3d97d36019f4799))
+* **ansible:** run the arrival checks through the central ingest URL ([#85](https://github.com/HarshitRuwali/homelab-infra/issues/85)) ([fc8064c](https://github.com/HarshitRuwali/homelab-infra/commit/fc8064c9f77b50f6cb4f8fec675ad3ddff9302d6))
+* **ansible:** stage the ingest CA under --check in onboard.yml ([#80](https://github.com/HarshitRuwali/homelab-infra/issues/80)) ([71f56f4](https://github.com/HarshitRuwali/homelab-infra/commit/71f56f4a58fe23421181d96b3322cc64123ba0a3))
+* **monitoring:** do not report a host as down while its GPU is leased out ([#119](https://github.com/HarshitRuwali/homelab-infra/issues/119)) ([74d9578](https://github.com/HarshitRuwali/homelab-infra/commit/74d9578704e7257cae0619d9b4579abf083d9ac4))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/ansible-v0.2.0...ansible-v0.3.0) (2026-11-28)
 
 
