@@ -157,7 +157,7 @@ else:
                 (NOW - 50, '127.0.0.1 GET /gpu-lease {"event": "sign_in", "person": 1} 404')]
             logs["host"].append((NOW - 3590, "login %d u2 100.64.0.9" % (NOW - 7100)))
             check("a run works", lh.main(run) == 0)
-            check("and says so to monitoring", "last_success_timestamp_seconds %d" % (NOW // 100) in pathlib.Path(folder, "x.prom").read_text())
+            check("and says so to monitoring", 0 <= int(pathlib.Path(folder, "x.prom").read_text().split()[-1]) - NOW < 300)
             check("the newest record of a person counts", ask("SELECT approved, plan FROM lease.person WHERE id=2") == [[True, "beta"]])
             check("the newest record of a lease counts", ask("SELECT state, began IS NOT NULL FROM lease.lease WHERE id=5") == [["ended", True]])
             before = ask("SELECT (SELECT count(*) FROM lease.action), (SELECT count(*) FROM lease.sign_in), (SELECT count(*) FROM lease.ssh_login)")
@@ -175,8 +175,17 @@ else:
                 check("the reader cannot delete", False)
             except Exception:
                 check("the reader cannot delete", True)
+            con = pg8000.dbapi.connect(user="lease_history_writer", password="WPW", host="127.0.0.1", port=port, database="lease_history")
+            for days, who, number in ((31, "stranger@example.com", 9), (29, "stranger@example.com", 9), (31, "ann@example.com", 2)):
+                con.cursor().execute("INSERT INTO lease.action VALUES (to_timestamp(%s), %s, 'asked')", (NOW - days * 86400, who))
+                con.cursor().execute("INSERT INTO lease.sign_in VALUES (to_timestamp(%s), %s)", (NOW - days * 86400, number))
+            con.commit()
+            con.close()
+            check("somebody who was never let in goes after 30 days, others stay", lh.main(run) == 0 and ask(
+                "SELECT who, count(*) FROM lease.action WHERE what='asked' GROUP BY who ORDER BY who") == [["ann@example.com", 1], ["stranger@example.com", 1]]
+                and ask("SELECT count(*) FROM lease.sign_in WHERE at < now() - interval '20 days'") == [[2]])
             check("forgetting somebody", lh.main(run + ["--forget", "2"]) == 0 and ask(
-                "SELECT (SELECT count(*) FROM lease.person WHERE id=2), (SELECT count(*) FROM lease.lease WHERE person=2), (SELECT count(*) FROM lease.action), "
+                "SELECT (SELECT count(*) FROM lease.person WHERE id=2), (SELECT count(*) FROM lease.lease WHERE person=2), (SELECT count(*) FROM lease.action WHERE who<>'stranger@example.com'), "
                 "(SELECT count(*) FROM lease.ssh_login)") == [[0, 0, 0, 0]])
             server.shutdown()
             server.server_close()

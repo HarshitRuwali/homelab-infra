@@ -176,6 +176,8 @@ outage of the database shorter than Loki's retention loses nothing.
 Tables: `person`, `lease`, `sign_in`, `ssh_login`, `action`, `model_request`. Views without the admins: `per_week`, `per_person`,
 `totals`. Only the names of Google accounts, times and tailnet addresses are in there: no keys, no commands, no traffic.
 
+What somebody did who was never let in is deleted after 30 days.
+
 To delete one person: remove them in the portal first, then on the central host, with the options of the unit,
 
 ```bash

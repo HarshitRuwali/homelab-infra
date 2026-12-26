@@ -30,6 +30,7 @@ import urllib.request
 
 PAGE = 5000            # lines of one Loki answer
 OVERLAP = 2 * 3600     # read again on each run: lines can arrive late
+STRANGER = 30          # days: then what somebody did who was never let in is deleted. They have no row in lease.person
 
 DDL = """
 CREATE TABLE IF NOT EXISTS lease.meta (key text PRIMARY KEY, value text NOT NULL);
@@ -190,6 +191,8 @@ def collect(con, args, now):
             if record:
                 cur.execute(INSERT[record[0]], record[1])
                 counts[record[0]] += max(0, cur.rowcount)
+    for table, known in (("action", "who IN (SELECT name FROM lease.person)"), ("sign_in", "person IN (SELECT id FROM lease.person)")):
+        cur.execute("DELETE FROM lease.%s WHERE at < to_timestamp(%%s) AND NOT %s" % (table, known), (now - STRANGER * 86400,))
     cur.execute("INSERT INTO lease.meta VALUES ('until', %s) ON CONFLICT (key) DO UPDATE SET value=excluded.value", (repr(now),))
     con.commit()
     return counts
