@@ -36,15 +36,16 @@ TABLE="${SUITES_TABLE:-$ROOT/tests/suites.tsv}"
 tier=fast needs=auto jobs="" list=0 limit=900 keep=""
 modules=()
 usage() { sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'; }
+need_value() { (($# >= 2)) || { echo "run.sh: $1 needs a value" >&2; usage >&2; exit 2; }; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --tier) tier="${2:-}"; shift 2 ;;
-    --module) modules+=("${2:-}"); shift 2 ;;
-    --needs) needs="${2:-}"; shift 2 ;;
-    --jobs|-j) jobs="${2:-}"; shift 2 ;;
-    --timeout) limit="${2:-}"; shift 2 ;;
-    --keep-logs) keep="${2:-}"; shift 2 ;;
+    --tier) need_value "$@"; tier="$2"; shift 2 ;;
+    --module) need_value "$@"; modules+=("$2"); shift 2 ;;
+    --needs) need_value "$@"; needs="$2"; shift 2 ;;
+    --jobs|-j) need_value "$@"; jobs="$2"; shift 2 ;;
+    --timeout) need_value "$@"; limit="$2"; shift 2 ;;
+    --keep-logs) need_value "$@"; keep="$2"; shift 2 ;;
     --list) list=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "run.sh: unknown argument: $1" >&2; usage >&2; exit 2 ;;

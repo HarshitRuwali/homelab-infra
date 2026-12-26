@@ -4,7 +4,8 @@
 # Every *.sh and *.py under a tests/ directory (and .github/scripts/*-test.sh)
 # has to be a row in tests/suites.tsv or an entry, with a reason, in
 # tests/suites-allowlist.tsv. The reverse holds too: a row or an allowlist entry
-# naming a file that is gone fails, and so does a malformed row.
+# naming a file that is gone fails, and so does a malformed row. The runner's own
+# argument errors are checked here too.
 #
 #   tests/suites-consistency-test.sh
 #
@@ -38,6 +39,12 @@ while IFS=$'\t' read -r file module tier needs cmd extra; do
   [[ "$module" == repo || -d "$module" ]] && ok || no "$TABLE: $file: module '$module' is not a directory (use repo for tests/ and .github/scripts/)"
 done <"$TABLE"
 ((rows > 0)) && ok || no "$TABLE has no rows"
+
+# --- run.sh: an option without its value is an error, not an endless loop -----
+for opt in --tier --module --needs --jobs -j --timeout --keep-logs; do
+  out="$(ulimit -v 2000000; timeout 10 tests/run.sh --list "$opt" 2>&1)"; rc=$?
+  [[ "$rc" == 2 && "$out" == *"$opt needs a value"* ]] && ok || no "tests/run.sh $opt without a value: exit $rc, want 2 and a message"
+done
 
 # --- the allowlist: existence, reason, not also a row -----------------------
 while IFS=$'\t' read -r file reason extra; do
