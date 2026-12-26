@@ -129,7 +129,7 @@ all:
 
                 # Reached through lan_jump_host; see the overlay below.
                 app-01:
-                  pve_vmid: 106
+                  pve_vmid: 108
                   ansible_host: 10.0.1.11
                   ansible_user: root
                   monitor_role: service
@@ -294,11 +294,10 @@ all:
         pi-01: {}
         router-01: {}
         app-01: {}
-        # The central stack auto-applies OS and security patches, but the
-        # monitoring services themselves (grafana, prometheus, loki, alloy,
-        # nginx) are blacklisted in group_vars/central. Those stay on the
-        # deliberate `scripts/lxc-update.sh central` path, so an unattended
-        # run can never restart the stack that is watching the fleet.
+        # The central stack auto-applies every update, the monitoring services
+        # (grafana, prometheus, loki, alloy, nginx) included, so a nightly run can
+        # restart them for a moment. To hold them back, list them in
+        # uu_package_blacklist in group_vars/central, which is empty.
         monitor-lxc: {}
         # The jump host: every update nightly, never a reboot
         # (docs/fleet/bastion.md, Keeping it patched).

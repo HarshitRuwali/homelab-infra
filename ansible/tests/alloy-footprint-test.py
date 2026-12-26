@@ -348,7 +348,10 @@ with tempfile.TemporaryDirectory() as tmp:
         "apt-get": 'echo x >> "%s"\n'
                    'echo "Inst libc6 [2.36] (2.37 Debian-Security:12/stable-security [amd64])"\n'
                    'echo "Inst vim [9.0] (9.1 Debian:12/stable [amd64])"\n'
-                   'echo "Inst curl [7] (8 Debian-Security:12/stable-security [amd64])"\n' % calls,
+                   'echo "Inst curl [7] (8 Debian-Security:12/stable-security [amd64])"\n'
+                   'echo "Inst raspi-config [1] (2 Raspberry Pi Foundation:stable [all]) []"\n'
+                   'echo "Inst tzdata [1] (2 Debian:12/stable, Debian-Security:12/stable-security [all])"\n'
+                   'echo "Inst local-pkg [1] (2 [amd64])"\n' % calls,
     })
     r = subprocess.run(["bash", str(sp)], env={"PATH": str(bindir) + ":/usr/bin:/bin", "HOME": tmp},
                        capture_output=True, text=True)
@@ -356,10 +359,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check(calls.read_text().count("x") == 1 if calls.exists() else False,
           "update-metrics must run apt-get --just-print exactly once")
     out = (pathlib.Path(tmp) / um["update_metrics_file"]).read_text()
-    # The origin label is the last word inside the parentheses, as before this
-    # change; the point here is that the three lines are all counted.
-    check('apt_upgrades_pending{origin="[amd64]"} 3' in out, "by-origin count wrong: " + out)
-    check("apt_upgrades_security_pending 2" in out, "security count wrong")
+    for origin, n in (("Debian-Security:12/stable-security", 2), ("Debian:12/stable", 1),
+                      ("Raspberry Pi Foundation:stable", 1), ("Debian:12/stable, Debian-Security:12/stable-security", 1),
+                      ("", 1)):
+        check('apt_upgrades_pending{origin="%s"} %d\n' % (origin, n) in out, "by-origin count wrong for %r: %s" % (origin, out))
+    check(out.count("apt_upgrades_pending{") == 5, "expected one series per origin: " + out)
+    check("apt_upgrades_security_pending 3" in out, "security count wrong")
+    took = re.search(r"^fleet_update_metrics_duration_seconds (-?[0-9.]+)$", out, re.M)
+    check(took is not None and 0 < float(took.group(1)) < 30, "the script's own duration is wrong: " + out[-200:])
     # apt failing: both series must still be written, as zero
     (bindir / "apt-get").write_text("#!/bin/sh\nexit 100\n")
     r = subprocess.run(["bash", str(sp)], env={"PATH": str(bindir) + ":/usr/bin:/bin", "HOME": tmp},

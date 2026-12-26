@@ -12,8 +12,8 @@
 #   --limit rpi4b                 # 29 pending, SUPERVISED
 #   --limit cloud-services
 #   --limit lan_guests
-#   --limit monitor-lxc           # stack packages blacklisted, see group_vars/central
-#   --limit tailscale-router      # LAST: tailscale + pve blacklists matter here
+#   --limit monitor-lxc           # restarts the monitoring stack when it upgrades it
+#   --limit tailscale-router      # LAST: the way into the fleet
 
 - name: Enable auto-applied security updates
   hosts: autoupdate

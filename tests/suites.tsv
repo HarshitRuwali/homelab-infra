@@ -45,6 +45,7 @@ ansible/tests/bastion-test.py	ansible	fast	none	python3 -I ansible/tests/bastion
 ansible/tests/central-url-test.py	ansible	fast	none	python3 -I ansible/tests/central-url-test.py
 ansible/tests/net-history-backup-test.py	ansible	fast	none	python3 -I ansible/tests/net-history-backup-test.py
 ansible/tests/fixed-bugs-properties-test.py	ansible	fast	none	python3 -I ansible/tests/fixed-bugs-properties-test.py
+ansible/tests/regressions-test.py	ansible	fast	none	python3 -I ansible/tests/regressions-test.py
 ansible/tests/fix-properties-hypothesis-test.py	ansible	fast	none	python3 ansible/tests/fix-properties-hypothesis-test.py
 aibox-model-queue/tests/test_disconnect.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_disconnect.py
 aibox-model-queue/tests/test_docs.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_docs.py
