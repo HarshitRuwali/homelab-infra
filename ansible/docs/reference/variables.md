@@ -831,6 +831,7 @@ Every variable is prefixed `sshd_hardening_`. The full table is in
 | `grafana_api_url` | `http://127.0.0.1:3000` | |
 | `central_host_label` | from `host_vars` | must match `MONITOR_HOSTNAME` |
 | `grafana_alerting_static_files` | every committed rules file, plus contact points, templates, policies and mute timings | `rules-availability.yaml` is templated, not listed |
+| `grafana_alerting_lends_gpu` | unset | per host, in the inventory: `true` for the VM that is shut down while its GPU is leased to another VM. Host Down and Collector Data Lagging then follow `gpu_lease_live` of the lease portal |
 
 ## Site-wide
 

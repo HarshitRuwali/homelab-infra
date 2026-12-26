@@ -11,8 +11,8 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
 
     | uid | Severity | For | Fires when |
     |---|---|---|---|
-    | `fleet-host-down` | critical | 0m | no metrics for 10 min ([or-chain](../architecture/push-model.md)) |
-    | `fleet-collector-lagging` | warning | 5m | data arriving but >15 min stale |
+    | `fleet-host-down` | critical | 0m | no metrics for 10 min ([or-chain](../architecture/push-model.md)); not while the host is off because its GPU is leased (`grafana_alerting_lends_gpu`) |
+    | `fleet-collector-lagging` | warning | 5m | data arriving but >15 min stale; same exception for a leased GPU |
     | `fleet-remote-write-failing` | warning | 10m | Alloy failing to push samples |
     | `fleet-prometheus-out-of-order` | warning | 30m | Prometheus still accepting out-of-order samples after 30m: two collectors probably send identical series |
     | `fleet-clock-unsynced` | warning | 30m | NTP not synchronised |
@@ -240,6 +240,13 @@ would have caught a real failure.
 | `systemd-*`, `user@*`, `*-cleanup` | routinely transient |
 | `apt-daily*`, `man-db`, `logrotate`, `e2scrub_reap` | maintenance jobs that retry |
 | `fleet-docker-update` | not harmless, already covered: **Container Update Failed** pages for the same failure, so this would page twice, and would page for workstations, which that rule skips on purpose |
+
+Two more exclusions, outside that rule:
+
+| Rule | Excluded | Why |
+|---|---|---|
+| `fleet-host-down`, `fleet-collector-lagging` | a host with `grafana_alerting_lends_gpu: true`, while `gpu_lease_live` says that a VM has the GPU, and for 10 minutes after | it is off on purpose. Without that metric it counts as down again, so a dead portal hides nothing |
+| `fleet-filesystem-readonly` | `/tmp/containerd-mount*` | an image layer that containerd mounts read-only for a moment |
 
 Thresholds were raised deliberately: a homelab routinely runs boxes in the
 high 80s, and a warning that is always on is a warning nobody reads.

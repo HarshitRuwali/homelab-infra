@@ -344,6 +344,21 @@ def check_availability(files):
     want = sorted(hostvars[h]["monitor_hostname"] for h in mon)
     if sorted(labels) != want:
         errs.append("fleet-host-down floors %s != monitored host labels %s" % (sorted(labels), want))
+    # A host that lends its GPU out is off during a lease: the portal's metric stands in for it, before the floors.
+    lent = dict(hostvars, **{mon[0]: dict(hostvars[mon[0]], grafana_alerting_lends_gpu=True)})
+    lend_doc = yload(env().from_string(files["availability"]).render(
+        groups={"monitored": mon}, hostvars=lent, central_host_label="main-server"))
+    name = hostvars[mon[0]]["monitor_hostname"]
+    for uid, word in (("fleet-host-down", "or"), ("fleet-collector-lagging", "unless on (host)")):
+        with_, without = ((next(d for g in x["groups"] for r in g["rules"] if r["uid"] == uid for d in r["data"] if d["refId"] == "A"))
+                          ["model"]["expr"] for x in (lend_doc, doc))
+        if "gpu_lease_live" in without:
+            errs.append(uid + " follows leases for a host that lends nothing")
+        found = re.findall(re.escape(word) + r' label_replace\(max\(max_over_time\(gpu_lease_live\{[^}]*\}\[10m\]\)\) > 0, "host", "([^"]+)"', with_)
+        if found != [name]:
+            errs.append("%s does not follow the leases of %s: %s" % (uid, name, found))
+        if uid == "fleet-host-down" and found and with_.index("gpu_lease_live") > with_.index("vector(0)"):
+            errs.append("the floor of a lent host comes before its lease")
     if len(set(want)) != len(want):
         errs.append("two monitored hosts share a monitor_hostname: %s" % want)
     return errs
@@ -1031,6 +1046,7 @@ def main():
     ])
     run("rules-availability names every monitored host", check_availability, f, [
         ("loop over the wrong group", "availability", lambda t: t.replace("(groups['monitored'] | sort)", "(groups['monitored'] | sort)[:-1]"), "floors"),
+        ("a lent host counts as down", "availability", lambda t: t.replace("gpu_lease_live", "gpu_lease_dead"), "does not follow the leases"),
         ("two hosts, one label", "availability", lambda t: t.replace("hostvars[h].monitor_hostname | default(h)", "'same'"), "floors"),
     ])
     run("templates read only defined variables", check_template_vars, f, [
