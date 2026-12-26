@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/proxmox-v0.3.0...proxmox-v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **monitoring:** record what leased VMs send and receive, per destination and inside their tailnet tunnel ([#111](https://github.com/HarshitRuwali/homelab-infra/issues/111)) ([7ebb544](https://github.com/HarshitRuwali/homelab-infra/commit/7ebb544e23856af685b2218762dc829f59d7258a))
+* **proxmox:** open SSH to tenant VMs only for a limited time ([#116](https://github.com/HarshitRuwali/homelab-infra/issues/116)) ([cfa015c](https://github.com/HarshitRuwali/homelab-infra/commit/cfa015ce3d3534905a4a6d0ee99250499adfdeed))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/proxmox-v0.2.0...proxmox-v0.3.0) (2026-11-28)
 
 

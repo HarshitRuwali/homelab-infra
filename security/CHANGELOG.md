@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/security-v0.3.0...security-v0.4.0) (2026-12-26)
+
+
+### Features
+
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+* **monitoring:** record what leased VMs send and receive, per destination and inside their tailnet tunnel ([#111](https://github.com/HarshitRuwali/homelab-infra/issues/111)) ([7ebb544](https://github.com/HarshitRuwali/homelab-infra/commit/7ebb544e23856af685b2218762dc829f59d7258a))
+* **monitoring:** watch the second lease segment for shared VMs ([#113](https://github.com/HarshitRuwali/homelab-infra/issues/113)) ([fe7eb39](https://github.com/HarshitRuwali/homelab-infra/commit/fe7eb391065046c3c069e7296ce77e51c15a553d))
+
+
+### Bug Fixes
+
+* **security:** download the cloud image over https only and verify it against the published SHA512SUMS ([#79](https://github.com/HarshitRuwali/homelab-infra/issues/79)) ([693b65a](https://github.com/HarshitRuwali/homelab-infra/commit/693b65a915da7b6eba5e0f6e1e596cfa1a7cea16))
+
+
+### Documentation
+
+* **security:** GDS exposure verdict for t7920 ([#83](https://github.com/HarshitRuwali/homelab-infra/issues/83)) ([91735a1](https://github.com/HarshitRuwali/homelab-infra/commit/91735a1d84b5e79eed0e039eb08f2179d5f4ac20))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/security-v0.2.0...security-v0.3.0) (2026-11-28)
 
 
