@@ -20,6 +20,26 @@
 - name: Configure the Grafana APT repository
   ansible.builtin.include_tasks: repo.yml
 
+# A dry run on a host that has no Alloy yet cannot go on: the package source above is not
+# really there, so apt would fail with "No package matching 'alloy'", and every task below
+# needs what the package brings.
+- name: Look for an installed Alloy
+  ansible.builtin.stat:
+    path: /usr/bin/alloy
+  register: alloy_binary
+  when: ansible_check_mode
+
+- name: Say what a dry run cannot show on a new host
+  ansible.builtin.debug:
+    msg: >-
+      Alloy is not installed on {{ inventory_hostname }} yet. A real run would install the package,
+      write its settings and start it; a dry run cannot show those files, so it leaves this role here.
+  when: ansible_check_mode and not alloy_binary.stat.exists
+
+- name: Leave the role in a dry run on a new host
+  ansible.builtin.meta: end_role
+  when: ansible_check_mode and not alloy_binary.stat.exists
+
 - name: Install Alloy
   ansible.builtin.apt:
     name: alloy
