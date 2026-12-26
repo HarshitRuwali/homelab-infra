@@ -100,6 +100,19 @@ inventory, so adding a host cannot leave a silent gap in down-detection.
     | `fleet-backup-metrics-stale` | warning | 30m | Backup Metrics Stale |
     | `fleet-net-history-backup-stale` | warning | 1h | Network History Backup Stale: no verified dump copied off-site for over 50 hours, so one failed night does not page and two do |
 
+=== "Compute (5)"
+
+    The GPU lease portal (compute-share), from the `gpu_lease_*` metrics it writes
+    itself. Only the portal's host has them, so every rule uses `noDataState: OK`.
+
+    | uid | Severity | For | Fires when |
+    |---|---|---|---|
+    | `fleet-compute-card-not-returned` | critical | 5m | a lease ended over 10 min ago and the home VM does not have the card back |
+    | `fleet-compute-lease-cannot-start` | warning | 5m | a booked lease has waited over 15 min to start |
+    | `fleet-compute-agent-gone` | warning | 5m | the agent on the hypervisor or the model VM has not asked for work for 15 min |
+    | `fleet-compute-portal-stuck` | critical | 5m | the portal's scheduler has not run for 15 min |
+    | `fleet-compute-access-requested` | info | 0m | somebody waits for approval |
+
 === "Network (5)"
 
     Every rule excludes virtual interfaces (`veth`, `tap`, `fwbr`, `vmbr`,

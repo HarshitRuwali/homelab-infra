@@ -737,6 +737,14 @@ def repo_files(top_dirs=None):
             yield rel / n
 
 
+# Written by a program that lives outside this repository (the GPU lease portal). Exact names,
+# and metrics.md must describe each one, since nothing here shows what they mean.
+OUTSIDE_PRODUCERS = {
+    "gpu_lease_agent_last_seen_timestamp_seconds", "gpu_lease_last_tick_timestamp_seconds",
+    "gpu_lease_late_seconds", "gpu_lease_people_waiting", "gpu_lease_start_waiting_seconds",
+}
+
+
 def metric_producers():
     """Every Prometheus metric an alert reads that is not from the stock node, cAdvisor
     or nvidia exporters is written by something in this repository outside monitoring/.
@@ -758,7 +766,8 @@ def metric_producers():
         if f.parts[0] == "monitoring" or p.suffix not in TEXT_SUFFIXES and p.name not in TEXT_NAMES:
             continue
         tokens.update(re.findall(r"[A-Za-z0-9_:]+", p.read_text(errors="ignore")))
-    v = []
+    v = [f"{m} is in OUTSIDE_PRODUCERS but no rule reads it" for m in sorted(OUTSIDE_PRODUCERS - set(used))]
+    documented = (REPO / "monitoring/docs/reference/metrics.md").read_text()
     alloy = yaml.safe_load((REPO / "ansible/roles/alloy_collector/defaults/main.yml").read_text())
     drop = str(alloy.get("alloy_cadvisor_drop_metrics_regex") or "").strip()
     disabled = set(alloy.get("alloy_cadvisor_disabled_metrics") or [])
@@ -771,6 +780,9 @@ def metric_producers():
             why = cadvisor_problem(m, drop, disabled)
             if why:
                 v.append(f"{m} (read by {sorted(users)}) {why}")
+        elif m in OUTSIDE_PRODUCERS:
+            if f"| `{m}` |" not in documented:
+                v.append(f"{m} (rules {sorted(users)}) comes from outside and is not in metrics.md")
         elif m not in tokens:
             v.append(f"{m} (rules {sorted(users)}) has no producer outside monitoring/")
     need(v, "metrics extracted", len(used), 40)
