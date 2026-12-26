@@ -343,7 +343,7 @@ class Library:
         return min(cands, key=len) if cands else None
 
     def outgoing(self, path):
-        """Wikilink targets in a note, cached by mtime (for backlinks)."""
+        """Wikilink targets in a note, cached by mtime (for backlinks). A note that cannot be read has none."""
         try:
             m = path.stat().st_mtime
         except OSError:
@@ -352,8 +352,12 @@ class Library:
             hit = self._links.get(path)
             if hit and hit[0] == m:
                 return hit[1]
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            return []
         found = []
-        map_outside_code(path.read_text(errors="replace"),
+        map_outside_code(text,
                          lambda s: found.extend(re.findall(r"\[\[([^\]\n]+)\]\]", s)) or s)
         targets = [t.split("|")[0].split("#")[0] for t in found]
         with self.lock:
@@ -2460,7 +2464,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(HTTPStatus.OK, json.dumps(search(self.library, q)), "application/json")
             return self._send(HTTPStatus.NOT_FOUND, "{}", "application/json")
         if url.path.startswith("/pdf/"):
-            # Starts a container: only for the viewer page or a direct request, never another site.
+            # Starts a browser process: only for the viewer page or a direct request, never another site.
             if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
                 return self._send(HTTPStatus.FORBIDDEN, "forbidden\n", "text/plain")
             ident = urllib.parse.unquote(url.path[len("/pdf/"):])

@@ -554,6 +554,22 @@ def t_backlinks(base):
     check("blvault/code.md" in shown_backlinks(page("a.md")), "a new link appears once the TTL has passed")
     (vault / "new.md").write_text("[[a]]\n")
     check("blvault/new.md" in shown_backlinks(page("a.md")), "a new note's link appears once the TTL has passed")
+    # The index asks for every note, so one that cannot be read must not take the others with it.
+    # (root reads a file of any mode, so the read itself is made to fail.)
+    read_text = pathlib.Path.read_text
+
+    def refused(self, *a, **k):
+        if self.name == "new.md":
+            raise PermissionError(13, "Permission denied", str(self))
+        return read_text(self, *a, **k)
+    fresh = A.Library([vault], ttl=3600)
+    with patched(pathlib.Path, read_text=refused):
+        try:
+            sources = fresh.backlink_index().get("blvault/a.md")
+        except OSError as e:
+            sources = repr(e)
+    check(sources == {"blvault/b.md", "blvault/sub/c.md", "blvault/code.md"},
+          f"a note that cannot be read is left out of the index, the others stay ({sources})")
     (vault / "b.md").unlink()
     check("blvault/b.md" not in shown_backlinks(page("a.md")), "a deleted source disappears")
     ok = all(shown_backlinks(page(i.split("/", 1)[1])) == reference_backlinks(lib, i)
@@ -1180,7 +1196,7 @@ time.sleep(60)
         stub_pid = f"import os, time\nopen({str(helper_pid)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n"
 
         def exchange_fails(*a, **k):
-            for _ in range(100):  # let the renderer start and write its pid
+            for _ in range(400):  # let the renderer start and write its pid
                 if helper_pid.exists() and helper_pid.read_text():
                     break
                 time.sleep(0.05)
@@ -1190,9 +1206,11 @@ time.sleep(60)
             with patched(A, PDF_RENDER=stub_pid, _exchange=exchange_fails), contextlib.redirect_stderr(io.StringIO()):
                 pdf, why = A.render_pdf("<p>x</p>", rt)
             time.sleep(0.3)
+            started = helper_pid.exists() and helper_pid.read_text().isdigit()
+            check(started, "render_pdf: the stub renderer started, so the next check has a process to look for")
             try:
-                alive = os.kill(int(helper_pid.read_text()), 0) is None
-            except (ProcessLookupError, ValueError, OSError):
+                alive = started and os.kill(int(helper_pid.read_text()), 0) is None
+            except ProcessLookupError:
                 alive = False
             check(pdf is None and why == "rendering failed (details in the service log)" and not alive,
                   f"render_pdf: an unexpected error from _exchange fails the render and kills the renderer ({why})")
