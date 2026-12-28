@@ -1,0 +1,18 @@
+---
+# Records of the GPU lease portal in PostgreSQL: people, leases, sign-ins, SSH logins.
+#
+#   ansible-playbook playbooks/lease-history.yml --check --diff
+#   ansible-playbook playbooks/lease-history.yml
+#
+# Runs on the central host and delegates the database setup to the PostgreSQL host
+# (lease_history_db_host, the memory LXC, which must be in the inventory). In --check
+# mode it prints the SQL it would run, with the passwords masked, and changes nothing.
+# It restarts Grafana when the datasource file changes. Skipped unless
+# lease_history_enabled is set. Docs: docs/reference/playbooks.md#lease_history.
+
+- name: Collect the records of the GPU lease portal
+  hosts: central
+  become: true
+  gather_facts: false
+  roles:
+    - lease_history

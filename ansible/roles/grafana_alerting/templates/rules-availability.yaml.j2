@@ -23,6 +23,11 @@ apiVersion: 1
 #
 # Generating it from the inventory means adding a host to hosts.yml cannot
 # leave a silent gap in down-detection.
+#
+# A host with grafana_alerting_lends_gpu is off on purpose while its GPU is leased to
+# another VM (compute-share). The lease portal's own metric stands in for it then, and
+# for 10 minutes after, so that the start-up is covered. Without the portal's metric
+# the host counts as down again.
 
 groups:
   - orgId: 1
@@ -53,6 +58,9 @@ groups:
               range: false
               expr: |
                 max by (host) (max_over_time(up{job=~"integrations/unix|host-unix"}[10m]))
+{% for h in (groups['monitored'] | sort) if hostvars[h].grafana_alerting_lends_gpu | default(false) %}
+                  or label_replace(max(max_over_time(gpu_lease_live{kind="vm",state=~"starting|active|ending"}[10m])) > 0, "host", "{{ hostvars[h].monitor_hostname | default(h) }}", "", "")
+{% endfor %}
 {% for h in (groups['monitored'] | sort) %}
                   or label_replace(vector(0), "host", "{{ hostvars[h].monitor_hostname | default(h) }}", "", "")
 {% endfor %}
@@ -92,7 +100,11 @@ groups:
               # timestamp() inside a subquery evaluated at 1m steps recovers
               # the wall-clock time of the most recent sample, and keeps the
               # series alive for up to 6h after the host stops reporting.
-              expr: time() - max by (host) (max_over_time(timestamp(up{job=~"integrations/unix|host-unix"})[6h:1m]))
+              expr: |
+                time() - max by (host) (max_over_time(timestamp(up{job=~"integrations/unix|host-unix"})[6h:1m]))
+{% for h in (groups['monitored'] | sort) if hostvars[h].grafana_alerting_lends_gpu | default(false) %}
+                  unless on (host) label_replace(max(max_over_time(gpu_lease_live{kind="vm",state=~"starting|active|ending"}[10m])) > 0, "host", "{{ hostvars[h].monitor_hostname | default(h) }}", "", "")
+{% endfor %}
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}

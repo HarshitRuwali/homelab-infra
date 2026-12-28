@@ -81,7 +81,7 @@ flowchart TB
     subgraph edge["At the boundary"]
         SUR["Suricata<br/>on the firewall"]
         FLOW["NetFlow and Insight<br/>on the firewall"]
-        FWS["filter log, resolver<br/>log, pfstats"]
+        FWS["filter log, resolver<br/>log, pfstats, leaseflow"]
     end
 
     subgraph hosts["On every machine"]

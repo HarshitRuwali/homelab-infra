@@ -1,0 +1,7 @@
+---
+- name: Restart lease-netlog-collector
+  ansible.builtin.systemd:
+    name: lease-netlog-collector.service
+    state: restarted
+    daemon_reload: true
+  when: not ansible_check_mode

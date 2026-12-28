@@ -113,6 +113,7 @@
       - "'security-suricata-alert' in (ga_rules.json | map(attribute='uid') | list)"     # rules-security
       - "'tenant-pf-state-table-high' in (ga_rules.json | map(attribute='uid') | list)"  # rules-tenant
       - "'fleet-hw-sensors-missing' in (ga_rules.json | map(attribute='uid') | list)"     # rules-hardware
+      - "'fleet-compute-portal-stuck' in (ga_rules.json | map(attribute='uid') | list)"   # rules-compute
     fail_msg: >-
       Alerting provisioning did not load. Check:
       journalctl -u grafana-server -n 100 | grep -i provision

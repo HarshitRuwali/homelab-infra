@@ -280,7 +280,7 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 cls = mod.Classifier({"10.10.0.114", "10.10.50.1", "10.10.60.1", "fe80::be24:11ff:fe00:2"})
 EXPECT_SEG = {
-    "10.10.50.7": "LAN", "10.10.60.20": "TENANT", "10.10.70.106": "DMZ", "10.10.80.4": "LAB", "10.10.90.5": "LEASE",
+    "10.10.50.7": "LAN", "10.10.60.20": "TENANT", "10.10.70.106": "DMZ", "10.10.80.4": "LAB", "10.10.90.5": "LEASE", "10.10.100.5": "SHARE",
     "10.10.0.103": "HOME", "10.10.1.9": "HOME", "10.10.2.9": "HOME", "192.168.1.5": "HOME",
     "100.88.214.113": "TAILNET", "100.64.0.1": "TAILNET", "10.10.0.114": "FIREWALL", "10.10.60.1": "FIREWALL",
     "fe80::be24:11ff:fe00:2": "FIREWALL", "fe80::1": "LINKLOCAL", "ff02::fb": "LINKLOCAL", "224.0.0.251": "LINKLOCAL",
@@ -956,7 +956,7 @@ check({"opnsense_segflow_bytes_total", "opnsense_segflow_lag_seconds", "opnsense
        "opnsense_segflow_last_run_timestamp_seconds"} <= queried, "the dashboard does not read the pair, lag, capture and last-run metrics")
 check(dash["uid"] == "inter-lan" and dash["title"] == "Inter-LAN" and {"network", "lan", "opnsense"} <= set(dash["tags"]),
       "the dashboard uid, title or tags are wrong")
-for seg in ("LAN", "TENANT", "DMZ", "LAB", "LEASE", "HOME", "TAILNET", "FIREWALL", "INTERNET"):
+for seg in ("LAN", "TENANT", "DMZ", "LAB", "LEASE", "SHARE", "HOME", "TAILNET", "FIREWALL", "INTERNET"):
     check(f"`{seg}`" in metrics_md, f"metrics.md does not name the segment {seg}")
 
 # --- docs -------------------------------------------------------------------------------------

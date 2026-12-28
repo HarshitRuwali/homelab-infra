@@ -1,0 +1,117 @@
+---
+# The records of the GPU lease portal, for good. See defaults/main.yml.
+
+- name: Collect the records of the GPU lease portal
+  when: lease_history_enabled | bool
+  block:
+    - name: Ensure the directories exist
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ lease_history_secret_dir }}", mode: "0700" }
+        - { path: "{{ lease_history_home }}", mode: "0755" }
+
+    # `creates` keeps an existing password; check mode never writes one.
+    - name: Generate the database passwords once
+      ansible.builtin.shell: |
+        umask 077
+        /usr/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > {{ lease_history_secret_dir }}/{{ item }}.password
+      args:
+        creates: "{{ lease_history_secret_dir }}/{{ item }}.password"
+      loop:
+        - writer
+        - reader
+      no_log: true
+
+    - name: Read the database passwords
+      ansible.builtin.slurp:
+        src: "{{ lease_history_secret_dir }}/{{ item }}.password"
+      loop:
+        - writer
+        - reader
+      register: lh_pw
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Show the SQL that will run on the PostgreSQL host
+      ansible.builtin.debug:
+        msg: "{{ lookup('ansible.builtin.template', 'db-provision.sql.j2') }}"
+      vars:
+        lease_history_writer_password: "<writer password>"
+        lease_history_reader_password: "<reader password>"
+
+    # The SQL goes in on stdin: no password on a command line or in the output.
+    - name: Apply the database setup on the PostgreSQL host
+      ansible.builtin.command:
+        argv: [docker, exec, -i, "{{ lease_history_db_container }}", psql, -U, "{{ lease_history_db_superuser }}",
+               -d, "{{ lease_history_db_admin_database }}", -v, ON_ERROR_STOP=1, -X, -f, "-"]
+        stdin: "{{ lookup('ansible.builtin.template', 'db-provision.sql.j2') }}"
+      vars:
+        lease_history_writer_password: "{{ lh_pw.results[0].content | b64decode | trim }}"
+        lease_history_reader_password: "{{ lh_pw.results[1].content | b64decode | trim }}"
+      delegate_to: "{{ lease_history_db_host }}"
+      register: lh_db
+      changed_when: "'lease_history: created' in lh_db.stdout"
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Install the Grafana datasource
+      ansible.builtin.template:
+        src: lease-history-datasource.yml.j2
+        dest: "{{ lease_history_grafana_provisioning_dir }}/lease-history.yml"
+        owner: root
+        group: "{{ lease_history_grafana_group }}"
+        mode: "0640"
+      vars:
+        lease_history_reader_password: "{{ (lh_pw.results[1].content | b64decode | trim) if not ansible_check_mode else '<reader password>' }}"
+      no_log: true
+      notify: Restart grafana-server
+
+    # A virtualenv, not system packages: pg8000 stays out of the host's Python.
+    - name: Install the PostgreSQL driver into a virtualenv
+      ansible.builtin.pip:
+        name: "{{ lease_history_pg8000 }}"
+        virtualenv: "{{ lease_history_home }}/venv"
+        virtualenv_command: python3 -m venv
+
+    - name: Install the collector
+      ansible.builtin.copy:
+        src: lease-history.py
+        dest: "{{ lease_history_home }}/lease-history.py"
+        owner: root
+        group: root
+        mode: "0755"
+        validate: /usr/bin/python3 -m py_compile %s
+
+    - name: Install the service and the timer
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - lease-history.service
+        - lease-history.timer
+      notify: Reload systemd for lease-history
+
+    - name: Flush handlers so the unit files are loaded
+      ansible.builtin.meta: flush_handlers
+
+    - name: Run the collector once, so that a fault shows here
+      ansible.builtin.systemd:
+        name: lease-history.service
+        state: started
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Enable the timer
+      ansible.builtin.systemd:
+        name: lease-history.timer
+        enabled: true
+        state: started
+      when: not ansible_check_mode
