@@ -7,7 +7,8 @@
 #
 # Usage:
 #   s3-backup [run]            full backup (default)
-#   s3-backup --dry-run run    show what would happen, change nothing
+#   s3-backup --dry-run run    show what would happen, change nothing (no dump,
+#                              no maintenance mode, no metrics)
 #   s3-backup install-canaries write the mount-detection marker files
 #   s3-backup preflight        run the safety checks only
 #   s3-backup snapshots        list restic snapshots
@@ -54,6 +55,12 @@ cleanup() {
     MAINTENANCE_ON=0
   fi
   shred_runtime_secrets
+  # A dry run is not a backup: recording it would hide a stale one.
+  if [[ -n "$DRY_RUN" ]]; then
+    if (( rc == 0 )); then info "dry run complete, nothing was changed"
+    else err "dry run FAILED (exit $rc)"; fi
+    exit "$rc"
+  fi
   local duration=$(( $(date +%s) - START_TS ))
   local success=0; (( rc == 0 )) && success=1
   write_metrics "$success" "$duration"
@@ -110,11 +117,22 @@ do_run() {
 
   phase retention restic_retention
 
-  IMMICH_REMOTE_STATS="$(immich_remote_size)"
-  info "immich mirror in S3: $(human "${IMMICH_REMOTE_STATS%% *}") across ${IMMICH_REMOTE_STATS##* } objects"
+  if IMMICH_REMOTE_STATS="$(immich_remote_size)"; then
+    info "immich mirror in S3: $(human "${IMMICH_REMOTE_STATS%% *}") across ${IMMICH_REMOTE_STATS##* } objects"
+  else
+    IMMICH_REMOTE_STATS=""
+    warn "immich: could not read the size of the mirror in S3; leaving it out of the metrics"
+  fi
 }
 
 _phase_dumps() {
+  if [[ -n "$DRY_RUN" ]]; then
+    [[ "$NEXTCLOUD_ENABLED" == "1" ]] \
+      && info "would dump $NEXTCLOUD_DB_CONTAINER with Nextcloud in maintenance mode"
+    [[ "$IMMICH_ENABLED" == "1" ]] && info "would dump $IMMICH_DB_CONTAINER"
+    info "would keep the newest $STAGING_KEEP dumps of each in $STAGING_DIR"
+    return 0
+  fi
   if [[ "$NEXTCLOUD_ENABLED" == "1" ]]; then
     nextcloud_maintenance on; MAINTENANCE_ON=1
   fi
