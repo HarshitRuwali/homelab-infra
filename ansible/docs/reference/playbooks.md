@@ -181,6 +181,8 @@ content of traffic. The dashboard is [GPU Leases](https://harshitruwali.github.i
 **Matrix.** With `lease_history_matrix_enabled`, the collector also posts to the alert room through the
 [`matrix_webhook`](#matrix_webhook) relay, with the key and room that Grafana's contact point uses, so
 `central-alerting.yml` must have run on the host first. The play fails if they are not in that file.
+`lease_history_matrix_room` sends the messages to another room, for when the alert room is muted or read by automation;
+the relay's account has to be in it.
 
 | Message | When |
 |---|---|

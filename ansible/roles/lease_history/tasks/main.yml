@@ -87,6 +87,15 @@
         mode: "0755"
         validate: /usr/bin/python3 -m py_compile %s
 
+    - name: Require the internal id of the room and not an alias
+      ansible.builtin.assert:
+        that: lease_history_matrix_room is match('^![A-Za-z0-9_:.-]+$')
+        fail_msg: lease_history_matrix_room has to be the internal room id, which starts with "!".
+        quiet: true
+      when:
+        - lease_history_matrix_enabled | bool
+        - lease_history_matrix_room | length > 0
+
     # -q: neither value is printed.
     - name: Require the Matrix relay's key and the room in Grafana's environment file
       ansible.builtin.command:

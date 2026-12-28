@@ -364,12 +364,12 @@ def matrix_secrets(path):
     return found["MATRIX_WEBHOOK_API_KEY"], found["MATRIX_ALERT_ROOM_ID"]
 
 
-def post(url, env_file, text):
-    key, room = matrix_secrets(env_file)
+def post(url, env_file, text, room=""):
+    key, alert_room = matrix_secrets(env_file)
     # With formatted_body the relay renders nothing itself: what people typed stays text. The key goes in the
     # body, which the relay does not log as it does the address of a request.
     body = json.dumps({"key": key, "body": text, "formatted_body": html.escape(text).replace("\n", "<br>")}).encode()
-    request = urllib.request.Request(url + "?" + urllib.parse.urlencode({"room_id": room}), data=body,
+    request = urllib.request.Request(url + "?" + urllib.parse.urlencode({"room_id": room or alert_room}), data=body,
                                      headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as reply:
         reply.read()
@@ -387,7 +387,7 @@ def announce(con, args, now):
         summary, monday = weekly(cur, now)
         parts = ["\n".join(part) for part in (["Dibs"] + lines if lines else [], ["Dibs"] + summary if summary else []) if part]
         if parts:
-            post(args.matrix_url, args.matrix_env, "\n\n".join(parts))
+            post(args.matrix_url, args.matrix_env, "\n\n".join(parts), args.matrix_room)
             print("matrix success=1 lines=%d weekly=%d" % (len(lines), bool(summary)))
         remember(cur, "announced", json.dumps(done))
         if monday:
@@ -445,6 +445,7 @@ def main(argv=None):
     parser.add_argument("--matrix-url", default="", help="the matrix-webhook relay; without it nothing is posted")
     parser.add_argument("--matrix-env", default="/etc/default/grafana-monitoring",
                         help="file with MATRIX_WEBHOOK_API_KEY and MATRIX_ALERT_ROOM_ID")
+    parser.add_argument("--matrix-room", default="", help="internal id of the room to post to, instead of MATRIX_ALERT_ROOM_ID")
     args = parser.parse_args(argv)
     now = time.time()
     try:
