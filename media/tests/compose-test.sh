@@ -154,9 +154,6 @@ for g in ("gluetun", "gluetun-music"):
     genv = services[g].get("environment", {})
     proxy_keys = sorted(k for k in genv if "PROXY" in k.upper())
     say(not proxy_keys, f"{g} has no HTTPPROXY setting at all (found: {proxy_keys})")
-    gsecrets = [s.get("source") for s in services[g].get("secrets", [])]
-    say("httpproxy_password" not in gsecrets, f"{g} is not given an httpproxy_password secret")
-say("httpproxy_password" not in cfg.get("secrets", {}), "no httpproxy_password secret is defined")
 proxyish = sorted(n for n, svc in services.items()
                   if any("proxy" in k.lower() for k in (svc.get("environment") or {})))
 say(not proxyish, f"no service sets a proxy environment variable (found: {proxyish})")

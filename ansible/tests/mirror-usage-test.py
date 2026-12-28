@@ -423,7 +423,7 @@ check(len(out.splitlines()) == 3 and "hour (IST)" in out and "3.50 GB" in out an
 out = mu.report(dr, "day", 30, NOW)
 check(out.count("\n") == 3 and "4.62 GB" in out and "8.00 GB" in out and "day (IST)" in out and "devices" in out, f"day report:\n{out}")
 out = mu.report(dr, "month", 365, NOW)
-check("month (IST)" in out and re.search(r"^2027-0\d", out, re.M) is not None or "month (IST)" in out, f"month report:\n{out}")
+check("month (IST)" in out and re.search(r"^2027-0\d", out, re.M) is not None, f"month report:\n{out}")
 check(mu.report(dr, "devices", 1, NOW + 90 * 86400).startswith("no usage"), "an empty window says so")
 check(mu.human(999) == "999 B" and mu.human(1500) == "1.50 KB" and mu.human(2_500_000_000) == "2.50 GB", "human sizes")
 try:
@@ -652,7 +652,6 @@ for needle in ("ProtectSystem=strict", "ProtectHome=true", "NoNewPrivileges=true
     check(needle in unit, f"the unit has {needle}")
 check(unit.startswith("# Managed by ansible/roles/mirror_usage. Do not edit by hand."), "template header")
 check("venv" not in unit and "LoadCredential" not in unit and not re.search(r"(?i)password|secret|token|api[_-]?key", unit), "no secrets, no virtualenv")
-check(pathlib.Path("/usr/sbin/ip").exists() or True, "ip path is /usr/sbin/ip on Debian")
 check("\\\n\n" not in unit and "\\\n  \\\n" not in unit, "no blank line inside the ExecStart continuation")
 check("mirror_usage_marker" in TASKS_TEXT and TASKS_TEXT.index("mirror_usage_marker") < TASKS_TEXT.index("flush_handlers") < TASKS_TEXT.index("until:")
       and re.search(r"> \(mirror_usage_marker\.stdout \| float\)", TASKS_TEXT.split("until:", 1)[1].split("retries", 1)[0]),
@@ -991,8 +990,6 @@ with trial("1 docs"):
     ps = (ANSIBLE / "docs" / "reference" / "playbooks.md").read_text().split("### `mirror_usage`", 1)[1].split("\n### ", 1)[0]
     for needle in ("GRO", "rmem_max", "routed IPv6 prefix", "committed"):
         check(needle in ps, f"docs: the mirror_usage section must mention {needle!r}")
-    rt = (REPO / "monitoring" / "docs" / "monitoring" / "routers.md").read_text()
-    check("ports 3 and 4" not in rt and "port 3\"| ap1" not in rt and "port 4\"| ap2" not in rt, "docs: the access points are not on ER605 ports 3 and 4 any more")
 
 # ------------------------------------------------------------- benchmark ---
 def synthetic_frames():

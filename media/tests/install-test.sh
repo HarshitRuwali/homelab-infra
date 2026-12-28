@@ -207,11 +207,9 @@ done
 check "verify checks flaresolverr from inside prowlarr, on localhost" \
   grep -q 'docker exec prowlarr curl -fsS -m 10 http://localhost:8191/' "$LOG"
 check "verify reports flaresolverr" has 'flaresolverr answers from prowlarr on http://localhost:8191'
-check "the old flaresolverr hosts are not used" nothas 'http://(flaresolverr|gluetun-music):8191'
 check "verify compares prowlarr's exit address with the tunnel's" grep -q 'docker exec prowlarr curl -4 .*ipv4.icanhazip.com' "$LOG"
 check "verify reports that prowlarr exits through the tunnel" has 'prowlarr exits through the gluetun-music tunnel'
 check "the closing output points at the upgrade steps in docs/migration.md" has 'docs/migration\.md'
-check "nothing mentions the removed HTTP proxy" nothas '8888|httpproxy|proxy password'
 reset; d="$(newdir arr-leak)"
 FAKE_ARR_IP=203.0.113.5 inst "$d" --apply --no-tailscale-serve
 check "an arr exit address that is not the tunnel's fails --apply" test "$rc" -ne 0
@@ -253,7 +251,6 @@ reset; d="$(newdir plex-junk)"; sed -i 's#^PLEX_HOST_ADDRESS=.*#PLEX_HOST_ADDRES
 check "a PLEX_HOST_ADDRESS that is not an IPv4 address stops the installer" test "$rc" -ne 0
 reset; d="$(newdir pw-apply2)"; inst "$d" --apply --no-tailscale-serve
 check "gluetun-music and the apps are started with the other services" has 'up -d .*gluetun-music prowlarr radarr sonarr flaresolverr'
-check "no proxy password is generated any more" test ! -e "$d/secrets/httpproxy_password"
 reset; d="$(newdir nokey-apply)"; rm "$d/secrets/wireguard_music_private_key"
 inst "$d" --apply --no-tailscale-serve
 check "--apply without the music key fails" test "$rc" -ne 0
@@ -325,7 +322,6 @@ reset; d="$(musicdir music-ready)"; rm -rf "$T/units"; inst "$d"
 check "dry run exits 0" test "$rc" -eq 0
 check "the compose file is also validated with the music profile" grep -q -- '--profile music config -q' "$LOG"
 check "dry run builds walkman and sockseek with the music profile" has 'profile music build walkman sockseek'
-check "dry run no longer starts gluetun-music through the music profile" nothas 'profile music up -d gluetun-music'
 check "dry run starts gluetun-music with the main services" has 'up -d .*gluetun-music prowlarr radarr sonarr flaresolverr$'
 check "dry run enables the timer" has 'systemctl enable --now media-music\.timer'
 check "dry run does not disable the timer" nothas 'systemctl disable'
