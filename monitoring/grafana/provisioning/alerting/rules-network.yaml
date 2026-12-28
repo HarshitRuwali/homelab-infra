@@ -84,7 +84,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: A physical interface is dropping more than 1 packet/s.
+          summary: A physical interface is dropping more than 5 packets/s.
           runbook: "Check ring buffer and queue pressure: ethtool -S <device> | grep -i drop; ip -s link show <device>"
         noDataState: OK
         execErrState: Error
