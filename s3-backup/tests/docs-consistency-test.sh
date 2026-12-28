@@ -16,8 +16,11 @@ no() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; FAIL=$((FAIL+1)); }
 # Globbed, not listed: a doc added later is checked automatically.
 SURFACES=(README.md install.sh config/backup.env.example docs/*.md)
 
-mapfile -t COMMANDS < <(find bin -maxdepth 1 -type f -name 's3-backup*' -printf '%f\n' | sort)
-is_command() { printf '%s\n' "${COMMANDS[@]}" | grep -qxF -- "$1"; }
+# Lookups are associative arrays, not a printf | grep per call: the flag check
+# asks once for every word of every documented line.
+declare -A IS_COMMAND=() IS_NONCOMMAND=()
+while read -r c; do IS_COMMAND[$c]=1; done < <(find bin -maxdepth 1 -type f -name 's3-backup*' -printf '%f\n')
+is_command() { [[ -n "$1" && -n "${IS_COMMAND[$1]+x}" ]]; }
 
 # s3-backup-* names that are deliberately not commands.
 NOT_COMMANDS=(
@@ -29,7 +32,8 @@ NOT_COMMANDS=(
   s3-backup-bootstrap    # the bootstrap IAM user
   s3-backup-setup        # tmpdir prefix under /run
 )
-is_known_noncommand() { printf '%s\n' "${NOT_COMMANDS[@]}" | grep -qxF -- "$1"; }
+for c in "${NOT_COMMANDS[@]}"; do IS_NONCOMMAND[$c]=1; done
+is_known_noncommand() { [[ -n "$1" && -n "${IS_NONCOMMAND[$1]+x}" ]]; }
 
 # Join backslash continuations so a wrapped command reads as a single line.
 flatten() { sed -e ':a' -e '/\\$/{N;s/\\\n//;ta' -e '}' "$1"; }
