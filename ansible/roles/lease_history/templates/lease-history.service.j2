@@ -19,7 +19,8 @@ ExecStart={{ lease_history_home }}/venv/bin/python {{ lease_history_home }}/leas
   --password-file {{ lease_history_secret_dir }}/writer.password \
   --textfile {{ lease_history_textfile }}{% if lease_history_matrix_enabled | bool %} \
   --matrix-url {{ lease_history_matrix_url }} \
-  --matrix-env {{ lease_history_matrix_env_file }}{% endif %}
+  --matrix-env {{ lease_history_matrix_env_file }}{% if lease_history_matrix_room %} \
+  --matrix-room {{ lease_history_matrix_room }}{% endif %}{% endif %}
 
 
 # Root only so it can read the root-only password file and write the root-owned

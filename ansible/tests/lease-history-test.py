@@ -96,6 +96,10 @@ posting = env.from_string((ROLE / "templates/lease-history.service.j2").read_tex
      "lease_history_matrix_env_file": "/etc/default/grafana-monitoring"})
 check("then the unit names the relay and the file with the key, not the key",
       "--matrix-url http://127.0.0.1:4785/" in posting and "--matrix-env /etc/default/grafana-monitoring" in posting and "API_KEY" not in posting)
+elsewhere = env.from_string((ROLE / "templates/lease-history.service.j2").read_text()).render(
+    {**values, "lease_history_matrix_enabled": True, "lease_history_matrix_url": "u", "lease_history_matrix_env_file": "f",
+     "lease_history_matrix_room": "!other:example.com"})
+check("another room only when one is set", "--matrix-room" not in posting and "--matrix-env f \\\n  --matrix-room !other:example.com\n" in elsewhere)
 for name in defaults:
     check(name + " is in variables.md", "| `%s` |" % name in documented)
 
@@ -174,6 +178,8 @@ def matrix(ask, run, folder, logs):
     print("    " + sent["body"].replace("\n", "\n    "))
     check("to the alert room, the key in the body and not in the address",
           sent["key"] == "SECRETKEY" and "room_id=%21room%3Aexample.com" in path and "SECRETKEY" not in path)
+    lh.post("http://127.0.0.1:%d/" % relay.server_port, str(secrets), "x", "!other:example.com")
+    check("or to the room it is given", "room_id=%21other%3Aexample.com" in got[-1][0] and got[-1][1]["key"] == "SECRETKEY")
     starts = lh.clock(now - 4000)
     check("saying what happened", sent["body"].split("\n") == [
         "Dibs",
