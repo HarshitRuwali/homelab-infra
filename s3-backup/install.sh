@@ -15,10 +15,10 @@
 #
 set -euo pipefail
 
-SECRETS="file"; CHECK=0; SKIP_BUILD=0
+SECRETS="file"; SECRETS_GIVEN=0; CHECK=0; SKIP_BUILD=0
 while (( $# )); do
   case "$1" in
-    --secrets) SECRETS="$2"; shift 2 ;;
+    --secrets) SECRETS="$2"; SECRETS_GIVEN=1; shift 2 ;;
     --check) CHECK=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "$0"; exit 0 ;;
@@ -50,6 +50,8 @@ if (( CHECK )); then
   fi
   echo
   echo "DEPLOYED COPY IS STALE. The commands under /usr/local/bin run from"
+  # The backend it was installed with, unless --secrets was given with --check.
+  (( SECRETS_GIVEN )) || SECRETS="$(sed -n 's/^secrets=//p' "$PREFIX/.installed")"
   echo "$PREFIX, not from this checkout. Re-run:  sudo ./install.sh${SECRETS:+ --secrets $SECRETS}"
   [[ "$rec" != "$dep_fp" ]] && echo "(files under $PREFIX were also edited by hand since install)"
   exit 1
@@ -128,6 +130,9 @@ PREV_DOCKERFILE_FP="$(sed -n 's/^dockerfile=//p' "$PREFIX/.installed" 2>/dev/nul
 RUNNER_IMAGE_NAME="${RUNNER_IMAGE:-s3-backup-runner:1.0.0}"
 if (( SKIP_BUILD )); then
   echo "     skipped (--skip-build)"
+  # Keep the stamp of what the image was last built from, so the next install
+  # still sees that the Dockerfile changed.
+  DOCKERFILE_FP="$PREV_DOCKERFILE_FP"
 elif docker image inspect "$RUNNER_IMAGE_NAME" >/dev/null 2>&1 \
      && [[ "$DOCKERFILE_FP" == "$PREV_DOCKERFILE_FP" ]]; then
   echo "     unchanged, keeping $RUNNER_IMAGE_NAME"

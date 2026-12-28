@@ -92,11 +92,17 @@ async def main():
         for i in range(3, len(sys.argv)):
             if sys.argv[i] == "--top-k" and i + 1 < len(sys.argv):
                 top_k = int(sys.argv[i + 1])
-            elif sys.argv[i].startswith("--filter"):
-                # Parse filter like --filter type:persona
-                parts = sys.argv[i + 1].split(":")
-                if len(parts) == 2:
-                    filters[parts[0]] = parts[1]
+            elif sys.argv[i] == "--filter" or sys.argv[i].startswith("--filter="):
+                # --filter type:persona or --filter=type:persona
+                if "=" in sys.argv[i]:
+                    value = sys.argv[i].split("=", 1)[1]
+                else:
+                    value = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+                key, colon, wanted = value.partition(":")
+                if not (key and colon and wanted):
+                    print("--filter needs key:value", file=sys.stderr)
+                    sys.exit(1)
+                filters[key] = wanted
 
         result = await search_memory(query, top_k=top_k, filters=filters)
         print(json.dumps(result, indent=2))

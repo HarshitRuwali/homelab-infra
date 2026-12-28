@@ -65,6 +65,9 @@
     enabled: true
     state: started
     daemon_reload: true
+  # The unit files are not installed in check mode, so a host with no prior
+  # deployment has nothing to enable.
+  when: not ansible_check_mode
 
 # `enabled` only, never `state`. The unit's [Install] section wires it to
 # multi-user.target so a reboot refreshes the metrics immediately instead of
@@ -75,6 +78,7 @@
   ansible.builtin.systemd:
     name: fleet-update-metrics.service
     enabled: true
+  when: not ansible_check_mode
 
 - name: Flush handlers so metrics exist before we verify them
   ansible.builtin.meta: flush_handlers
@@ -93,6 +97,7 @@
   until:
     - update_metrics_out.stat.exists
     - update_metrics_out.stat.size | default(0) > 0
+  when: not ansible_check_mode
 
 - name: Fail if the exporter produced nothing
   ansible.builtin.assert:
@@ -103,3 +108,4 @@
       {{ update_metrics_script }} did not produce
       {{ update_metrics_dir }}/{{ update_metrics_file }}.
       Check: journalctl -u fleet-update-metrics.service -n 50
+  when: not ansible_check_mode

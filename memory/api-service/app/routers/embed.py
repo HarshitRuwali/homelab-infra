@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.config import get_settings
 from app.http_client import get_http_client
+from app.routers.memory import parse_embeddings
 from app.schemas import EmbedRequest, EmbedResponse
 
 router = APIRouter(prefix="/embed", tags=["embed"])
@@ -30,20 +31,10 @@ async def embed(request: EmbedRequest) -> EmbedResponse:
     except httpx.RequestError as exc:
         raise HTTPException(status_code=502, detail=f"Cannot reach AI VM: {exc}")
 
-    data = resp.json()
-    # Handle various llama.cpp embed response formats:
-    #   bge-large: [{"index": 0, "embedding": [[vec]]}]
-    #   llama.cpp: {"embedding": [vec]}
-    #   OpenAI:    {"data": [{"embedding": [vec]}]}
-    vector: list[float] = []
-    if isinstance(data, list) and data and isinstance(data[0], dict):
-        emb = data[0].get("embedding", [])
-        if isinstance(emb, list) and len(emb) == 1 and isinstance(emb[0], list):
-            vector = emb[0]  # unwrap [[vec]] → [vec]
-        elif isinstance(emb, list) and emb and isinstance(emb[0], (int, float)):
-            vector = emb
-    elif isinstance(data, dict):
-        vector = data.get("embedding") or data.get("data", [{}])[0].get("embedding", [])
-        if isinstance(vector, list) and vector and isinstance(vector[0], list):
-            vector = vector[0]
-    return EmbedResponse(vector=vector, dim=len(vector))
+    try:
+        parsed = parse_embeddings(resp.json())
+    except (ValueError, AttributeError, TypeError):  # not JSON, or items of another shape
+        parsed = []
+    if len(parsed) != 1 or not parsed[0]:
+        raise HTTPException(status_code=502, detail="No vector in the embed model's response")
+    return EmbedResponse(vector=parsed[0], dim=len(parsed[0]))
