@@ -57,6 +57,7 @@ PREVIEW_BYTES = 256 * 1024
 
 # LEASE (one VM per person) and SHARE (VMs that several people use in turns).
 LEASE_NETS = (ipaddress.ip_network("10.10.90.0/24"), ipaddress.ip_network("10.10.100.0/24"))
+LEASE_GATEWAYS = (ipaddress.ip_address("10.10.90.1"), ipaddress.ip_address("10.10.100.1"))  # the firewall itself, not a VM
 LEASE_IFACES = ("vtnet5", "vtnet6")
 # Most that is read from each file in one run; the rest waits for the next run.
 MAX_READ = 24 * 1024 * 1024
@@ -76,7 +77,7 @@ def is_lease(addr):
         address = ipaddress.ip_address(addr)
     except ValueError:
         return False
-    return any(address in net for net in LEASE_NETS)
+    return address not in LEASE_GATEWAYS and any(address in net for net in LEASE_NETS)
 
 
 def clean_name(value):
