@@ -8,6 +8,21 @@
 # run from the bastion is rewritten onto the path that works from here. Each
 # group has its own key (~/.ssh/fleet-<group>, made by the admin_keys role).
 # IdentitiesOnly keeps ssh from offering any other key to a host.
+{% if bastion_ssh_control_persist %}
+#
+# Control*: every ssh to a host shares one connection, kept open for
+# {{ bastion_ssh_control_persist }} after the last session ends (bastion_ssh_control_persist), so a
+# run of short commands pays for the key exchange once. `ssh -O exit <host>` closes it,
+# for example after a key or firewall change, which an open connection would not notice.
+# Ansible sets its own ControlPath, so its runs are not affected.
+{% endif %}
+{% macro reuse() %}
+{% if bastion_ssh_control_persist %}
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist {{ bastion_ssh_control_persist }}
+{% endif %}
+{% endmacro %}
 {% for group in fleet_access_groups %}
 
 # --- {{ group }} ---
@@ -20,7 +35,7 @@ Host {{ ([name] + ([address] if address != name else [])) | join(' ') }}
     User {{ host.ansible_user | default(ansible_user) }}
     IdentityFile ~/.ssh/fleet-{{ group }}
     IdentitiesOnly yes
-{% endfor %}
+{{ reuse() }}{% endfor %}
 {% endfor %}
 {% if bastion_ssh_extra_hosts | length > 0 %}
 
@@ -33,5 +48,5 @@ Host {{ ([h.name] + (h.aliases | default([])) + ([h.address] if h.address != h.n
     User {{ h.user }}
     IdentityFile ~/.ssh/{{ h.key }}
     IdentitiesOnly yes
-{% endfor %}
+{{ reuse() }}{% endfor %}
 {% endif %}
