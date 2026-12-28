@@ -165,7 +165,7 @@ ansible/inventory/
     pi/main.yml          SD-card IO tuning (platform)
     pi_debian/main.yml   RPi kernel/bootloader blacklist (distro)
     metal/main.yml       SMART, guest NIC names, PVE cardinality, mount exclusions
-    central/main.yml     loopback ingest, stack blacklist
+    central/main.yml     loopback ingest, no blacklist
     lan_guests/main.yml  ProxyJump defaults
     all/fleet-access.yml the admin_keys_* groups, derived (bastion guide)
     bastions/main.yml    the bastion's Tailscale tag and auth key lookup

@@ -2,7 +2,8 @@ apiVersion: 1
 
 # Tenant and lease VM monitoring. The in-house work VMs (segment tenant,
 # 10.10.60.0/24, firewall interface vtnet2) and the leased VMs (segment LEASE,
-# 10.10.90.0/24, vtnet5) are logged on the firewall and on the hypervisor,
+# 10.10.90.0/24, vtnet5, and segment SHARE, 10.10.100.0/24, vtnet6, for VMs that
+# several people use in turns) are logged on the firewall and on the hypervisor,
 # with limits listed in security/docs/wiring/index.md under "What is not
 # covered". These rules watch that data for abuse, floods and a firewall under
 # strain. The Tenant Activity dashboard (uid tenant-activity) charts the
@@ -311,8 +312,8 @@ groups:
 
       # ---------------------------------------------------------------
       # Protects the firewall and the uplink from a flood sent by leased VMs.
-      # vtnet5 is the lease interface, and ipkts counted on it is what the
-      # lease VMs send in, summed over every lease. Each lease is policed to
+      # vtnet5 and vtnet6 are the lease interfaces, and ipkts counted on them is
+      # what the lease VMs send in, summed over every lease. Each lease is policed to
       # 20000 packets a second on its own tap device (LEASE_PPS), so one VM
       # can never push this sum past 20000 for long, and a threshold at 20000
       # would never fire for a single lease. 15000 is 75% of that ceiling: one
@@ -344,7 +345,7 @@ groups:
               editorMode: code
               queryType: instant
               expr: |
-                sum(rate_counter({job="pfstats"} | regexp "vtnet5_ipkts=(?P<v>[0-9]+)" | unwrap v [5m]))
+                sum(rate_counter({job="pfstats"} | regexp "vtnet5_ipkts=(?P<v>[0-9]+)" | unwrap v [5m])) + sum(rate_counter({job="pfstats"} | regexp "vtnet6_ipkts=(?P<v>[0-9]+)" | unwrap v [5m]))
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}
@@ -544,14 +545,14 @@ groups:
                 - evaluator: {type: lt, params: [1]}
 
       # ---------------------------------------------------------------
-      # A severity 1 Suricata alert on vtnet5, the lease interface. Nothing a
+      # A severity 1 Suricata alert on vtnet5 or vtnet6, the lease interfaces. Nothing a
       # leased VM does should look like a high-severity signature, so one is
       # worth a page. Lower severities are the next rule: the known false
       # positive here (ET SCAN Potential SSH Scan OUTBOUND, raised by git over
       # SSH) is not severity 1, and a page for it would teach the room to
       # ignore this rule. security-suricata-alert in rules-security.yaml
       # covers severity 1 and 2 across the whole firewall and drops known-
-      # noise SIDs; this one is scoped to the lease interface and has no
+      # noise SIDs; this one is scoped to the lease interfaces and has no
       # exclusions. It counts alerts by EVE's own in_iface and alert_severity
       # fields, parsed with | json as rules-security.yaml does. for: 0m, the
       # ten-minute window makes it resolve by itself.
@@ -563,8 +564,8 @@ groups:
           severity: critical
           host: opnsense
         annotations:
-          summary: "Suricata raised a severity 1 alert on the lease interface (vtnet5) in the last 10 minutes."
-          runbook: "Tenant Activity, Suricata Alerts by Interface and Signature, then the Suricata Alerts dashboard with Search set to the lease VM's address (10.10.90.x). If it is genuine, stop the guest from the Proxmox host: qm stop <vmid>."
+          summary: "Suricata raised a severity 1 alert on a lease interface (vtnet5 or vtnet6) in the last 10 minutes."
+          runbook: "Tenant Activity, Suricata Alerts by Interface and Signature, then the Suricata Alerts dashboard with Search set to the lease VM's address (10.10.90.x or 10.10.100.x). If it is genuine, stop the guest from the Proxmox host: qm stop <vmid>."
           __dashboardUid__: tenant-activity
           __panelId__: "13"
         noDataState: OK
@@ -578,7 +579,7 @@ groups:
               editorMode: code
               queryType: instant
               expr: |
-                sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet5\"" | json | alert_severity="1" [10m]))
+                sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet[56]\"" | json | alert_severity="1" [10m]))
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}
@@ -592,7 +593,7 @@ groups:
                 - evaluator: {type: gt, params: [0]}
 
       # ---------------------------------------------------------------
-      # Suricata alerts of any severity on vtnet5. Three or more in ten
+      # Suricata alerts of any severity on vtnet5 or vtnet6. Three or more in ten
       # minutes, because the lower severities include the known false positive
       # (ET SCAN Potential SSH Scan OUTBOUND, raised by git over SSH), and one
       # or two stray alerts are not worth a message. A burst is worth a look.
@@ -606,7 +607,7 @@ groups:
           severity: warning
           host: opnsense
         annotations:
-          summary: "Suricata raised 3 or more alerts of any severity on the lease interface (vtnet5) in the last 10 minutes."
+          summary: "Suricata raised 3 or more alerts of any severity on a lease interface (vtnet5 or vtnet6) in the last 10 minutes."
           runbook: "Tenant Activity, Suricata Alerts by Interface and Signature. If only ET SCAN Potential SSH Scan OUTBOUND is firing, the lease VM is probably running git over SSH: confirm with the tenant before disabling that SID in OPNsense under Services > Intrusion Detection > Rules. Anything else needs a look at the VM."
           __dashboardUid__: tenant-activity
           __panelId__: "13"
@@ -621,7 +622,7 @@ groups:
               editorMode: code
               queryType: instant
               expr: |
-                sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet5\"" [10m]))
+                sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet[56]\"" [10m]))
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}
@@ -785,7 +786,7 @@ groups:
       # algorithm, which tries hundreds of random names and gets NXDOMAIN for
       # nearly all of them, and against a misconfigured client in a retry
       # loop. Counts reply lines from Unbound with NXDOMAIN for the work
-      # (10.10.60.x) and lease (10.10.90.x) clients. Only plain DNS on port 53
+      # (10.10.60.x) and lease (10.10.90.x, 10.10.100.x) clients. Only plain DNS on port 53
       # reaches Unbound (a lease VM that asks another resolver is redirected
       # to it). DNS over TLS (TCP 853) is blocked on the lease segment only,
       # DNS over QUIC (UDP 853) is being blocked there, and DNS over HTTPS, or
@@ -815,7 +816,7 @@ groups:
               editorMode: code
               queryType: instant
               expr: |
-                sum(count_over_time({job="unbound"} |= "NXDOMAIN" |~ " 10\\.10\\.(60|90)\\.[0-9]+ " [5m]))
+                sum(count_over_time({job="unbound"} |= "NXDOMAIN" |~ " 10\\.10\\.(60|90|100)\\.[0-9]+ " [5m]))
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}
@@ -830,7 +831,7 @@ groups:
 
       # ---------------------------------------------------------------
       # Protects the state table and the logging pipeline from a connection
-      # flood before either shows it. The pass rules on vtnet2 and vtnet5 log,
+      # flood before either shows it. The pass rules on vtnet2, vtnet5 and vtnet6 log,
       # so a new flow they pass is one filterlog line and lines per minute
       # tracks flows per minute. It is a floor, not a count: traffic inside a
       # tenant's own Tailscale tunnel, or through their exit node, is one flow
@@ -861,7 +862,7 @@ groups:
               editorMode: code
               queryType: instant
               expr: |
-                sum(count_over_time({job="filterlog", iface=~"vtnet(2|5)", action="pass"} [1m]))
+                sum(count_over_time({job="filterlog", iface=~"vtnet(2|5|6)", action="pass"} [1m]))
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}
@@ -928,7 +929,7 @@ groups:
       # for: 0m.
       #
       # Only guests on the tenant and lease bridges count: the join selects
-      # fleet_pve_guest_nic_info on its bridge label, bridge=~"vmbr(2|5)".
+      # fleet_pve_guest_nic_info on its bridge label, bridge=~"vmbr(2|5|6)".
       # Without that the firewall VM's own taps are included, and any large
       # download on the LAN pages. If a bridge is renamed or a segment moves,
       # change the matcher, and the same one on the Egress per Guest panel and
@@ -958,7 +959,7 @@ groups:
               expr: |
                 sum by (host, guest, nic) (
                   rate(node_network_receive_bytes_total{device=~"tap[0-9]+i[0-9]+"}[15m])
-                  * on (host, device) group_left (guest, nic) fleet_pve_guest_nic_info{bridge=~"vmbr(2|5)"}
+                  * on (host, device) group_left (guest, nic) fleet_pve_guest_nic_info{bridge=~"vmbr(2|5|6)"}
                 )
           - refId: B
             datasourceUid: __expr__
@@ -1138,7 +1139,7 @@ groups:
               expr: |
                 max by (guest) (time() - fleet_lease_netlog_last_success_timestamp_seconds)
                 and on (guest)
-                count by (guest) (node_network_receive_bytes_total{device=~"tap[0-9]+i[0-9]+"} * on (host, device) group_left (guest) fleet_pve_guest_nic_info{bridge="vmbr5"})
+                count by (guest) (node_network_receive_bytes_total{device=~"tap[0-9]+i[0-9]+"} * on (host, device) group_left (guest) fleet_pve_guest_nic_info{bridge=~"vmbr(5|6)"})
           - refId: B
             datasourceUid: __expr__
             model: {refId: B, type: reduce, expression: A, reducer: last}

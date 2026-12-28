@@ -34,7 +34,9 @@ echo "# changed upstream" >> "$SRC/bin/lib/common.sh"
 "$SRC/install.sh" --check >/tmp/o 2>&1
 ck '[[ $? -ne 0 ]]' "--check detects a stale deployment after a source change"
 ck 'grep -q "DEPLOYED COPY IS STALE" /tmp/o' "  ...and says exactly that"
-ck 'grep -q "sudo ./install.sh" /tmp/o' "  ...and gives the command to fix it"
+ck 'grep -q "sudo ./install.sh --secrets aws" /tmp/o' "  ...and gives the command to fix it, with the backend it was installed with"
+"$SRC/install.sh" --check --secrets file >/tmp/o 2>&1
+ck 'grep -q "sudo ./install.sh --secrets file" /tmp/o' "  ...unless --secrets says otherwise"
 
 # the same divergence must also surface automatically on every real command,
 # not just when someone remembers to run --check. check_deployment_freshness
@@ -77,6 +79,13 @@ ck 'grep -q "edited by hand" /tmp/o' "--check notices files edited directly unde
 # second install should not rebuild the image
 "$SRC/install.sh" --secrets aws >/tmp/o 2>&1
 ck 'grep -q "unchanged, keeping" /tmp/o' "reinstall skips the image build when the Dockerfile is unchanged"
+
+# --skip-build must not record a Dockerfile the image was not built from
+echo "# new Dockerfile" >> "$SRC/docker/Dockerfile"
+"$SRC/install.sh" --secrets aws --skip-build >/tmp/o 2>&1
+ck 'grep -q "skipped (--skip-build)" /tmp/o' "--skip-build skips the image"
+"$SRC/install.sh" --secrets aws >/tmp/o 2>&1
+ck 'grep -q "^building " /tmp/o' "  ...and the next install still rebuilds it for the changed Dockerfile"
 
 # the stamp must not appear when the install did not finish
 rm -rf /tmp/opt /tmp/etc; rm -f "$WORK/bin/systemctl"

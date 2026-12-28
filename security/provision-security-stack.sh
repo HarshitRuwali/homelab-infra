@@ -83,9 +83,17 @@ done
 # everything out, and the script printed a green "RAM fits: 0 MB" and exited 0
 # having created nothing. A staged rollout is where a typo is most likely, and
 # exit 0 is the wrong answer to one.
+is_guest() {
+  local g
+  for g in "${GUESTS[@]}"; do [[ "${g%%:*}" == "$1" ]] && return 0; done
+  return 1
+}
 if [[ -n "$ONLY" ]]; then
-  for _n in ${ONLY//,/ }; do
-    printf '%s\n' "${GUESTS[@]}" | cut -d: -f1 | grep -Fqx -- "$_n" \
+  # Split on commas only: selected() compares the names as written, so a blank
+  # or an empty element must be refused here too.
+  mapfile -t -d, _only < <(printf '%s' "$ONLY")
+  for _n in "${_only[@]}"; do
+    is_guest "$_n" \
       || { echo "--only: no such guest '$_n'. Known: $(printf '%s\n' "${GUESTS[@]}" | cut -d: -f1 | tr '\n' ' ')" >&2; exit 2; }
   done
 fi

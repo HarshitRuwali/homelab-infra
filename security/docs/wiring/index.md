@@ -91,7 +91,7 @@ collector configuration.
 Suricata runs on the firewall, not on a guest, so it ships by syslog rather
 than by Alloy.
 
-**Interfaces.** It watches `vtnet1` to `vtnet5`:
+**Interfaces.** It watches `vtnet1` to `vtnet6`:
 
 | Interface | Segment |
 |---|---|
@@ -100,6 +100,7 @@ than by Alloy.
 | `vtnet3` | DMZ |
 | `vtnet4` | LAB |
 | `vtnet5` | lease: the leased VMs, 10.10.90.0/24 |
+| `vtnet6` | share: leased VMs that several people use in turns, 10.10.100.0/24 |
 
 Every EVE event names the interface that saw it in its `in_iface` field, which
 is how Grafana tells the work segment from the lease segment.
@@ -107,7 +108,7 @@ is how Grafana tells the work segment from the lease segment.
 **What reaches Loki.** The syslog output carries **alerts only**
 (`"event_type":"alert"`). TLS and QUIC server names, HTTP hosts and the rest of
 EVE's metadata are kept in the firewall's local `/var/log/suricata/eve.json`.
-For the lease interface only, [leaseflows](#leaseflows) reads the names from that
+For the two lease interfaces only, [leaseflows](#leaseflows) reads the names from that
 file and sends them to Loki. For another segment, read the file on the firewall.
 
 On OPNsense: **Services > Intrusion Detection > Administration**, enable
@@ -221,7 +222,7 @@ section 2. The hypervisor adds one more stream of its own.
 | `job` | From | What it holds | Other labels |
 |---|---|---|---|
 | `suricata` | firewall | EVE alerts, alerts only (section 2) | |
-| `filterlog` | firewall | pf's filter log: one CSV line per new flow that a logging pass rule lets through on `vtnet2` and `vtnet5`, and per block | `iface` (`vtnet0` to `vtnet5`), `action` (`pass` or `block`) |
+| `filterlog` | firewall | pf's filter log: one CSV line per new flow that a logging pass rule lets through on `vtnet2`, `vtnet5` and `vtnet6`, and per block | `iface` (`vtnet0` to `vtnet6`), `action` (`pass` or `block`) |
 | `unbound` | firewall | the resolver's query and reply lines, plain DNS on port 53 only | |
 | `pfstats` | firewall | one logfmt line a minute: state table, limit hits, banned sources, interface counters | |
 | `leaseflow` | firewall | JSON lines for the leased VMs: bytes per destination, site names, and one run line a minute ([leaseflows](#leaseflows)) | |
@@ -234,7 +235,7 @@ them, and anything else the firewall sends as `job="firewall-other"`.
 
 ### filterlog
 
-A new flow of `vtnet2` or `vtnet5` that one of their pass rules lets through is
+A new flow of `vtnet2`, `vtnet5` or `vtnet6` that one of their pass rules lets through is
 logged, because those rules have logging on, and blocks are logged. The source
 address in a line identifies the VM, since the log is written before NAT. Some
 of the volume is not kept,
@@ -279,7 +280,7 @@ to syslog with the pf state table and a set of counters per interface:
 states=392 states_max=405300 state_limit_hits=0 src_limit_hits=0 src_nodes=2 banned=0 load1=0.99 mem_free_mb=451 vtnet0_ipkts=... vtnet0_opkts=... vtnet0_ibytes=... vtnet0_obytes=... vtnet0_idrop=...
 ```
 
-and the same five for `vtnet1` to `vtnet5`. The counters are cumulative since
+and the same five for `vtnet1` to `vtnet6`. The counters are cumulative since
 boot. `banned` is the number of sources in the `virusprot` table: a source that
 exceeds its connection-rate limit is banned for up to an hour.
 
@@ -347,8 +348,8 @@ With the producer gone, `Firewall Stats Stopped` fires after about 10 minutes.
 ### leaseflows
 
 The filter log says a leased VM opened a connection. `leaseflows.py` adds how
-much data went each way and the site name, for the lease interface (`vtnet5`)
-only. Every minute it reads what was appended to two files the firewall already
+much data went each way and the site name, for the lease interfaces (`vtnet5` and
+`vtnet6`) only. Every minute it reads what was appended to two files the firewall already
 writes, the NetFlow records in `/var/log/flowd.log` and Suricata's `eve.json`,
 and logs JSON lines as the syslog program `leaseflow`:
 

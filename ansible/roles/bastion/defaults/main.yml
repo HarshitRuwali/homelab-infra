@@ -143,3 +143,8 @@ bastion_firewall_confirm_timeout: 60
 # The admin user's ~/.ssh/config maps every fleet host to the key of its group.
 # The groups are the inventory's admin_keys_* groups (inventory/group_vars/all/fleet-access.yml).
 bastion_ssh_config: "{{ bastion_admin_home }}/.ssh/config"
+# How long ssh keeps a connection to a fleet host open after its last session, so the
+# next command to that host reuses it (ControlMaster/ControlPersist, socket ~/.ssh/cm-*).
+# A new connection costs about a second over the tailnet; a reused one about 0.15 s.
+# Empty turns it off. A value ssh accepts for ControlPersist: seconds, or 5m, 1h.
+bastion_ssh_control_persist: "5m"

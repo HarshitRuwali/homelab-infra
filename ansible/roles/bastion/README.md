@@ -24,7 +24,7 @@ key group.
 | `packages` | Installs `git`, `nftables`, `pipx` and a few helpers from Debian, removes Debian's older `ansible-core`, installs `ansible-core` `bastion_ansible_core_version` system-wide with `pipx install --global` into `/usr/local/bin` (only when that version is not already there), then the collections in `ansible/requirements.yml` for that user (`ansible-galaxy` skips what is installed). |
 | `access` | Authorizes the owner keys (a list, empty until the FIDO2 keys exist) and the bootstrap key. Refuses to remove the bootstrap key while the owner list is empty. |
 | `routes` | A netplan drop-in with the resolvers (DHCP-provided DNS off, `bastion_dns_servers` set, the same list the firewall allows) and a route per inside subnet via OPNsense's home-LAN address, checked with `netplan generate` and undone if rejected, then `netplan apply`. |
-| `ssh_config` | The admin user's `~/.ssh/config`: one `Host` block per fleet host, matching its name and its `ansible_host`, with `HostName` set to the address the bastion uses (`bastion_ssh_address`, else `ansible_host`), the key of its group (`~/.ssh/fleet-<group>`) and its user. |
+| `ssh_config` | The admin user's `~/.ssh/config`: one `Host` block per fleet host, matching its name and its `ansible_host`, with `HostName` set to the address the bastion uses (`bastion_ssh_address`, else `ansible_host`), the key of its group (`~/.ssh/fleet-<group>`) and its user, and one shared connection per host (`bastion_ssh_control_persist`). |
 | `firewall` | The nftables ruleset in its own table, loaded with a timed revert (below). |
 
 ### The firewall and its timed revert
@@ -113,6 +113,7 @@ default) is the address the bastion uses for it when that is not its
 | `bastion_firewall_revert_minutes` | `3` | |
 | `bastion_firewall_confirm_timeout` | `60` | seconds to wait for the new connection; keep below the revert time |
 | `bastion_ssh_config` | `<home>/.ssh/config` | |
+| `bastion_ssh_control_persist` | `5m` | every fleet `Host` block shares one connection per host, kept this long after its last session (`ControlMaster auto`, socket `~/.ssh/cm-%C`); empty turns it off. `ssh -O exit <host>` closes one, for example after a key or firewall change |
 
 The Tailscale tag and auth key are in `inventory/group_vars/bastions/main.yml`:
 the tag is `tag:bastion`, and the key is read from the `BASTION_TS_AUTHKEY`

@@ -1,0 +1,38 @@
+# Managed by ansible/roles/lease_history. Do not edit by hand.
+# Copies the records of the GPU lease portal from Loki into PostgreSQL (see lease-history.timer).
+[Unit]
+Description=lease-history: who leased the GPU and when, into PostgreSQL
+After=network-online.target loki.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ lease_history_home }}/venv/bin/python {{ lease_history_home }}/lease-history.py \
+  --loki {{ lease_history_loki_url }} \
+  --portal {{ lease_history_portal_selector | quote }} \
+  --host {{ lease_history_host_selector | quote }} \
+  --first-days {{ lease_history_first_days }} \
+  --db-host {{ lease_history_db_address }} \
+  --db-port {{ lease_history_db_port }} \
+  --db-name {{ lease_history_db_name }} \
+  --db-user {{ lease_history_db_writer }} \
+  --password-file {{ lease_history_secret_dir }}/writer.password \
+  --textfile {{ lease_history_textfile }}
+
+# Root only so it can read the root-only password file and write the root-owned
+# textfile directory. No capability is kept.
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths={{ lease_history_textfile | dirname }}
+MemoryMax=192M
+TimeoutStartSec=4min

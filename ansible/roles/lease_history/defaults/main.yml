@@ -1,0 +1,42 @@
+---
+# Who leased the GPU, when, and who logged in: records for good in PostgreSQL.
+#
+# The lease portal is reachable from the internet, so it gets no password for this
+# database and no route to it. It writes records to its journal, Alloy ships them to
+# Loki, and lease-history on the central host copies them from there every few
+# minutes. Loki keeps 30 days; this keeps everything until a person is deleted.
+#
+# Runs on the `central` group and delegates the database setup to the PostgreSQL
+# host, like roles/network_history. Off until lease_history_enabled is set.
+lease_history_enabled: false
+
+# Loki stream selectors: the portal's journal, and that of the Proxmox host, which
+# notes the SSH logins of a lease when it ends.
+lease_history_portal_selector: '{unit="gpu-lease-portal.service"}'
+lease_history_host_selector: '{host="t7920", job="systemd-journal"}'
+lease_history_loki_url: http://127.0.0.1:3100
+# How far back the first run reads: a little less than Loki keeps.
+lease_history_first_days: 29
+
+# --- PostgreSQL ------------------------------------------------------------------
+lease_history_db_host: memory
+lease_history_db_address: "{{ (hostvars[lease_history_db_host].ansible_host | default(lease_history_db_host)) if lease_history_db_host in hostvars else lease_history_db_host }}"
+lease_history_db_port: 5432
+lease_history_db_name: lease_history
+lease_history_db_writer: lease_history_writer
+lease_history_db_reader: lease_history_reader
+lease_history_db_container: postgres
+lease_history_db_superuser: jarvis
+lease_history_db_admin_database: postgres
+# Passwords are generated here on the first run, root-only. Never in git.
+lease_history_secret_dir: /etc/lease-history
+
+# --- Collector -------------------------------------------------------------------
+lease_history_home: /opt/lease-history
+lease_history_pg8000: pg8000==1.31.6
+lease_history_interval: 5min
+lease_history_textfile: "{{ alloy_textfile_dir }}/lease-history.prom"
+
+# --- Grafana ---------------------------------------------------------------------
+lease_history_grafana_provisioning_dir: /etc/grafana/provisioning/datasources
+lease_history_grafana_group: grafana

@@ -73,6 +73,8 @@ check 'grep -q "canary" "$T/out.log"' "  ...and says why"
 
 echo
 echo "== install-canaries =="
+run_backup --dry-run install-canaries
+check '[[ $? -eq 0 && ! -e "$HDD/immich/.s3-backup-canary" ]]' "a dry run writes no canary"
 run_backup install-canaries
 check '[[ -f "$HDD/immich/.s3-backup-canary" ]]'   "canary written to the Immich root"
 check '[[ -f "$HDD/nextcloud/data/.s3-backup-canary" ]]' "canary written to the Nextcloud data root"
@@ -115,6 +117,7 @@ check '[[ "$(cat "$FAKE_DOCKER_STATE/lsd-calls")" == "1" ]]' \
       "  ...AccessDenied is not a propagation delay, so it is not retried"
 check 'grep -q "Access Denied" "$T/out.log"' \
       "  ...and shows the actual rclone error, not just a generic message"
+check 'grep -q "rclone exit 1)" "$T/out.log"' "  ...and rclone's own exit code"
 check 'grep -q "lack permission on this bucket" "$T/out.log"' \
       "  ...with a diagnosis specific to AccessDenied"
 
@@ -130,6 +133,7 @@ check '[[ "$(cat "$FAKE_DOCKER_STATE/lsd-calls")" == "1" ]]' \
       "SignatureDoesNotMatch (a real credential mismatch) is not retried like a propagation delay"
 check 'grep -q "secret key does not match" "$T/out.log"' \
       "  ...and is diagnosed correctly"
+check 'grep -q "delete that access key in IAM" "$T/out.log"' "  ...with a remedy that setup-aws acts on"
 unset S3_PREFLIGHT_RETRY_DELAY
 
 echo
@@ -314,16 +318,61 @@ check 'grep -q "^s3_backup_last_success_timestamp_seconds" "$M"' "last-success t
 check 'grep -q "^s3_backup_immich_remote_bytes 567890123" "$M"' "mirror size recorded from rclone"
 
 echo
+echo "== an unreadable mirror is not an empty one =="
+FAKE_SIZE_FAIL=1 run_backup run
+check '[[ $? -eq 0 ]]' "a failed rclone size does not fail the backup"
+check '! grep -q "^s3_backup_immich_remote" "$M"' "  ...and the mirror size is left out, not reported as 0"
+check 'grep -q "could not read the size" "$T/out.log"' "  ...with a warning"
+CONFIG_FILE="$T/backup.env" FAKE_SIZE_FAIL=1 "$REPO/bin/s3-backup-status" >"$T/st.log" 2>&1
+check 'grep -q "size unknown" "$T/st.log"' "s3-backup-status says the size is unknown"
+
+echo
 echo "== failure path =="
 rm -f "$M"
 FAKE_IMAGE_MISSING=1 run_backup run
 check '[[ $? -ne 0 ]]' "run fails when the runner image is missing"
+check 'grep -q "^s3_backup_success 0" "$M"' "  ...and the metrics say so"
+check '! grep -q "^s3_backup_last_success" "$M"' "  ...with no last success, as there never was one"
+check '! grep -q "^s3_backup_immich_remote" "$M"' "  ...and no mirror size, which this run never read"
+CONFIG_FILE="$T/backup.env" "$REPO/bin/s3-backup-status" >"$T/st.log" 2>&1
+check 'grep -q "WARNING: no successful backup on record" "$T/st.log"' "s3-backup-status warns that no run ever succeeded"
+
+old_success=$(( $(date +%s) - 200000 ))
+echo "s3_backup_last_success_timestamp_seconds $old_success" > "$M"
+FAKE_IMAGE_MISSING=1 run_backup run
+check_eq "$(awk '/^s3_backup_last_success_timestamp_seconds /{print $2}' "$M")" "$old_success" \
+      "a failed run keeps the time of the last successful one"
+CONFIG_FILE="$T/backup.env" "$REPO/bin/s3-backup-status" >"$T/st.log" 2>&1
+check 'grep -q "no successful backup in over 48 hours" "$T/st.log"' "  ...so status still warns that the backup is old"
 
 echo
-echo "== dry run writes nothing new =="
+echo "== dry run changes nothing =="
 rm -rf "$T/staging"/*; : > "$FAKE_DOCKER_LOG"
+touch "$T/staging/immich-db-1.sql" "$T/staging/immich-db-2.sql" "$T/staging/immich-db-3.sql"
+snap() { ( cd "$T" && find staging metrics -type f -printf '%p %s %T@\n' | sort ); }
+before="$(snap)"
+HEALTHCHECK_BIN="$T/bin/curl"; printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/curl.log" > "$HEALTHCHECK_BIN"; chmod +x "$HEALTHCHECK_BIN"
+{ cat "$T/backup.env"; echo 'HEALTHCHECK_URL="http://healthcheck.invalid/x"'; } > "$T/hc.env"; chmod 600 "$T/hc.env"
+"$BK" --config "$T/hc.env" --dry-run run >"$T/out.log" 2>&1
+check '[[ $? -eq 0 ]]' "a dry run exits 0"
+check 'grep -E "restic .*backup " "$FAKE_DOCKER_LOG" | grep -q -- "--dry-run"' "--dry-run reaches restic backup"
+check 'grep -E "rclone .*sync " "$FAKE_DOCKER_LOG" | grep -q -- "--dry-run"' "  ...and rclone sync"
+check 'grep -E "restic .*forget " "$FAKE_DOCKER_LOG" | grep -q -- "--dry-run"' "  ...and restic forget"
+check '! grep -q "maintenance:mode" "$FAKE_DOCKER_LOG"' "Nextcloud maintenance mode is not touched"
+check '! grep -qE "pg_dumpall|mysqldump" "$FAKE_DOCKER_LOG"' "no database is dumped"
+check_eq "$(snap)" "$before" "no dump is written or pruned, and the metrics stay as they were"
+check '[[ ! -e "$T/curl.log" ]]' "no healthcheck ping is sent"
+mv "$FAKE_DOCKER_STATE/repo" "$T/repo.keep"; : > "$FAKE_DOCKER_LOG"
 run_backup --dry-run run
-check 'grep -q -- "--dry-run" "$FAKE_DOCKER_LOG"' "--dry-run was propagated to restic and rclone"
+check '[[ $? -eq 0 && ! -e "$FAKE_DOCKER_STATE/repo" ]]' "with no repository yet, a dry run does not create one"
+check '! grep -qE "restic (init|backup|forget)" "$FAKE_DOCKER_LOG"' "  ...and describes the restic steps instead of running them"
+mv "$T/repo.keep" "$FAKE_DOCKER_STATE/repo"
+FAKE_RESTIC_WRONG_PASSWORD=1 run_backup --dry-run run
+check '[[ $? -ne 0 ]]' "a dry run fails when the repository cannot be opened"
+check 'grep -q "restic exit 12" "$T/out.log" && grep -q "wrong password" "$T/out.log"' "  ...and says why"
+"$BK" --config "$T/hc.env" run >"$T/out.log" 2>&1
+check '[[ -s "$T/curl.log" ]]' "a real run does send the ping (the check above can fail)"
+rm -f "$HEALTHCHECK_BIN"
 
 echo
 echo "== locking =="
@@ -380,8 +429,18 @@ check '[[ $? -eq 0 ]]' "a legacy .sql.gz snapshot still restores"
 check 'grep -qE "gunzip -c .*immich-db-.*\.sql\.gz" "$T/rst.log"' "  ...and the printed load command uses gunzip"
 
 rst db nextcloud
-check 'grep -q "DROP DATABASE IF EXISTS nextcloud" "$T/rst.log"' \
+check 'grep -q "DROP DATABASE IF EXISTS" "$T/rst.log"' \
       "db nextcloud prints an engine-appropriate load procedure"
+# Run the printed container commands with a stub mysql, as each image sets its env.
+mkdir -p "$T/mysqlbin"; printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$T/mysqlbin/mysql"; chmod +x "$T/mysqlbin/mysql"
+sed -n "s/.*sh -c '\(.*\)'\$/\1/p" "$T/rst.log" > "$T/load.sh"
+check_eq "$(wc -l < "$T/load.sh")" 2 "  ...of two container commands"
+printed() { env -i PATH="$T/mysqlbin:$PATH" "$@" sh "$T/load.sh"; }
+check 'printed MYSQL_DATABASE=cloud-db MYSQL_ROOT_PASSWORD=pw1 | grep -F "DROP DATABASE IF EXISTS \`cloud-db\`; CREATE DATABASE \`cloud-db\`" >/dev/null' \
+      "  ...that recreate the database the dump was taken from"
+check '[[ $(printed MYSQL_ROOT_PASSWORD=pw1 | grep -cx -- "-ppw1") -eq 2 ]]' "  ...with the MySQL root password"
+check '[[ $(printed MARIADB_DATABASE=nc MARIADB_ROOT_PASSWORD=pw2 | grep -cx -- "-ppw2") -eq 2 ]]' "  ...or the MariaDB one"
+check 'printed MARIADB_DATABASE=nc MARIADB_ROOT_PASSWORD=pw2 | grep -F "CREATE DATABASE \`nc\`" >/dev/null' "  ...and MariaDB's database name"
 
 echo
 echo "== a corrupt or truncated dump is caught, not handed back as good =="
@@ -530,11 +589,36 @@ check_eq "$(cat "$FAKE_DOCKER_STATE/runner-key" 2>/dev/null)" AKIAOPERATIONAL \
 echo
 echo "== the fetched password never persists =="
 check '[[ ! -e "$RTDIR/restic-password" ]]' "tmpfs password file removed when the run ended"
-check '[[ ! -d "$RTDIR" ]]'                 "tmpfs secret directory removed too"
+check '! compgen -G "$RTDIR*" >/dev/null'  "tmpfs secret directory removed too"
 check '! grep -q "s3cr3t-from-asm" "$T/out.log"'          "password never appears in the run log"
 check '! grep -q "s3cr3t-from-asm" "$FAKE_DOCKER_LOG"'    "password never appears in a docker argument"
 check '! grep -q "operational-secret" "$FAKE_DOCKER_LOG"' "S3 secret key never appears in a docker argument"
 check '! grep -q "bootstrap-secret" "$FAKE_DOCKER_LOG"'   "bootstrap secret never appears in a docker argument"
+
+echo
+echo "== commands running side by side do not remove each other's password =="
+FAKE_PW_PROBE="CONFIG_FILE='$T/asm.env' '$REPO/bin/s3-backup-status'" asm run
+check '[[ $? -eq 0 ]]' "a backup succeeds while s3-backup-status runs"
+check_eq "$(cat "$FAKE_DOCKER_STATE/pw-during-backup" 2>/dev/null)" present \
+      "  ...and its password file is still there after status has finished"
+check '! compgen -G "$RTDIR*" >/dev/null' "  ...and both are gone at the end"
+# A command killed with SIGKILL runs no trap; the next one clears its directory,
+# but not that of a command still running.
+sleep 0 & dead=$!; wait "$dead"
+mkdir -m 700 "$RTDIR.$dead.aaaaaa" "$RTDIR.$$.bbbbbb"
+echo old | tee "$RTDIR.$dead.aaaaaa/restic-password" > "$RTDIR.$$.bbbbbb/restic-password"
+asm snapshots
+check '[[ ! -e "$RTDIR.$dead.aaaaaa" ]]' "the password a killed command left behind is removed"
+check '[[ -s "$RTDIR.$$.bbbbbb/restic-password" ]]' "  ...but not the one of a running command"
+rm -rf "$RTDIR.$$.bbbbbb"
+# Under systemd: the directory the unit was given, whatever else is running.
+sed "s|^RUNTIME_SECRET_DIR=.*|RUNTIME_SECRET_DIR=\"/run/s3-backup\"|" "$T/asm.env" > "$T/unit.env"; chmod 600 "$T/unit.env"
+: > "$FAKE_DOCKER_LOG"
+RUNTIME_DIRECTORY=/run/s3-backup-unit-test "$BK" --config "$T/unit.env" run >"$T/out.log" 2>&1
+check 'grep -q -- "-v /run/s3-backup-unit-test/restic-password:" "$FAKE_DOCKER_LOG"' \
+      "a systemd unit uses its own RuntimeDirectory"
+check '[[ "$(sed -n "s/^RuntimeDirectory=//p" "$REPO"/systemd/*.service | sort | uniq -d)" == "" ]]' \
+      "  ...and no two units share one, which either would delete on stopping"
 
 echo
 echo "== plain-text secret is taken as the password =="
@@ -685,6 +769,38 @@ check 'grep -q "already exists" "$T/setup2.log"' "reports existing resources ins
 check 'grep -q "reusing the restic password" "$T/setup2.log"' "reuses the stored restic password"
 check '[[ $(grep -c "^create-secret$" "$FAKE_DOCKER_STATE/secret-writes") -eq 1 ]]' \
       "secret was never re-created"
+S3USER=s3-backup-homelab
+minted() { grep -c "^create-access-key $S3USER$" "$FAKE_DOCKER_STATE/iam-calls"; }
+stored_key() { grep -oE 'AKIAFAKEKEY[0-9]+' "$FAKE_DOCKER_STATE/secret"; }
+check_eq "$(minted)" 1 "no second S3 key was minted"
+check_eq "$(stored_key)" "$(cat "$FAKE_DOCKER_STATE/keys-$S3USER")" "the secret still holds the S3 key pair"
+
+# With credentials from ~/.aws there is no admin key in the environment at all.
+HOME=/root SUDO_USER=testadmin "$SETUP" --bucket b1 --region ap-south-1 --config "$CFG" --apply >"$T/setup2.log" 2>&1
+check '[[ $? -eq 0 ]]' "a re-run with profile credentials exits 0"
+check_eq "$(minted)" 1 "  ...and mints no key either"
+
+# Rotation as documented: the key is deleted in IAM, then setup is run again.
+: > "$FAKE_DOCKER_STATE/keys-$S3USER"
+admin --config "$CFG" --apply >"$T/setup2.log" 2>&1
+check_eq "$(minted)" 2 "a stored key that was deleted in IAM is replaced"
+check_eq "$(stored_key)" "$(cat "$FAKE_DOCKER_STATE/keys-$S3USER")" "  ...and the new one is stored"
+check 'grep -q "\"restic_password\":\"..*\"" "$FAKE_DOCKER_STATE/secret"' "  ...next to the restic password"
+
+echo
+echo "== the same with SECRETS_BACKEND=file =="
+rm -rf "$FAKE_DOCKER_STATE"; mkdir -p "$FAKE_DOCKER_STATE"
+sed -e 's|^SECRETS_BACKEND=.*|SECRETS_BACKEND="file"|' -e 's|^\(AWS_[A-Z_]*KEY[A-Z_]*\)=.*|\1=""|' "$T/setup.env.orig" > "$CFG"
+touch "$FAKE_DOCKER_STATE/user-$S3USER"      # the user exists, but no key was ever stored
+admin --bucket b1 --region ap-south-1 --config "$CFG" --apply >"$T/setup2.log" 2>&1
+check '[[ $? -eq 0 ]]' "apply exits 0 for a user that already exists"
+check_eq "$(minted)" 1 "  ...and mints the key the config lacks"
+check 'grep -q "^AWS_ACCESS_KEY_ID=\"$(cat "$FAKE_DOCKER_STATE/keys-$S3USER")\"" "$CFG"' "  ...and writes it to the config"
+cp "$CFG" "$T/setup.env.file"
+admin --config "$CFG" --apply >"$T/setup2.log" 2>&1
+HOME=/root SUDO_USER=testadmin "$SETUP" --config "$CFG" --apply >>"$T/setup2.log" 2>&1
+check_eq "$(minted)" 1 "re-running with either kind of admin credentials mints nothing"
+check 'diff -q "$CFG" "$T/setup.env.file" >/dev/null' "  ...and leaves the config as it was"
 
 echo
 echo "== EXTRA_BACKUP_PATHS =="

@@ -113,7 +113,7 @@ def _vector_from(emb: Any) -> list[float] | None:
     return None
 
 
-def _parse_embeddings(data: Any) -> list[list[float] | None]:
+def parse_embeddings(data: Any) -> list[list[float] | None]:
     """Parse bge-large / llama.cpp / OpenAI style embed responses into one vector per input."""
     if isinstance(data, list) and data and isinstance(data[0], dict):
         items = sorted(data, key=lambda item: item.get("index", 0))
@@ -148,7 +148,7 @@ async def _embed_many(texts: list[str]) -> list[list[float]]:
         except httpx.RequestError as exc:
             raise HTTPException(status_code=502, detail=f"Cannot reach AI VM: {exc}")
 
-        parsed = _parse_embeddings(resp.json())
+        parsed = parse_embeddings(resp.json())
         if len(parsed) != len(group) or not all(parsed):
             raise HTTPException(status_code=502, detail="Empty vector returned by embed model")
         for vector in parsed:

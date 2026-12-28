@@ -40,7 +40,9 @@ host.
   --apply        make the changes (install only)
   --force        with --apply: replace guarded files (a memory compose file)
                  that differ on the host; review the dry run first
-  MODULE_ARGS    passed to the module's installer, e.g. -- --secrets aws
+  MODULE_ARGS    passed to the module's installer, e.g. -- --secrets aws, or to
+                 ansible-playbook for ansible and the monitoring collector,
+                 e.g. -- --tags x. Refused for a module that takes none.
 
 vault-viewer is handed to vault-viewer/deploy.sh when the checkout has it
 (except for HOST local). Exit status: 0 ok, 1 a check or step failed, 2 usage error.
@@ -100,7 +102,7 @@ spec() {
     s3-backup)
       SETUP="s3-backup/docs/setup.md"
       NEEDS="cmd:docker cmd:flock=util-linux"
-      DRY='bash ./install.sh --check || true'
+      DRY='bash ./install.sh --check "$@" || true'
       APPLY='bash ./install.sh "$@"'
       STATUS="systemctl list-timers 's3-backup*' --no-pager"
       WHERE="the server with the backup HDD (copies itself to /opt/s3-backup); args: [--secrets file|aws]" ;;
@@ -134,14 +136,14 @@ spec() {
         central)
           SHIP="monitoring"; KEEP=".env"; SETUP="monitoring/docs/getting-started/install.md"
           NEEDS='cmd:apt-get cmd:systemctl file:$DEST/.env'
-          DRY='echo "no dry run in the module; --apply runs: scripts/lxc-update.sh central when Prometheus is installed, else scripts/lxc-install.sh central"'
+          DRY='echo "no dry run in the module; --apply runs: scripts/lxc-update.sh central when Prometheus is installed, else scripts/lxc-install.sh central${*:+ (with: $*)}"'
           APPLY='if command -v prometheus >/dev/null 2>&1; then bash scripts/lxc-update.sh central "$@"; else bash scripts/lxc-install.sh central "$@"; fi'
           STATUS='systemctl is-active prometheus loki grafana-server alloy nginx'
           WHERE="central: the monitoring LXC (runs in place from DEST, .env stays)" ;;
         collector)
           RUNAS=controller; SHIP="ansible"; SETUP="ansible/README.md"
-          DRY='ansible-playbook playbooks/onboard.yml --limit "$HOST" --check --diff'
-          APPLY='ansible-playbook playbooks/onboard.yml --limit "$HOST"'
+          DRY='ansible-playbook playbooks/onboard.yml --limit "$HOST" --check --diff "$@"'
+          APPLY='ansible-playbook playbooks/onboard.yml --limit "$HOST" "$@"'
           STATUS='ansible-playbook playbooks/preflight.yml --limit "$HOST"'
           WHERE="collector: from this machine with Ansible; HOST is the inventory name" ;;
         *) WHERE="central: monitoring LXC; collector: every other host, through Ansible" ;;
@@ -182,8 +184,8 @@ spec() {
       WHERE="the Proxmox host, as root (an operator CLI, not a service)" ;;
     ansible)
       RUNAS=controller; SETUP="ansible/README.md"
-      DRY='ansible-playbook playbooks/preflight.yml --limit "$HOST"'
-      APPLY='ansible-playbook playbooks/site.yml --limit "$HOST"'
+      DRY='ansible-playbook playbooks/preflight.yml --limit "$HOST" && echo "--apply runs: ansible-playbook playbooks/site.yml --limit $HOST${*:+ $*}"'
+      APPLY='ansible-playbook playbooks/site.yml --limit "$HOST" "$@"'
       STATUS='ansible-playbook playbooks/preflight.yml --limit "$HOST"'
       WHERE="this machine (the controller); HOST is the inventory name; --apply runs site.yml for it" ;;
     *) return 1 ;;
@@ -247,6 +249,8 @@ fi
 [ "$APPLY_MODE" -eq 0 ] || [ "$CMD" = install ] || die_usage "--apply only applies to install"
 [ "$FORCE" -eq 0 ] || [ "$APPLY_MODE" -eq 1 ] || die_usage "--force only applies with --apply"
 [ "${#MODULE_ARGS[@]}" -eq 0 ] || [ "$CMD" = install ] || die_usage "MODULE_ARGS only apply to install"
+[ "${#MODULE_ARGS[@]}" -eq 0 ] || [[ "$APPLY" == *'"$@"'* ]] \
+  || die_usage "the installer of $MODULE${ROLE:+ ($ROLE)} takes no MODULE_ARGS: ${MODULE_ARGS[*]}"
 [ -z "$DEST_ARG" ] || DEST="$DEST_ARG"
 for p in $SHIP; do [ -e "$ROOT/$p" ] || { echo "homelab.sh: $ROOT/$p is missing from this checkout" >&2; exit 1; }; done
 

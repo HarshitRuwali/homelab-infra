@@ -82,7 +82,7 @@ headings() { awk '/^ *```/ { f = !f; next } !f && /^#{1,6} / { sub(/^#+ +/, "");
 slug() { tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_ -]//g; s/^ +| +$//g; s/ /-/g'; }
 
 mapfile -t PARSER_FLAGS < <(grep -oP '^\s+(?:-h\|)?\K--[a-z][a-z0-9-]*(?=\))' "$SCRIPT" | sort -u)
-mapfile -t SUBCMDS < <(grep -oP '^\s+\Kimages\|[a-z|]+(?=\) ;;)' "$SCRIPT" | tr '|' '\n')
+mapfile -t SUBCMDS < <(grep -oP '^\s+\Kimages\|[a-z|-]+(?=\) ;;)' "$SCRIPT" | tr '|' '\n')
 mapfile -t CONF_VARS < <(sed -nE 's/^([A-Z][A-Z0-9_]*)="\$\{\1:-.*$/\1/p' "$SCRIPT")
 (( ${#PARSER_FLAGS[@]} > 10 )) || { echo "could not read the parser's flags from $SCRIPT"; exit 1; }
 (( ${#SUBCMDS[@]} >= 7 ))      || { echo "could not read the subcommands from $SCRIPT"; exit 1; }
