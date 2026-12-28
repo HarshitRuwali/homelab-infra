@@ -287,9 +287,8 @@ for m in METRIC.findall(src):
         needed.setdefault(m, set()).add("net-history.py")
 check(len(needed) > 40, "expected to find the dashboard metrics, found %d" % len(needed))
 for m, where in sorted(needed.items()):
-    if m in ("fleet_pve_guest_nic_info",) or True:
-        check(covered(m, {"device": "tailscale0", "host": "t7920", "interface": "WAN"}) or covered(m, {"device": "tap100i0", "host": "t7920"}),
-              "no federation selector matches %s (used by %s)" % (m, sorted(where)[0]))
+    check(covered(m, {"device": "tailscale0", "host": "t7920", "interface": "WAN"}) or covered(m, {"device": "tap100i0", "host": "t7920"}),
+          "no federation selector matches %s (used by %s)" % (m, sorted(where)[0]))
 # narrowing: the node_network selectors keep only what the dashboards use
 for dev, host, keep in [("tailscale0", "ubuntu-dev", True), ("tap100i0", "t7920", True), ("veth101i0", "t7920", True),
                         ("nic1", "t7920", True), ("nic1", "rpi5", False), ("eno1", "t7920", False), ("lo", "rpi5", False),
