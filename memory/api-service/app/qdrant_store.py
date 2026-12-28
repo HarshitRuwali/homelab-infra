@@ -67,12 +67,12 @@ def _unnamed_vector_params(info) -> VectorParams | None:
 
 
 async def collection_vector_dim() -> int | None:
-    """Return the live collection's vector size, or None if it is absent/unreadable."""
+    """Return the live collection's vector size, or None if it only has named vectors.
+
+    Raises when the collection is absent or cannot be read, so /health reports it.
+    """
     client = get_qdrant()
-    try:
-        info = await client.get_collection(settings.qdrant_collection)
-    except Exception:
-        return None
+    info = await client.get_collection(settings.qdrant_collection)
     params = _unnamed_vector_params(info)
     return params.size if params else None
 
@@ -129,13 +129,15 @@ async def _ensure_payload_indexes() -> None:
             logger.debug("Payload index for '%s' not created: %s", field, exc)
 
 
-async def backfill_legacy_scope() -> int:
+async def backfill_legacy_scope() -> int | None:
     """Stamp the sentinel scope onto pre-multi-agent points.
 
     Points ingested before scoping existed carry no ``agent_id`` payload key, so
     a scoped search would never match them. This additively sets
     agent_id/project on exactly those points — no vectors are touched, nothing
     is deleted, and it is a no-op on the second run.
+
+    Returns how many points it stamped, or None when they could not be counted.
     """
     client = get_qdrant()
     unscoped = Filter(
@@ -151,7 +153,7 @@ async def backfill_legacy_scope() -> int:
         ).count
     except Exception as exc:
         logger.warning("Could not count unscoped points: %s", exc)
-        return 0
+        return None
 
     if not count:
         return 0
@@ -180,6 +182,7 @@ async def ensure_collection(force: bool = False) -> None:
     global _prepared
     if _prepared and not force:
         return
+    backfilled = True
 
     client = get_qdrant()
     collections = await client.get_collections()
@@ -200,10 +203,12 @@ async def ensure_collection(force: bool = False) -> None:
         )
     else:
         await _validate_dimensions()
-        await backfill_legacy_scope()
+        backfilled = await backfill_legacy_scope() is not None
 
     await _ensure_payload_indexes()
-    _prepared = True
+    # Not done while the backfill is: scoped searches miss the unstamped points,
+    # so the next call tries again.
+    _prepared = backfilled
 
 
 __all__ = [
