@@ -46,6 +46,7 @@ ansible/tests/bastion-test.py	ansible	fast	none	python3 -I ansible/tests/bastion
 ansible/tests/central-url-test.py	ansible	fast	none	python3 -I ansible/tests/central-url-test.py
 ansible/tests/net-history-backup-test.py	ansible	fast	none	python3 -I ansible/tests/net-history-backup-test.py
 ansible/tests/fixed-bugs-properties-test.py	ansible	fast	none	python3 -I ansible/tests/fixed-bugs-properties-test.py
+ansible/tests/regressions-test.py	ansible	fast	none	python3 -I ansible/tests/regressions-test.py
 ansible/tests/fix-properties-hypothesis-test.py	ansible	fast	none	python3 ansible/tests/fix-properties-hypothesis-test.py
 aibox-model-queue/tests/test_disconnect.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_disconnect.py
 aibox-model-queue/tests/test_docs.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_docs.py
@@ -68,6 +69,7 @@ media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh
 media/tests/properties-test.py	media	fast	none	cd media/tests && python3 -I ./properties-test.py
 media/tests/walkman-test.sh	media	nightly	docker	cd media/tests && ./walkman-test.sh
 monitoring/tests/config-consistency-test.sh	monitoring	fast	none	bash monitoring/tests/config-consistency-test.sh
+monitoring/tests/grafana-env-test.sh	monitoring	fast	none	bash monitoring/tests/grafana-env-test.sh
 monitoring/tests/alert-rules-test.py	monitoring	fast	none	python3 -I monitoring/tests/alert-rules-test.py
 proxmox/tests/docs-consistency-test.sh	proxmox	fast	none	bash proxmox/tests/docs-consistency-test.sh
 proxmox/tests/lease-netlog-setup-test.sh	proxmox	fast	none	bash proxmox/tests/lease-netlog-setup-test.sh
@@ -79,6 +81,7 @@ vault-viewer/tests/test_install.sh	vault-viewer	fast	none	cd vault-viewer && ./t
 vault-viewer/tests/test_obsidian.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/test_obsidian.sh
 vault-viewer/tests/test_viewer.py	vault-viewer	fast	none	cd vault-viewer && python3 tests/test_viewer.py
 s3-backup/tests/docs-consistency-test.sh	s3-backup	fast	none	bash s3-backup/tests/docs-consistency-test.sh
+s3-backup/tests/build-test.sh	s3-backup	fast	none	bash s3-backup/tests/build-test.sh
 s3-backup/tests/smoke-test.sh	s3-backup	fast	root	REPO=$PWD/s3-backup bash s3-backup/tests/smoke-test.sh
 s3-backup/tests/deploy-test-inner.sh	s3-backup	fast	root	rm -rf /src && cp -r $PWD/s3-backup /src && bash s3-backup/tests/deploy-test-inner.sh
 s3-backup/tests/secret-parse-test.sh	s3-backup	nightly	docker	s3-backup/docker/build.sh >/dev/null && s3-backup/tests/secret-parse-test.sh

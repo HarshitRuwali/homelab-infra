@@ -57,19 +57,46 @@ _json_field() {
 # The password is written to a tmpfs so it never reaches the disk, and is
 # removed when the run ends. On tmpfs there is nothing for `shred` to overwrite;
 # the pages are freed with the file.
+#
+# Every process gets a directory of its own, because each removes its copy on
+# exit: a shared file would disappear from under a running backup as soon as
+# s3-backup-status finished. A systemd unit uses the RuntimeDirectory= systemd
+# made for it (and deletes even after SIGKILL); a command started by hand gets
+# RUNTIME_SECRET_DIR plus its pid and a random suffix, next to it rather than inside
+# it, so a unit that stops does not take the directory along. The pid lets a later
+# command remove what a killed one (SIGKILL runs no trap) left behind.
+OWN_SECRET_DIR=""
+remove_stale_secret_dirs() {
+  local d pid
+  for d in "${RUNTIME_SECRET_DIR%/}".*.??????; do
+    pid="${d#"${RUNTIME_SECRET_DIR%/}".}"; pid="${pid%.*}"
+    [[ -d "$d" && ! -L "$d" && "$pid" =~ ^[0-9]+$ && ! -d "/proc/$pid" ]] || continue
+    rm -f "$d/restic-password" 2>/dev/null || true
+    rmdir "$d" 2>/dev/null || true
+  done
+}
+
 write_runtime_password() {
   local pw="$1"
-  install -d -m 0700 "$RUNTIME_SECRET_DIR"
+  remove_stale_secret_dirs
+  if [[ -n "${RUNTIME_DIRECTORY:-}" && "$RUNTIME_SECRET_DIR" == "/run/s3-backup" ]]; then
+    OWN_SECRET_DIR="$RUNTIME_DIRECTORY"
+    install -d -m 0700 "$OWN_SECRET_DIR"
+  else
+    mkdir -p "$(dirname "$RUNTIME_SECRET_DIR")"
+    OWN_SECRET_DIR="$(mktemp -d "${RUNTIME_SECRET_DIR%/}.$$.XXXXXX")" \
+      || die "cannot create a directory next to $RUNTIME_SECRET_DIR"
+  fi
 
   local fstype
-  fstype="$(stat -f -c %T "$RUNTIME_SECRET_DIR" 2>/dev/null || echo unknown)"
+  fstype="$(stat -f -c %T "$OWN_SECRET_DIR" 2>/dev/null || echo unknown)"
   case "$fstype" in
     tmpfs|ramfs) ;;
     *) warn "RUNTIME_SECRET_DIR ($RUNTIME_SECRET_DIR) is on '$fstype', not tmpfs;" \
             "the restic password will touch the disk. Prefer a path under /run." ;;
   esac
 
-  local f="${RUNTIME_SECRET_DIR}/restic-password"
+  local f="${OWN_SECRET_DIR}/restic-password"
   # Written verbatim. restic trims trailing newlines from a password file
   # itself (verified against restic 0.17.3), so a secret stored with or
   # without one opens the same repository - while a password that legitimately
@@ -81,9 +108,9 @@ write_runtime_password() {
 }
 
 shred_runtime_secrets() {
-  [[ -n "${RUNTIME_SECRET_DIR:-}" ]] || return 0
-  rm -f "${RUNTIME_SECRET_DIR}/restic-password" 2>/dev/null || true
-  rmdir "$RUNTIME_SECRET_DIR" 2>/dev/null || true
+  [[ -n "$OWN_SECRET_DIR" ]] || return 0
+  rm -f "${OWN_SECRET_DIR}/restic-password" 2>/dev/null || true
+  rmdir "$OWN_SECRET_DIR" 2>/dev/null || true
 }
 
 secrets_from_file() {

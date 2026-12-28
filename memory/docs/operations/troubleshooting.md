@@ -28,7 +28,8 @@ curl http://localhost:8088/health | python3 -m json.tool
 ```
 
 - `postgres: "error: ..."` -- PostgreSQL connection issue
-- `qdrant: "error: ..."` -- Qdrant connection issue
+- `qdrant: "error: ..."` -- Qdrant connection issue, or the collection is missing
+  (restart the API to create it) or unreadable
 - `qdrant: "error: dimension mismatch..."` -- `VECTOR_DIM` mismatch
 
 ## Writes return 502

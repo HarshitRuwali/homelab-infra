@@ -28,11 +28,17 @@ simulation="$(apt-get --just-print dist-upgrade 2>/dev/null || true)"
   # --- pending upgrades, grouped by origin -------------------------------
   echo '# HELP apt_upgrades_pending Apt packages pending upgrade, by origin.'
   echo '# TYPE apt_upgrades_pending gauge'
+  # Inst vim [9.0] (9.1 Debian:12/stable, Debian-Security:12/stable-security [amd64])
+  # The origin is what stands between the version and the architecture. It can
+  # hold spaces ("Raspberry Pi Foundation:stable") and name several archives.
   pending="$(printf '%s\n' "${simulation}" \
-    | awk -F'[()]' '/^Inst/ { print $2 }' \
-    | awk '{ print $NF }' \
-    | sort | uniq -c \
-    | awk '{ printf "apt_upgrades_pending{origin=\"%s\"} %d\n", $2, $1 }')"
+    | awk -F'[()]' '/^Inst/ {
+        o = $2
+        sub(/ *\[[^]]*\]$/, "", o); sub(/^[^ ]+ */, "", o); gsub(/["\\]/, "", o)
+        n[o]++
+      }
+      END { for (o in n) printf "apt_upgrades_pending{origin=\"%s\"} %d\n", o, n[o] }' \
+    | sort)"
   if [ -z "${pending}" ]; then
     echo 'apt_upgrades_pending{origin=""} 0'
   else
@@ -156,7 +162,7 @@ simulation="$(apt-get --just-print dist-upgrade 2>/dev/null || true)"
 
   echo '# HELP fleet_update_metrics_duration_seconds Runtime of this exporter script.'
   echo '# TYPE fleet_update_metrics_duration_seconds gauge'
-  echo "fleet_update_metrics_duration_seconds $(awk -v s="${START}" 'BEGIN { printf "%.3f", systime() - s }')"
+  echo "fleet_update_metrics_duration_seconds $(awk -v s="${START}" -v e="$(date +%s.%N)" 'BEGIN { printf "%.3f", e - s }')"
 } > "${TMP}"
 
 # Write-then-rename: the textfile collector must never observe a partial file,

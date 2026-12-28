@@ -87,10 +87,20 @@ case "$cmd" in
       fi
     done
 
+    # FAKE_PW_PROBE: before the first restic backup, run this command, as someone
+    # using another s3-backup command during a backup would, then record whether
+    # the password file mounted into this container is still there.
+    if [[ -n "${FAKE_PW_PROBE:-}" && " $* " == *" restic backup "* ]]; then
+      pw="$(printf '%s\n' "$@" | sed -n 's|:/run/secrets/restic-password:ro$||p')"
+      ( probe="$FAKE_PW_PROBE"; unset FAKE_PW_PROBE; bash -c "$probe" ) >/dev/null 2>&1
+      [[ -s "$pw" ]] && echo present > "$STATE/pw-during-backup" || echo gone > "$STATE/pw-during-backup"
+    fi
+
     # Skip flags until the image name, then dispatch on the tool.
-    tool=""
+    tool=""; workdir=""
     while (( $# )); do
       case "$1" in
+        *:/work:ro) workdir="${1%:/work:ro}"; shift ;;
         restic|rclone|secretsmanager|sts|jq|s3api|iam) tool="$1"; shift; break ;;
         *) shift ;;
       esac
@@ -101,7 +111,8 @@ case "$cmd" in
       case "$sub" in
         describe-secret) [[ -f "$STATE/secret" ]] || exit 254; exit 0 ;;
         create-secret|put-secret-value)
-          touch "$STATE/secret"; echo "$sub" >> "$STATE/secret-writes"; exit 0 ;;
+          # Keep what was stored, so a later get-secret-value returns it.
+          cp "$workdir/secret.json" "$STATE/secret"; echo "$sub" >> "$STATE/secret-writes"; exit 0 ;;
       esac
       # Record which credentials the caller authenticated with, so the test can
       # prove the bootstrap key is used for the fetch and the operational key
@@ -112,6 +123,7 @@ case "$cmd" in
       # Assigned first: a JSON default inlined into ${VAR:-...} breaks brace
       # matching and leaks a stray '}'.
       default_payload='{"restic_password":"s3cr3t-from-asm","aws_access_key_id":"AKIAOPERATIONAL","aws_secret_access_key":"operational-secret"}'
+      [[ -s "$STATE/secret" ]] && default_payload="$(cat "$STATE/secret")"
       printf '%s' "${FAKE_SECRET_PAYLOAD:-$default_payload}"
       exit 0
     fi
@@ -141,10 +153,13 @@ case "$cmd" in
       case "$sub" in
         get-user)    [[ -f "$STATE/user-$user" ]] || exit 254 ;;
         create-user) touch "$STATE/user-$user" ;;
+        # The active keys on one line, as --output text prints them.
+        list-access-keys) paste -s "$STATE/keys-$user" 2>/dev/null || echo ;;
         create-access-key)
           # matches --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text
           n=$(( $(cat "$STATE/keycount" 2>/dev/null || echo 0) + 1 ))
           echo "$n" > "$STATE/keycount"
+          printf 'AKIAFAKEKEY%03d\n' "$n" >> "$STATE/keys-$user"
           printf 'AKIAFAKEKEY%03d\tfake-secret-value-%03d\n' "$n" "$n" ;;
       esac
       echo "$sub $user" >> "$STATE/iam-calls"
@@ -153,7 +168,7 @@ case "$cmd" in
     [[ -n "$tool" ]] || exit 0
     sub="${1:-}"; shift || true
 
-    if [[ "$tool" == jq && "${1:-}" == "-n" ]]; then
+    if [[ "$tool" == jq && "$sub" == "-n" ]]; then
       if [[ -n "${AKID:-}" ]]; then
         printf '{"restic_password":"%s","aws_access_key_id":"%s","aws_secret_access_key":"%s"}' \
           "${RP:-}" "$AKID" "${ASAK:-}"
@@ -188,7 +203,9 @@ case "$cmd" in
       case "$sub" in
         cat)
           # First call fails so `restic_ensure_repo` exercises the init path.
-          [[ -f "$STATE/repo" ]] || exit 1
+          # 10 and 12 are restic's own codes for a missing repository and a wrong password.
+          [[ -z "${FAKE_RESTIC_WRONG_PASSWORD:-}" ]] || { echo "Fatal: wrong password or no key found" >&2; exit 12; }
+          [[ -f "$STATE/repo" ]] || { echo "Fatal: repository does not exist" >&2; exit 10; }
           echo '{"version":2}' ;;
         init)      touch "$STATE/repo"; echo "created restic repository" ;;
         backup)    echo "snapshot abc12345 saved"; touch "$STATE/backup-ran" ;;
@@ -257,7 +274,9 @@ case "$cmd" in
         fi
         echo "          -1 2026-01-01 00:00:00        -1 restic" ;;
       sync) echo "Transferred: 0 / 0 Bytes, -, 0 Bytes/s"; touch "$STATE/sync-ran" ;;
-      size) echo '{"count":1234,"bytes":567890123}' ;;
+      size)
+        [[ -n "${FAKE_SIZE_FAIL:-}" ]] && { echo "Failed to size" >&2; exit 1; }
+        echo '{"count":1234,"bytes":567890123}' ;;
       check) echo "0 differences found" ;;
       copy) echo "copied" ;;
       version) echo "rclone v1.68.2" ;;

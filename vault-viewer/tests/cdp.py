@@ -23,9 +23,11 @@ from pathlib import Path
 PDF_RUNTIME_HINT = "install it with: python3 artifacts.py --install-pdf-runtime"
 
 
-def find_chrome(program="artifacts.py"):
+def find_chrome():
     """E2E_CHROME, else <runtime dir>/<pdf rev>/chrome/chrome-headless-shell.
+    The revision is that of the program under test (ARTIFACTS_PY, as in e2e.sh).
     Returns (path, None) or (None, message)."""
+    program = os.environ.get("ARTIFACTS_PY") or "artifacts.py"
     env = os.environ.get("E2E_CHROME")
     if env:
         return (env, None) if os.access(env, os.X_OK) else (None, f"E2E_CHROME is not executable: {env}")
