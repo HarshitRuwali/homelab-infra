@@ -88,7 +88,7 @@ tests/                         consistency and property checks, run by hand; see
 | `mirror-usage.yml` | counts home internet usage per device from the ER605 port mirror on a spare NIC (capture, ledger, metrics), where the host's inventory entry enables it |
 | `opnsense-exporter.yml` | the OPNsense API exporter in a container on a LAN Docker host, where the host's inventory entry enables it |
 | `er605-snmp.yml` | household ISP monitoring: the ER605 over SNMPv3 (snmp_exporter and a poller in containers), where the host's inventory entry enables it |
-| `lease-history.yml` | who leased the GPU and when, for good: copies the records of the GPU lease portal from Loki into PostgreSQL, with a Grafana datasource, where `lease_history_enabled` is set |
+| `lease-history.yml` | who leased the GPU and when, for good: copies the records of the GPU lease portal from Loki into PostgreSQL, with a Grafana datasource, where `lease_history_enabled` is set; also posts it to Matrix with `lease_history_matrix_enabled` |
 | `network-history.yml` | long-term network history: a 90-day Prometheus tier, permanent daily rows and monthly views in PostgreSQL, the Grafana datasources, and `nethist` plus an agent skill and a nightly off-site dump of the history database where the host's inventory entry enables them |
 | `unattended-upgrades.yml` | package patching policy |
 | `docker-updates.yml` | container image update script, unit and timer |
@@ -121,7 +121,7 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `internet_probe` | stdlib Python poller that probes the internet and the gateway, keeps an outage ledger and writes textfile metrics, per host only |
 | `mirror_usage` | stdlib Python capture daemon that counts internet bytes per device from a switch port mirror, keeps an hourly ledger and writes textfile metrics, per host only |
 | `opnsense_exporter` | `opnsense-exporter` for OPNsense API metrics, in a container, per host only; the firewall-side scripts in `files/opnsense/` |
-| `lease_history` | the `lease-history` collector from Loki into its own PostgreSQL database on the memory LXC, and the Grafana datasource |
+| `lease_history` | the `lease-history` collector from Loki into its own PostgreSQL database on the memory LXC, the Grafana datasource, and opt-in Matrix messages |
 | `network_history` | `prometheus-network` (90 days, federated), the `net-history` aggregator into PostgreSQL on the memory LXC, the Grafana datasources, the `nethist` client with its skill, and the optional nightly off-site backup of the history database |
 | `er605_snmp` | the ER605 home router over SNMPv3: `snmp_exporter` and a stdlib poller in a compose project, with an hourly usage ledger, per host only |
 | `unattended_upgrades` | apt patching policy, applied by group membership only |

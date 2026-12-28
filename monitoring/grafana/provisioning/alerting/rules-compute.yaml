@@ -165,15 +165,17 @@ groups:
                 - evaluator: {type: gt, params: [900]}
 
       # ---------------------------------------------------------------
-      # Not a fault. Nobody can do anything until an admin approves them.
+      # Not a fault. Nobody can do anything until an admin approves them. The request
+      # itself is posted by lease-history (lease_history_matrix_enabled); this is the
+      # fallback for one that waits.
       - uid: fleet-compute-access-requested
         title: GPU Access Requested
         condition: C
-        for: 0m
+        for: 24h
         labels:
           severity: info
         annotations:
-          summary: "Somebody signed up for the GPU portal and waits for approval."
+          summary: "Somebody has waited a day for approval on the GPU portal."
           runbook: "Approve or refuse them on the People page of the portal, on its tailnet address."
         noDataState: OK
         execErrState: Error

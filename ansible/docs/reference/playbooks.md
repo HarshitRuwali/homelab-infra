@@ -178,6 +178,18 @@ its use. Views without the admins: `per_week`, `per_person`,
 `totals`. Only the names of Google accounts, times and tailnet addresses are in there: no keys, no commands, no
 content of traffic. The dashboard is [GPU Leases](https://harshitruwali.github.io/homelab-infra/monitoring/monitoring/dashboards/#gpu-leases).
 
+**Matrix.** With `lease_history_matrix_enabled`, the collector also posts to the alert room through the
+[`matrix_webhook`](#matrix_webhook) relay, with the key and room that Grafana's contact point uses, so
+`central-alerting.yml` must have run on the host first. The play fails if they are not in that file.
+
+| Message | When |
+|---|---|
+| What is new, one line each, at most one message a run | somebody asked for access or help, booked, a lease started or ended (with hours, and GPU busy when measured), access was turned off, a start failed. Sign-ins, terms, keys and what an admin does with their own leases or other people's requests are left out. Nothing older than 2 hours |
+| The last week against the week before: people, leases, hours, GPU busy, most hours | Monday after 09:00 in India; none when neither week had a lease |
+
+A message that cannot be posted does not fail the run: the journal says `matrix success=0` and the next run tries
+again, for 2 hours (the summary: for the rest of Monday).
+
 What somebody did who was never let in is deleted after 30 days.
 
 To delete one person: remove them in the portal first, then on the central host, with the options of the unit,
@@ -187,7 +199,7 @@ sudo /opt/lease-history/venv/bin/python /opt/lease-history/lease-history.py --db
   --db-user lease_history_writer --password-file /etc/lease-history/writer.password --forget <number>
 ```
 
-and again after 30 days, when Loki has forgotten them too.
+and again after 30 days, when Loki has forgotten them too. Messages already in the Matrix room stay there.
 
 ### `network_history`
 

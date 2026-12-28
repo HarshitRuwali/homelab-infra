@@ -37,6 +37,15 @@ lease_history_pg8000: pg8000==1.31.6
 lease_history_interval: 5min
 lease_history_textfile: "{{ alloy_textfile_dir }}/lease-history.prom"
 
+# --- Matrix ----------------------------------------------------------------------
+# Post what happens (requests, bookings, starts, ends, faults) and a weekly summary to
+# the alert room, through the relay of roles/matrix_webhook on this host.
+lease_history_matrix_enabled: false
+lease_history_matrix_url: "http://127.0.0.1:{{ matrix_webhook_listen_port | default(4785) }}/"
+# Grafana's environment file, written by roles/grafana_alerting: the collector reads
+# the relay's key and the alert room there, as the Matrix contact point does.
+lease_history_matrix_env_file: "{{ grafana_env_file | default('/etc/default/grafana-monitoring') }}"
+
 # --- Grafana ---------------------------------------------------------------------
 lease_history_grafana_provisioning_dir: /etc/grafana/provisioning/datasources
 lease_history_grafana_group: grafana

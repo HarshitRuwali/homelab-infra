@@ -358,6 +358,9 @@ inventory, not in `host_vars` in git.
 | `lease_history_pg8000` | `pg8000==1.31.6` | the pure-python PostgreSQL driver |
 | `lease_history_interval` | `5min` | how often it runs |
 | `lease_history_textfile` | `{{ alloy_textfile_dir }}/lease-history.prom` | the metrics file Alloy reads |
+| `lease_history_matrix_enabled` | `false` | post what happens on the portal, and a weekly summary, to the alert room; see [playbooks and roles](playbooks.md#lease_history) |
+| `lease_history_matrix_url` | `http://127.0.0.1:{{ matrix_webhook_listen_port \| default(4785) }}/` | the `matrix_webhook` relay |
+| `lease_history_matrix_env_file` | `{{ grafana_env_file \| default('/etc/default/grafana-monitoring') }}` | where the relay's key and the alert room are read from, as written by `grafana_alerting` |
 | `lease_history_grafana_provisioning_dir` | `/etc/grafana/provisioning/datasources` | where `lease-history.yml` goes |
 | `lease_history_grafana_group` | `grafana` | group of the datasource file, which holds the reader password |
 
