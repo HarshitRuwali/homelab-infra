@@ -18,6 +18,7 @@ A reference list. For what a playbook or a role *is*, see
 | `mirror-usage.yml` | `monitored` | `mirror-usage`, if its script or unit changed | home internet usage per device from the ER605 port mirror (capture, ledger, metrics); inert except where `mirror_usage_enabled` is set |
 | `opnsense-exporter.yml` | `monitored` | the `opnsense-exporter` container, when its compose file changed | OPNsense API metrics; inert except where `opnsense_exporter_enabled` is set |
 | `er605-snmp.yml` | `monitored` | the `er605-snmp` and `er605-poll` containers, when the compose file changed (the poller also when its script changed) | household ISP monitoring from the ER605 over SNMPv3; inert except where `er605_snmp_enabled` is set |
+| `lease-history.yml` | `central` | `grafana-server` (when its datasource file changed) | the records of the GPU lease portal in PostgreSQL; skipped unless `lease_history_enabled` is set |
 | `network-history.yml` | `central`, then `monitored` for the client | `prometheus-network` and `grafana-server` (when its datasource file changed) | the 90-day network metrics tier, the permanent PostgreSQL history and its Grafana datasources; `nethist` and the agent skill where `network_history_client_enabled` is set; the nightly off-site dump where `network_history_backup_enabled` is set |
 | `dashboards.yml` | `central` | only if the provider config changed | Grafana dashboards; prunes ones deleted from git |
 | `central-alerting.yml` | `central` | **`grafana-server`** | alert rules, Matrix relay |
@@ -29,6 +30,7 @@ A reference list. For what a playbook or a role *is*, see
 | `image-registry.yml` | `image_registries` | the registry container, only when its configuration changed; during a garbage collection | the private container image registry; not part of `site.yml` |
 | `bastion.yml` | `bastions` | nothing on a rerun; a firewall change is loaded with a timed auto-revert, and `netplan apply` on a route change | the admin jump host, step by step in [the bastion guide](../fleet/bastion.md); not part of `site.yml` |
 | `argus-guard.yml` | `bastions` | nothing | the `argus` user, `/usr/local/sbin/argus-act` and its policy, the sudoers entry for it; the gateway unit only when asked for, never started; see [Argus's action limits](../fleet/argus-guard.md); not part of `site.yml` |
+| `lease-netlog.yml` | `bastions` | `lease-netlog-collector`, if its script, settings or unit changed | the network connection records of the leased VMs, fetched over SSH; inert unless `lease_netlog_targets` is set; not part of `site.yml` |
 | `ssh-hardening.yml` | `ssh_hardened`, one host at a time | `sshd` (reload, only after `sshd -t` and `sshd -T` pass) | keys only, no passwords, no agent forwarding; not fleet-wide, not part of `site.yml` |
 | `admin-keys.yml` | `bastions`, then `admin_keys_targets` | nothing | per-group keys made on the bastion and authorized on the fleet next to the existing keys; `-e admin_keys_state=absent` removes them; not part of `site.yml` |
 | `force-updates.yml` | `monitored`, except `desk_appliances` | **services, via apt** | installing pending updates NOW; never reboots |
@@ -154,6 +156,36 @@ every poll and reports `tplink_router_log_forwarding`, which drops to 0 when the
 poller host's address changes. A DHCP reservation for the poller host prevents
 that. The router does not send RFC 3164 syslog (no timestamp or hostname), so
 Alloy's syslog listener rejects it; that is why the poller receives it.
+
+### `lease_history`
+
+Who leased the GPU, when, for how long, and who logged in: kept for good in PostgreSQL. It runs on the central host
+and delegates the database setup to the PostgreSQL host (`lease_history_db_host`, which must be in the inventory).
+
+The portal is reachable from the internet, so it has no password for the database and no route to it. It writes each
+person and each lease to its journal whenever one changes, Alloy ships the journal to Loki, and the collector reads
+it there every 5 minutes. A record can be read twice without harm, and an older one never replaces a newer one, so an
+outage of the database shorter than Loki's retention loses nothing.
+
+| Step | Detail |
+|---|---|
+| Creates the database | `lease_history` with schema `lease`, owned by `lease_history_writer`; `lease_history_reader` can only read. It touches no other database. Passwords are generated once into `lease_history_secret_dir` |
+| Installs the collector | `/opt/lease-history/lease-history.py` in a virtualenv, `lease-history.timer`; the play runs it once, so a fault shows in the play |
+| Installs the datasource | `lease-history` in Grafana, as the reader. Grafana restarts when the file changes |
+
+Tables: `person`, `lease`, `sign_in`, `ssh_login`, `action`, `model_request`. Views without the admins: `per_week`, `per_person`,
+`totals`. Only the names of Google accounts, times and tailnet addresses are in there: no keys, no commands, no traffic.
+
+What somebody did who was never let in is deleted after 30 days.
+
+To delete one person: remove them in the portal first, then on the central host, with the options of the unit,
+
+```bash
+sudo /opt/lease-history/venv/bin/python /opt/lease-history/lease-history.py --db-host <address> --db-name lease_history \
+  --db-user lease_history_writer --password-file /etc/lease-history/writer.password --forget <number>
+```
+
+and again after 30 days, when Loki has forgotten them too.
 
 ### `network_history`
 
@@ -640,6 +672,18 @@ Urgent. Tagged per concern: `user`, `program`, `sudoers`, `gateway`. What it
 allows, the approval flow and the cutover of the Hermes gateway to `argus` are in
 [Argus's action limits](../fleet/argus-guard.md); variables in
 [Variables](variables.md#argus-guard).
+
+### `lease_netlog`
+
+Applied to the `bastions` group only. The service `lease-netlog-collector` logs
+into each VM of `lease_netlog_targets` once a minute, as `lease_netlog_user` with
+the ssh key that user already has, and reads the new journal lines of the recorder
+that `proxmox/lease-netlog-setup.sh` installed there. It prints them, summed per
+peer and port, to this host's journal, which Alloy ships, and writes
+`fleet_lease_netlog_last_success_timestamp_seconds` to the textfile directory. What
+the VM sends is treated as hostile: capped in size and time, and only parsed
+addresses and numbers are printed again. A VM that is switched off is normal.
+Variables: [Variables](variables.md#lease-connection-records).
 
 ### `admin_keys`
 

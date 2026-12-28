@@ -14,7 +14,7 @@ Checks:
     a runbook and a summary, no `$` in a label (Grafana expands it as an
     environment variable), no backtick in an annotation (the Matrix message
     wraps the runbook in one), a Loki or Prometheus query and the shared A, B,
-    C data shape; only the dead-man rule alerts on no data
+    C data shape; only the two dead-man rules alert on no data
   * the LogQL expressions that were tested against the live Loki are present
     verbatim, the rules decided later (lease packet ceiling, lease Suricata
     split, exporter staleness, firewall not filtering, outbound-only probing,
@@ -79,13 +79,13 @@ VERBATIM = [
     r'sum(rate_counter({job="pfstats"} | regexp "\\bstate_limit_hits=(?P<v>[0-9]+)" | unwrap v [10m])) * 600',
     r'max(max_over_time({job="pfstats"} | regexp "\\bbanned=(?P<v>[0-9]+)" | unwrap v [5m]))',
     r'count_over_time({job="pfstats"} [10m])',
-    r'sum(rate_counter({job="pfstats"} | regexp "vtnet5_ipkts=(?P<v>[0-9]+)" | unwrap v [5m]))',
+    r'sum(rate_counter({job="pfstats"} | regexp "vtnet5_ipkts=(?P<v>[0-9]+)" | unwrap v [5m])) + sum(rate_counter({job="pfstats"} | regexp "vtnet6_ipkts=(?P<v>[0-9]+)" | unwrap v [5m]))',
     r'sum(rate_counter({job="pfstats"} | regexp "vtnet2_ipkts=(?P<v>[0-9]+)" | unwrap v [5m]))',
-    r'sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet5\"" [10m]))',
+    r'sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet[56]\"" [10m]))',
     r'sum(count_over_time({job="suricata"} |= "\"event_type\":\"alert\"" |~ "\"in_iface\":\"vtnet2\"" != "\"signature_id\":2003068," [10m]))',
     r'sum(count_over_time({job="pve-firewall", chain=~"GROUP-(tenant|lease)-OUT"} |= "DPT=25 " [10m]))',
-    r'sum(count_over_time({job="unbound"} |= "NXDOMAIN" |~ " 10\\.10\\.(60|90)\\.[0-9]+ " [5m]))',
-    r'sum(count_over_time({job="filterlog", iface=~"vtnet(2|5)", action="pass"} [1m]))',
+    r'sum(count_over_time({job="unbound"} |= "NXDOMAIN" |~ " 10\\.10\\.(60|90|100)\\.[0-9]+ " [5m]))',
+    r'sum(count_over_time({job="filterlog", iface=~"vtnet(2|5|6)", action="pass"} [1m]))',
 ]
 
 # Rules whose numbers were decided after review. uid -> (severity, for, evaluator, threshold,
@@ -99,17 +99,21 @@ SPEC = {
     "tenant-private-address-probing": ("warning", "0m", "gt", 20, "OK",
                                        'chain=~"GROUP-(tenant|lease)-OUT"} != "DPT=41641 " != "PROTO=UDP SPT=41641 " != "DST=100.100.100.100 " [10m]'),
     "tenant-guest-egress-high": ("warning", "0m", "gt", 10000000, "OK",
-                                 'fleet_pve_guest_nic_info{bridge=~"vmbr(2|5)"}'),
+                                 'fleet_pve_guest_nic_info{bridge=~"vmbr(2|5|6)"}'),
     "tenant-smtp-dropped-counter": ("critical", "0m", "gt", 0, "OK",
                                     'sum by (host) (increase(fleet_pve_firewall_dropped_packets_total{rule="smtp"}[10m]))'),
     "tenant-lease-packet-limit-missing": ("critical", "10m", "lt", 1, "OK",
                                           "min by (host, vmid, guest) (fleet_pve_tenant_packet_limit_active)"),
     "tenant-guest-exporter-stale": ("warning", "5m", "gt", 1200, "OK",
                                     "time() - max by (host) (fleet_pve_guests_collection_timestamp_seconds)"),
+    "tenant-lease-traffic-log-stopped": ("warning", "5m", "lt", 5, "Alerting",
+                                         r'{job="leaseflow"} |= "\"t\":\"run\"" [10m]'),
+    "tenant-lease-recorder-quiet": ("warning", "10m", "gt", 900, "OK",
+                                    'fleet_pve_guest_nic_info{bridge=~"vmbr(5|6)"}'),
     "tenant-lease-suricata-alert": ("critical", "0m", "gt", 0, "OK",
-                                    r'|~ "\"in_iface\":\"vtnet5\"" | json | alert_severity="1" [10m]'),
+                                    r'|~ "\"in_iface\":\"vtnet[56]\"" | json | alert_severity="1" [10m]'),
     "tenant-lease-suricata-alerts": ("warning", "0m", "gte", 3, "OK",
-                                     r'|~ "\"in_iface\":\"vtnet5\"" [10m]'),
+                                     r'|~ "\"in_iface\":\"vtnet[56]\"" [10m]'),
     "tenant-work-suricata-alerts": ("warning", "0m", "gte", 5, "OK",
                                     r'|~ "\"in_iface\":\"vtnet2\"" != "\"signature_id\":2003068," [10m]'),
 }
@@ -226,8 +230,8 @@ for r in tenant:
     if annotations.get("__dashboardUid__") != DASH_UID:
         fail(f"{where}: __dashboardUid__ must be {DASH_UID}")
 
-if no_data_alerting != ["tenant-pf-stats-stopped"]:
-    fail(f"only tenant-pf-stats-stopped may use noDataState: Alerting, found {no_data_alerting}")
+if no_data_alerting != ["tenant-pf-stats-stopped", "tenant-lease-traffic-log-stopped"]:
+    fail(f"only the two dead-man rules may use noDataState: Alerting, found {no_data_alerting}")
 
 exprs = {expr_of(r).strip() for r in tenant}
 for want in VERBATIM:
@@ -362,7 +366,7 @@ if dash is not None:
 
 # windows and matchers the dashboard must share with the rules
 DASH_FRAGMENTS = {
-    9: 'fleet_pve_guest_nic_info{bridge=~"vmbr(2|5)",guest=~"$guest"}',
+    9: 'fleet_pve_guest_nic_info{bridge=~"vmbr(2|5|6)",guest=~"$guest"}',
     19: "increase(fleet_pve_firewall_dropped_packets_total[15m])",
     21: "rate(fleet_pve_tenant_policed_packets_total[15m])",
     24: "min by (host, vmid, guest, segment) (fleet_pve_tenant_firewall_active)",
@@ -373,7 +377,7 @@ for pid, fragment in DASH_FRAGMENTS.items():
         fail(f"tenant-activity.json panel {pid} no longer contains {fragment}")
 if dash is not None:
     guest_var = next((v for v in (dash.get("templating") or {}).get("list") or [] if v.get("name") == "guest"), {})
-    if 'bridge=~"vmbr(2|5)"' not in str(guest_var.get("definition")):
+    if 'bridge=~"vmbr(2|5|6)"' not in str(guest_var.get("definition")):
         fail("the guest picker is not limited to the tenant and lease bridges, unlike the Egress per Guest panel")
     dns_panel = next((p for p in panels.values() if p.get("title") == "Top DNS Names"), {})
     for needle in ("port 53", "853", "Tailscale", "DNS over HTTPS"):
@@ -404,7 +408,7 @@ for r in tenant:
 
 def sources(expr):
     """Metric names and stream selectors a query reads."""
-    return set(re.findall(r'\b(?:fleet|node)_[a-z0-9_]+|job="[a-z-]+"|vtnet[25]_[io]pkts', expr))
+    return set(re.findall(r'\b(?:fleet|node)_[a-z0-9_]+|job="[a-z-]+"|vtnet[256]_[io]pkts', expr))
 
 
 for r in tenant:
@@ -544,10 +548,10 @@ for needle in ("vtnet1", "vtnet5", "in_iface", "eve.json", "carries **alerts onl
                "logfmt", "NetFlow", "Insight", "## 3. Firewall streams and flow visibility"):
     if needle not in wiring:
         fail(f"security/docs/wiring/index.md no longer mentions {needle}")
-for stream in ("suricata", "filterlog", "unbound", "pfstats", "pve-firewall"):
+for stream in ("suricata", "filterlog", "unbound", "pfstats", "leaseflow", "pve-firewall"):
     if not re.search(rf"^\| `{stream}` \|", wiring, re.M):
         fail(f"wiring/index.md has no table row for the {stream} stream")
-for iface, segment in (("vtnet1", "lan"), ("vtnet2", "tenants"), ("vtnet3", "DMZ"), ("vtnet4", "LAB"), ("vtnet5", "lease")):
+for iface, segment in (("vtnet1", "lan"), ("vtnet2", "tenants"), ("vtnet3", "DMZ"), ("vtnet4", "LAB"), ("vtnet5", "lease"), ("vtnet6", "share")):
     if not re.search(rf"\| `{iface}` \| {segment}", wiring):
         fail(f"wiring/index.md does not map {iface} to {segment}")
 
@@ -556,7 +560,7 @@ alloy_template = read(ROOT / "ansible" / "roles" / "alloy_collector" / "template
 for var in sorted(set(re.findall(r"\balloy_(?:syslog|pve)_[a-z0-9_]+", wiring))):
     if not re.search(rf"^#?\s*{var}:", alloy_defaults, re.M):
         fail(f"wiring/index.md names {var}, which roles/alloy_collector/defaults/main.yml does not define")
-for needle in ('job = "firewall-other"', "suricata|filterlog|unbound|pfstats"):
+for needle in ('job = "firewall-other"', "suricata|filterlog|unbound|pfstats|leaseflow"):
     if needle not in wiring or needle not in alloy_template:
         fail(f"wiring/index.md and the Alloy template no longer agree on {needle}")
 

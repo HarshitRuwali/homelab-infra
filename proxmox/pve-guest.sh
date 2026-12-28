@@ -23,6 +23,7 @@
 #                         --ip 10.10.90.10 --cores 2 --memory 2048 --disk 20
 #   ./pve-guest.sh handover --vmid 113 --key alice.pub   # after Tailscale is up
 #   ./pve-guest.sh hookscript --vmid 113           # the packet-rate hookscript, on its own
+#   ./pve-guest.sh ssh-window --vmid 113           # SSH from OPNsense for 30 minutes, for setup
 #
 # template options:
 #   --vmid N        template VMID                     (default 9001, TEMPLATE_VMID)
@@ -46,6 +47,11 @@
 #   --no-start      create it, leave it stopped
 #   --force         proceed although the RAM committed to running guests plus
 #                   this one would pass host RAM minus RAM_RESERVE_MB
+#
+# ssh-window options (SSH from OPNsense into one tenant VM, for a limited time;
+# a tenant VM accepts SSH from no network otherwise):
+#   --vmid N        required
+#   --minutes N     1 to 120                          (default 30)
 #
 # tenant options (a VM on one of two segments, chosen by --uncapped; --bridge
 # is refused). A lease is on the LEASE segment (bridge vmbr5, 10.10.90.0/24,
@@ -199,6 +205,7 @@ TENANT_DISK_MBPS="${TENANT_DISK_MBPS:-100}"
 TENANT_DISK_IOPS="${TENANT_DISK_IOPS:-2000}"
 TENANT_CPUUNITS="${TENANT_CPUUNITS:-50}"
 FW_DIR=/etc/pve/firewall
+UNIT_DIR=/etc/systemd/system
 
 # The hypervisor's own firewall. SSH, the web UI and the consoles are allowed
 # from Tailscale and the home LAN, never from OPNsense's LAN address: every
@@ -239,14 +246,14 @@ CMD="${1:-}"
 [[ -n "$CMD" ]] || usage 2
 shift
 case "$CMD" in
-  images|capacity|template|vm|lxc|firewall|tenant|handover|hookscript) ;;
+  images|capacity|template|vm|lxc|firewall|tenant|handover|hookscript|ssh-window) ;;
   -h|--help|help) usage 0 ;;
-  *) echo "unknown command: $CMD (images, capacity, template, vm, lxc, firewall, tenant, handover, hookscript)" >&2; exit 2 ;;
+  *) echo "unknown command: $CMD (images, capacity, template, vm, lxc, firewall, tenant, handover, hookscript, ssh-window)" >&2; exit 2 ;;
 esac
 
 NAME="" VMID="" CORES=1 MEMORY=1024 DISK=8 BRIDGE=vmbr0 IMAGE="" START=1 CPU="" FORCE=0
 FROM_TEMPLATE="$TEMPLATE_VMID" BRIDGE_SET=0
-T_USER="" T_KEY="" T_IP="" T_ALLOW="" T_UNCAPPED=0
+T_USER="" T_KEY="" T_IP="" T_ALLOW="" T_UNCAPPED=0 MINUTES=""
 SEG_NAME="" SEG_BRIDGE="" SEG_PREFIX="" SEG_GW="" SEG_GROUP="" SEG_ALIAS="" T_KIND=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -262,6 +269,7 @@ while [[ $# -gt 0 ]]; do
     --ip)       T_IP="${2:?--ip needs a value}"; shift 2 ;;
     --allow)    T_ALLOW="${2:?--allow needs a value}"; shift 2 ;;
     --uncapped) T_UNCAPPED=1; shift ;;
+    --minutes)  MINUTES="${2:?--minutes needs a value}"; shift 2 ;;
     --image)    IMAGE="${2:?--image needs a value}"; shift 2 ;;
     --template) FROM_TEMPLATE="${2:?--template needs a value}"; shift 2 ;;
     --cpu)      CPU="${2:?--cpu needs a value}"; shift 2 ;;
@@ -292,6 +300,7 @@ fi
 if [[ "$CMD" != tenant && "$CMD" != handover && -n "$T_KEY" ]]; then
   die "--key is for tenant and handover; your own guests take SSH_PUBKEY"
 fi
+[[ "$CMD" == ssh-window || -z "$MINUTES" ]] || die "--minutes is for ssh-window"
 case "$CMD" in
   template|vm|tenant) ;;
   *) [[ -z "$CPU" ]] || die "--cpu is for template, vm and tenant" ;;
@@ -846,14 +855,12 @@ fe80::/10 # IPv6 link-local: another guest on the same bridge
 fc00::/7 # IPv6 unique local, which includes the tailnet's fd7a::/48
 
 [group tenant] # work VM on the tenant bridge: internet out, nothing private either way
-IN ACCEPT -source tenant_gw -p tcp -dport 22 # setup path, from OPNsense
 IN DROP -source +private -log info # the LAN, the sandbox, other tenants and the lease segment
 OUT ACCEPT -dest tenant_gw # DNS and the default route
 OUT DROP -p tcp -dport 25 -log warning # no spam from the home IP
 OUT DROP -dest +private -log info # nothing private, whoever asks
 
 [group lease] # leased VM on the lease bridge: internet out, nothing private either way
-IN ACCEPT -source lease_gw -p tcp -dport 22 # setup path, from OPNsense
 IN DROP -source +private -log info # the LAN, the sandbox, work VMs and other leases
 OUT ACCEPT -dest lease_gw # DNS and the default route
 OUT DROP -p tcp -dport 25 -log warning # no spam from the home IP
@@ -1206,7 +1213,7 @@ ip_owners() {
 }
 
 # The segment's group names its gateway by alias. Without it in cluster.fw, or
-# with another address, the setup-path and DNS rules would point at nothing.
+# with another address, the DNS rule and an SSH window would point at nothing.
 check_gw_alias() {
   local have
   have="$(awk -v a="$SEG_ALIAS" '/^\[/ { in_al = ($0 ~ /^\[ALIASES\]/); next } in_al && $1 == a { print $2; exit }' "$CLUSTER_FW" 2>/dev/null || true)"
@@ -1539,6 +1546,70 @@ cmd_hookscript() {
   (( APPLY )) || { info ""; info "This was a dry run. Re-run with --apply to install."; }
 }
 
+# ------------------------------------------------------------------ ssh-window
+
+# A tenant VM accepts SSH from no network. For setup and repairs this lets OPNsense in, to one VM and for a
+# limited time. The closing is a timer on disk, installed before the door opens: it also runs after a reboot
+# or a power cut, once /etc/pve is mounted.
+cmd_ssh_window() {
+  MINUTES="${MINUTES:-30}"
+  is_int "$MINUTES" && (( MINUTES <= 120 )) || die "--minutes must be 1 to 120, got '$MINUTES'"
+  is_int "$VMID" || die "--vmid is required"
+  banner
+  info "preflight"
+  need_host
+  local fw="$FW_DIR/$VMID.fw" unit="pve-ssh-window-$VMID" group rule until
+  [[ -f "$fw" ]] || die "$fw does not exist; ssh-window is for VMs made with '$0 tenant'"
+  group="$(sed -nE 's/^GROUP (tenant|lease)( .*)?$/\1/p' "$fw")"
+  [[ "$group" == tenant || "$group" == lease ]] || die "$fw uses neither GROUP tenant nor GROUP lease exactly once"
+  if [[ "$group" == lease ]]; then SEG_GROUP=lease SEG_ALIAS=lease_gw SEG_GW="$LEASE_GW"
+  else SEG_GROUP=tenant SEG_ALIAS=tenant_gw SEG_GW="$TENANT_GW"; fi
+  check_gw_alias
+  rule="IN ACCEPT -source $SEG_ALIAS -p tcp -dport 22 -log info # ssh-window"
+  until=$(( $(date +%s) + MINUTES * 60 ))
+  info ""
+
+  info "SSH WINDOW vmid $VMID, from OPNsense ($SEG_GW), $MINUTES minutes, until $(date -d "@$until" '+%F %T')"
+  write_file "$UNIT_DIR/$unit.service" "# Managed by proxmox/pve-guest.sh ssh-window. Safe to run at any time.
+[Unit]
+Description=Close the SSH window of VM $VMID
+Requires=pve-cluster.service
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sed -i \"/# ssh-window\$\$/d\" $fw
+"
+  write_file "$UNIT_DIR/$unit.timer" "# Managed by proxmox/pve-guest.sh ssh-window.
+[Unit]
+Description=Close the SSH window of VM $VMID in time
+
+[Timer]
+OnCalendar=@$until
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"
+  run systemctl daemon-reload
+  run systemctl enable "$unit.timer"
+  run systemctl restart "$unit.timer"
+  if grep -E '# ssh-window$' "$fw" >/dev/null; then ok "the window is open already; it now closes at the new time"
+  else write_file "$fw" "$(sed "/^\[RULES\]/a $rule" "$fw")"$'\n'; fi
+  if (( APPLY )); then
+    grep -E '# ssh-window$' "$fw" >/dev/null || die "no [RULES] section in $fw; nothing was opened"
+    fw_check "$CLUSTER_FW" "$VMID" "$FW_DIR" "$SEG_GROUP" || die "PVE does not accept $fw; close the window: systemctl start $unit.service"
+    ok "open; PVE applies it within 10 seconds"
+  fi
+  info ""
+  info "next steps"
+  info "  1. Log in through OPNsense: ssh -J root@${OPNSENSE_LAN_IP} <login>@<address>"
+  info "  2. It closes by itself; a session that is open then stays until you end it. To close it now:"
+  info "       systemctl start $unit.service"
+  (( APPLY )) || { info ""; info "This was a dry run. Re-run with --apply to open."; }
+}
+
 # -------------------------------------------------------------------- handover
 
 # Swaps the key in the VM's cloud-init config to the tenant's. Removing yours
@@ -1576,8 +1647,7 @@ cmd_handover() {
   info "     and 'tailscale status' in the VM shows their account, not yours."
   info "  2. Then remove your key, leaving only theirs:"
   info "       printf '%s\\n' '$(head -1 "$T_KEY")' > ~/.ssh/authorized_keys"
-  info "  3. The firewall's setup path from OPNsense stays, and without your key"
-  info "     it leads nowhere."
+  info "  3. An SSH window from OPNsense, if one is still open, closes by itself."
   (( APPLY )) || { info ""; info "This was a dry run. Re-run with --apply to hand over."; }
 }
 
@@ -1588,7 +1658,8 @@ next_steps() {
   if [[ $kind == tenant ]]; then
     info ""
     info "next steps"
-    info "  1. Reach it from OPNsense, the only host it accepts SSH from:"
+    info "  1. It accepts SSH from nowhere. Open it to OPNsense for 30 minutes, and log in:"
+    info "       $0 ssh-window --vmid $VMID --apply"
     info "       ssh -J root@${OPNSENSE_LAN_IP} ${T_USER}@${T_IP}"
     info "  2. In the VM: curl -fsSL https://tailscale.com/install.sh | sh"
     info "       sudo tailscale up --hostname $NAME"
@@ -1644,4 +1715,5 @@ case "$CMD" in
   tenant)   cmd_tenant ;;
   handover) cmd_handover ;;
   hookscript) cmd_hookscript ;;
+  ssh-window) cmd_ssh_window ;;
 esac
