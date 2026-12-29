@@ -88,6 +88,7 @@ tests/                         consistency and property checks, run by hand; see
 | `mirror-usage.yml` | counts home internet usage per device from the ER605 port mirror on a spare NIC (capture, ledger, metrics), where the host's inventory entry enables it |
 | `opnsense-exporter.yml` | the OPNsense API exporter in a container on a LAN Docker host, where the host's inventory entry enables it |
 | `er605-snmp.yml` | household ISP monitoring: the ER605 over SNMPv3 (snmp_exporter and a poller in containers), where the host's inventory entry enables it |
+| `lease-history.yml` | who leased the GPU and when, for good: copies the records of the GPU lease portal from Loki into PostgreSQL, with a Grafana datasource, where `lease_history_enabled` is set; also posts it to Matrix with `lease_history_matrix_enabled` |
 | `network-history.yml` | long-term network history: a 90-day Prometheus tier, permanent daily rows and monthly views in PostgreSQL, the Grafana datasources, and `nethist` plus an agent skill and a nightly off-site dump of the history database where the host's inventory entry enables them |
 | `unattended-upgrades.yml` | package patching policy |
 | `docker-updates.yml` | container image update script, unit and timer |
@@ -98,6 +99,7 @@ tests/                         consistency and property checks, run by hand; see
 | `desk-appliance.yml` | the `desk_appliances` baseline: X11 autologin desktop, audio, serial, Bluetooth adapter quirks, Docker, security updates; not part of `site.yml` |
 | `tailscale-node.yml` | the `tailscale_nodes` baseline: Tailscale installed, the host joined under a tag, local services published with `tailscale serve`; not part of `site.yml` |
 | `bastion.yml` | the admin jump host (the `bastions` group): packages and collections, login keys, routes to the segments behind OPNsense, a host firewall with a timed revert, then the tailnet join under `tag:bastion`; not part of `site.yml`; see [the bastion guide](docs/fleet/bastion.md) |
+| `lease-netlog.yml` | the network connection records of the leased VMs, fetched from the bastion; inert unless `lease_netlog_targets` is set; not part of `site.yml` |
 | `ssh-hardening.yml` | the `ssh_hardened` group: keys only, no password logins, no agent forwarding, verbose auth logs, as one validated sshd drop-in; not fleet-wide, not part of `site.yml` |
 | `argus-guard.yml` | Argus's action limits on the bastion: the `argus` user without sudo, `/usr/local/sbin/argus-act` as its only privileged command, the approval flow; not part of `site.yml`; see [the Argus guide](docs/fleet/argus-guard.md) |
 | `admin-keys.yml` | one key per host group, generated on the bastion and authorized on that group's hosts next to the existing keys, pinned with `from=` and `restrict`; not part of `site.yml` |
@@ -119,6 +121,7 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `internet_probe` | stdlib Python poller that probes the internet and the gateway, keeps an outage ledger and writes textfile metrics, per host only |
 | `mirror_usage` | stdlib Python capture daemon that counts internet bytes per device from a switch port mirror, keeps an hourly ledger and writes textfile metrics, per host only |
 | `opnsense_exporter` | `opnsense-exporter` for OPNsense API metrics, in a container, per host only; the firewall-side scripts in `files/opnsense/` |
+| `lease_history` | the `lease-history` collector from Loki into its own PostgreSQL database on the memory LXC, the Grafana datasource, and opt-in Matrix messages |
 | `network_history` | `prometheus-network` (90 days, federated), the `net-history` aggregator into PostgreSQL on the memory LXC, the Grafana datasources, the `nethist` client with its skill, and the optional nightly off-site backup of the history database |
 | `er605_snmp` | the ER605 home router over SNMPv3: `snmp_exporter` and a stdlib poller in a compose project, with an hourly usage ledger, per host only |
 | `unattended_upgrades` | apt patching policy, applied by group membership only |
@@ -132,6 +135,7 @@ Full reference: [Playbooks](docs/reference/playbooks.md).
 | `bastion` | the admin jump host: packages, routes, nftables firewall with a timed revert, ssh config; see `roles/bastion/README.md` |
 | `admin_keys` | per-group ed25519 keys on the bastion and their `from=`-pinned authorization on the fleet; see `roles/admin_keys/README.md` |
 | `argus_guard` | the infra agent's own user and `argus-act`, the one root-owned command it may run; see `roles/argus_guard/README.md` |
+| `lease_netlog` | collector on the bastion for the connection records that `proxmox/lease-netlog-setup.sh` keeps in a leased VM |
 | `sshd_hardening` | one validated sshd drop-in (keys only, no passwords); see `roles/sshd_hardening/README.md` |
 
 ## Inventory

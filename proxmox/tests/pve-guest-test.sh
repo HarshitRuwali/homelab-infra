@@ -27,7 +27,7 @@
 #   - the per-VM firewall file: log level, ipfilter, macfilter, dhcp, radv and
 #     the right GROUP line, and fw_check refusing the wrong group or a missing
 #     one
-#   - preflight: a missing bridge, group or lease_gw alias
+#   - preflight: a missing bridge, group or gateway alias
 #   - the lease packet-rate limit: the hookscript (compiles, is written only
 #     when it differs, runs the right tc commands, passes conforming packets on
 #     to PVE's byte-rate filter with drop/continue, and never exits non-zero),
@@ -48,6 +48,8 @@
 #     any other VM
 #   - a work VM is described as a work VM, a lease as a lease
 #   - handover on both segments
+#   - ssh-window: the closing timer is in place before the door opens, only for that VM, never twice, and the
+#     closing command puts the file back as it was
 #
 #   ./tests/pve-guest-test.sh
 #
@@ -72,8 +74,8 @@ while read -r v; do unset "$v"; done < <(grep -oP '^[A-Z][A-Z0-9_]*(?==")' "$SRC
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 BIN="$T/bin"; FW="$T/pve/firewall"; STATE="$T/state"; LOG="$T/fake.log"
-QEMU_DIR="$T/pve/qemu-server"; LXC_DIR="$T/pve/lxc"; LXC_CACHE_DIR="$T/lxc-cache"
-mkdir -p "$BIN" "$FW" "$STATE" "$T/pve/nodes/$(hostname)" "$T/home" "$QEMU_DIR" "$LXC_DIR" "$LXC_CACHE_DIR"
+QEMU_DIR="$T/pve/qemu-server"; LXC_DIR="$T/pve/lxc"; LXC_CACHE_DIR="$T/lxc-cache"; UNITS="$T/units"
+mkdir -p "$UNITS" "$BIN" "$FW" "$STATE" "$T/pve/nodes/$(hostname)" "$T/home" "$QEMU_DIR" "$LXC_DIR" "$LXC_CACHE_DIR"
 : > "$LOG"
 
 # --- the script under test, with its host paths moved into the sandbox ------
@@ -87,6 +89,7 @@ swap() { # swap <from> <to>: fail loudly when the script no longer contains it
 }
 swap '[[ $EUID -eq 0 ]] || die "must run as root on the Proxmox host"' 'true'
 swap 'FW_DIR=/etc/pve/firewall' "FW_DIR=$FW"
+swap 'UNIT_DIR=/etc/systemd/system' "UNIT_DIR=$UNITS"
 swap '/proc/cpuinfo' "$T/cpuinfo"
 swap '/etc/pve/nodes/%s/host.fw' "$T/pve/nodes/%s/host.fw"
 swap '/root/.ssh/authorized_keys' "$T/authorized_keys"
@@ -163,6 +166,7 @@ exit 0'
 fake free 'echo "Mem: ${FAKE_MEM_TOTAL_MB:-32000} 2000 8000 100 6000 24000"'
 fake nproc 'echo "${FAKE_NPROC:-16}"'
 fake iptables 'printf "%s\n" "-P INPUT ACCEPT" "-A INPUT -j ts-input"'
+fake systemctl 'echo "systemctl $*" >> "$FAKE_LOG"'
 fake pve-firewall 'echo "local IP address: 10.10.0.109"'
 # tc: logs, shows FAKE_TC_QDISC for `qdisc show`, and fails `filter add` with FAKE_TC_ADD_RC.
 fake tc '
@@ -246,16 +250,14 @@ GEN="$T/cluster.generated"; cp "$FW/cluster.fw" "$GEN"
 HOSTGEN="$T/host.generated"; cp "$T/pve/nodes/$(hostname)/host.fw" "$HOSTGEN"
 check "[ALIASES] holds tenant_gw and lease_gw, and nothing else" \
   test "$(alias_lines "$GEN")" = "$(printf '%s\n' 'tenant_gw 10.10.60.1' 'lease_gw 10.10.90.1')"
-check "group tenant has the five rules" \
+check "group tenant has the four rules, and none lets SSH in" \
   test "$(group_rules "$GEN" tenant)" = "$(printf '%s\n' \
-    'IN ACCEPT -source tenant_gw -p tcp -dport 22' \
     'IN DROP -source +private -log info' \
     'OUT ACCEPT -dest tenant_gw' \
     'OUT DROP -p tcp -dport 25 -log warning' \
     'OUT DROP -dest +private -log info')"
-check "group lease has the five rules" \
+check "group lease has the four rules, and none lets SSH in" \
   test "$(group_rules "$GEN" lease)" = "$(printf '%s\n' \
-    'IN ACCEPT -source lease_gw -p tcp -dport 22' \
     'IN DROP -source +private -log info' \
     'OUT ACCEPT -dest lease_gw' \
     'OUT DROP -p tcp -dport 25 -log warning' \
@@ -345,15 +347,15 @@ check "--apply still re-checks the files" has "re-checked, nothing to write"
 fresh "$T/cluster.v4only"; cp "$HOSTGEN" "$HOSTDIR/host.fw"; run_guest firewall
 check "a dry run shows the same diff" rc0_has "+[IPSET private] fc00::/7" "+[IPSET private] fe80::/10"
 
-sed 's/^IN ACCEPT -source lease_gw -p tcp -dport 22/IN ACCEPT -p tcp -dport 22/' "$GEN" > "$T/cluster.edited"
+sed 's/^OUT ACCEPT -dest lease_gw/OUT ACCEPT -dest 10.0.0.1/' "$GEN" > "$T/cluster.edited"
 cluster_try edited "$T/cluster.edited"
-check "an operator's edit to a group rule is shown as a difference" rc0_has "-[group lease] IN ACCEPT -p tcp -dport 22" "+[group lease] IN ACCEPT -source lease_gw -p tcp -dport 22"
+check "an operator's edit to a group rule is shown as a difference" rc0_has "-[group lease] OUT ACCEPT -dest 10.0.0.1" "+[group lease] OUT ACCEPT -dest lease_gw"
 check "and the edit stays" cmp -s "$FW/cluster.fw" "$T/cluster.before"
-awk '/^IN ACCEPT -source lease_gw/ { a = $0; next } /^IN DROP -source \+private -log info # the LAN, the sandbox, work VMs/ { print; print a; next } { print }' "$GEN" > "$T/cluster.order"
+awk '/^OUT ACCEPT -dest lease_gw/ { a = $0; next } a != "" && /^OUT DROP -p tcp -dport 25/ { print; print a; a = ""; next } { print }' "$GEN" > "$T/cluster.order"
 check "the reordered-rules fixture differs from the original" test "$(cat "$T/cluster.order")" != "$(cat "$GEN")"
 cluster_try order "$T/cluster.order"
 check "rules in another order are a difference, since the first match wins" rc0_has "differs from what this script writes now"
-sed 's/# setup path, from OPNsense/# the way in for setup/' "$GEN" > "$T/cluster.comments"
+sed 's/# DNS and the default route/# names/' "$GEN" > "$T/cluster.comments"
 cluster_try comments "$T/cluster.comments"
 check "a changed comment alone is not a difference" rc0_has "cluster.fw is current"
 
@@ -478,8 +480,7 @@ check "it does not use GROUP tenant" nothas "GROUP tenant"
 check "the lease_gw alias is checked and matches" has "alias lease_gw is 10.10.90.1"
 check "nothing of the work segment appears" nothas "10.10.60."
 check "the segment is named in the plan" has "10.10.90.10 on vmbr5, lease segment, capped"
-check "the setup path goes through OPNsense to the lease address" has "ssh -J root@10.10.0.114 alice@10.10.90.10"
-check "no AVX2 warning for the default CPU" nothas "AVX2"
+check "the way in for setup is a window, then through OPNsense to the lease address" has_all "ssh-window --vmid 113 --apply" "ssh -J root@10.10.0.114 alice@10.10.90.10"
 check "its description says Leased VM for alice" has "--description Leased VM for alice. Created by proxmox/pve-guest.sh tenant"
 check "and so does the header of its firewall file" has "# Managed by proxmox/pve-guest.sh: Leased VM for alice."
 check "it is never called a work VM" nothas "Work VM"
@@ -535,11 +536,15 @@ check "the address and gateway are on 10.10.60.0/24" has "ip=10.10.60.20/24,gw=1
 check "the VM firewall uses GROUP tenant" hasre "$GROUP_RE"'tenant$'
 check "it does not use GROUP lease" nothas "GROUP lease"
 check "the lease_gw alias is not required of a work VM" nothas "lease_gw"
-check "the setup path is the work address" has "ssh -J root@10.10.0.114 alice@10.10.60.20"
+check "the next steps name the management network" has "10.10.0.0/24, and one login"
+MGMT_LAN=192.168.7.0/24 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "and follow MGMT_LAN" has "192.168.7.0/24, and one login"
+fresh "$GEN"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "the way in for setup is the work address" has "ssh -J root@10.10.0.114 alice@10.10.60.20"
 check "a work VM's description says Work VM (isolated like a tenant) for alice" has "--description Work VM (isolated like a tenant) for alice. Created by proxmox/pve-guest.sh tenant"
 check "and so does the header of its firewall file" has "# Managed by proxmox/pve-guest.sh: Work VM (isolated like a tenant) for alice."
 check "it is not called leased" nothas "Leased VM"
-check "no AVX2 warning for a work VM" nothas "AVX2"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.90.10 --uncapped
 check "a work VM at a lease address is refused" test "$RC" -ne 0
 check "the refusal gives the work range" has "--ip must be in 10.10.60.2 to 10.10.60.254"
@@ -594,7 +599,6 @@ check "and not max" rcnz_has "'max' is not one of them"
 echo "-- a work VM keeps the existing rules"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
 check "its default is x86-64-v3" rc0_has "--cpu x86-64-v3"
-check "with no AVX2 warning at all" nothas "AVX2"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped --cpu host
 check "--cpu host is refused for a work VM" rcnz_has "never gets --cpu host"
 for m in max SandyBridge Haswell custom-avx2 x86-64-v4; do
@@ -639,6 +643,15 @@ check "nothing was created" test -z "$(grep -E '^qm (clone|set|start)' "$LOG")"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
 check "a work VM does not care about lease_gw" test "$RC" -eq 0
 check "and does not mention it" nothas "lease_gw"
+fresh; sed '/^tenant_gw /d' "$GEN" > "$FW/cluster.fw"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "a missing tenant_gw alias is a warning for a work VM in a dry run" rc0_has "alias tenant_gw is not in"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped --apply
+check "and a refusal under --apply" rcnz_has "alias tenant_gw is not in"
+check "no work VM was created" test -z "$(grep -E '^qm (clone|set|start)' "$LOG")"
+fresh; sed 's/^tenant_gw [0-9.]*/tenant_gw 10.10.61.1/' "$GEN" > "$FW/cluster.fw"
+run_guest "${TENANT_ARGS[@]}" --ip 10.10.60.20 --uncapped
+check "a tenant_gw alias with another address is warned about" rc0_has "alias tenant_gw is 10.10.61.1 in"
 
 fresh; sed '/^\[group lease\]/,$d' "$GEN" > "$FW/cluster.fw"
 run_guest "${TENANT_ARGS[@]}" --ip 10.10.90.10
@@ -1007,6 +1020,44 @@ run_guest hookscript
 check "hookscript does not run the capacity or template preflight" rc0_has "dry run" && nothas "RAM committed" && nothas "is not a VM template"
 run_guest hookscript --force
 check "--force is refused for hookscript" rcnz_has "--force is for vm, lxc and tenant"
+
+# ============================================================================
+echo
+echo "== ssh-window =="
+fresh "$GEN"
+printf '%s\n' '[OPTIONS]' 'enable: 1' '' '[RULES]' 'GROUP tenant' > "$FW/204.fw"; cp "$FW/204.fw" "$T/204.before"
+WIN_RULE='IN ACCEPT -source tenant_gw -p tcp -dport 22 -log info # ssh-window'
+run_guest ssh-window --vmid 204
+check "a dry run opens nothing and installs nothing" rc0_has "This was a dry run"
+check "the file is as it was" cmp -s "$FW/204.fw" "$T/204.before"
+check "and there is no timer" test ! -e "$UNITS/pve-ssh-window-204.timer"
+run_guest ssh-window --vmid 204 --minutes 10 --apply
+check "--apply opens it" rc0_has "open; PVE applies it" "10 minutes"
+check "the rule comes first, for OPNsense only" test "$(sed -n '/^\[RULES\]/{n;p}' "$FW/204.fw")" = "$WIN_RULE"
+check "the timer survives a reboot" fhas "$UNITS/pve-ssh-window-204.timer" "Persistent=true"
+UNTIL="$(sed -n 's/^OnCalendar=@//p' "$UNITS/pve-ssh-window-204.timer")"
+check "and fires in 10 minutes" test "$(( UNTIL - $(date +%s) ))" -gt 580 -a "$(( UNTIL - $(date +%s) ))" -le 600
+check "it is enabled and started" logged '^systemctl enable pve-ssh-window-204.timer'
+check "it is started again for a new time" logged '^systemctl restart pve-ssh-window-204.timer'
+run_guest ssh-window --vmid 204 --apply
+check "opening it twice keeps one rule" test "$(grep -c 'ssh-window' "$FW/204.fw")" -eq 1
+CLOSE="$(sed -n 's/^ExecStart=//p' "$UNITS/pve-ssh-window-204.service" | sed 's/\$\$/$/g')"
+bash -c "$CLOSE"
+check "the closing command puts the file back as it was" cmp -s "$FW/204.fw" "$T/204.before"
+bash -c "$CLOSE"
+check "and can run again" cmp -s "$FW/204.fw" "$T/204.before"
+sed 's/GROUP tenant/GROUP lease/' "$T/204.before" > "$FW/113.fw"
+run_guest ssh-window --vmid 113 --apply
+check "a lease is opened to its own gateway" grep -q '^IN ACCEPT -source lease_gw ' "$FW/113.fw"
+sed '/^GROUP/d' "$T/204.before" > "$FW/202.fw"
+for a in "--vmid 202" "--vmid 999" "--vmid 204 --minutes 121" "--vmid 204 --minutes 0" ""; do
+  # shellcheck disable=SC2086  # several words on purpose
+  run_guest ssh-window $a --apply
+  check "ssh-window ${a:-without a VM} is refused" test "$RC" -ne 0
+done
+check "and nothing was opened" test "$(grep -lE 'ssh-window' "$FW"/*.fw)" = "$FW/113.fw"
+run_guest firewall --minutes 5
+check "--minutes is refused elsewhere" rcnz_has "--minutes is for ssh-window"
 
 # ============================================================================
 echo

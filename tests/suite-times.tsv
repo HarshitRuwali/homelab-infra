@@ -1,0 +1,82 @@
+# Expected seconds per suite, read by tests/run.sh to start the slowest suites first
+# (so the parallel lanes finish together). Only the order matters; a suite missing
+# here starts before all of these. tests/suites-consistency-test.sh rejects a row that
+# names no suite of tests/suites.tsv.
+#
+# Columns, tab separated: file (as in tests/suites.tsv), median seconds.
+# Source: the median of 10 runs of the Nightly workflow (tier all) on 2026-12-24.
+# Refresh from any run's log: the PASS/FAIL lines carry each suite's seconds.
+s3-backup/tests/docs-consistency-test.sh	36.2
+s3-backup/tests/properties-test.py	28.0
+proxmox/tests/pve-guest-test.sh	26.0
+vault-viewer/tests/test_viewer.py	25.4
+aibox-model-queue/tests/test_properties.py	24.9
+vault-viewer/tests/test_deploy.sh	23.7
+s3-backup/tests/secret-parse-test.sh	20.9
+ansible/tests/network-history-test.py	20.0
+ansible/tests/segflows-test.py	18.6
+ansible/tests/net-history-backup-test.py	17.9
+vault-viewer/tests/test_install.sh	14.6
+security/tests/properties-test.py	14.5
+ansible/tests/bastion-test.py	13.9
+ingress/tests/properties-test.py	13.4
+s3-backup/tests/smoke-test.sh	13.3
+security/tests/config-test.py	11.5
+tests/test_security_automation.py	11.3
+ingress/tests/install-test.sh	11.2
+.github/scripts/conventional-commits-test.sh	10.4
+ingress/tests/render-test.sh	10.1
+ansible/tests/pve-guest-metrics-test.py	9.9
+ansible/tests/fix-properties-hypothesis-test.py	9.2
+ingress/tests/tailnet-test.sh	8.9
+.github/scripts/versioning-impact-test.sh	8.4
+ansible/tests/internet-probe-test.py	8.0
+.github/scripts/release-config-gate-test.sh	5.8
+tests/homelab-sh-test.sh	4.8
+vault-viewer/tests/docs-consistency-test.sh	4.7
+media/tests/docs-consistency-test.sh	3.6
+ansible/tests/argus-guard-test.py	3.3
+aibox-model-queue/tests/test_limits.py	2.8
+monitoring/tests/alert-rules-test.py	2.4
+ansible/tests/fixed-bugs-properties-test.py	2.1
+ansible/tests/mirror-usage-test.py	1.9
+media/tests/walkman-test.sh	1.9
+ingress/tests/docs-consistency-test.sh	1.7
+proxmox/tests/test_pve_guest.sh	1.5
+ansible/tests/argus-act-test.py	1.5
+ansible/tests/alloy-footprint-test.py	1.4
+ansible/tests/bastion-docs-test.py	1.4
+aibox-model-queue/tests/test_gate.py	1.3
+ansible/tests/dell-fan-boost-test.py	1.2
+aibox-model-queue/tests/test_reasoning.py	1.2
+aibox-model-queue/tests/test_release_cancel.py	1.2
+aibox-model-queue/tests/test_disconnect.py	1.1
+aibox-model-queue/tests/test_schema.py	1.1
+media/tests/compose-test.sh	1.1
+s3-backup/tests/deploy-test-inner.sh	1.0
+ansible/tests/er605-snmp-test.py	1.0
+proxmox/tests/docs-consistency-test.sh	1.0
+ansible/tests/desk-appliance-btusb-prepare-test.py	0.9
+ansible/tests/docker-updates-prune-test.py	0.9
+ansible/tests/tenant-monitoring-test.py	0.9
+media/tests/properties-test.py	0.9
+aibox-model-queue/tests/test_install.py	0.6
+ansible/tests/alloy-firewall-syslog-test.py	0.6
+ansible/tests/pfstats-test.py	0.6
+ansible/tests/tplink-router-poll-test.py	0.5
+ansible/tests/alloy-router-syslog-test.py	0.5
+vault-viewer/tests/test_obsidian.sh	0.4
+.github/scripts/release-config-test.sh	0.3
+tests/suites-consistency-test.sh	0.2
+ansible/tests/alloy-collector-docs-test.py	0.2
+ansible/tests/desk-appliance-docs-test.py	0.2
+ansible/tests/image-registry-docs-test.py	0.2
+ansible/tests/central-url-test.py	0.2
+monitoring/tests/config-consistency-test.sh	0.2
+tests/docs-landing-test.py	0.2
+ansible/tests/opnsense-exporter-test.py	0.2
+ansible/tests/tailscale-node-docs-test.py	0.2
+ansible/tests/grafana-admin-user-test.py	0.1
+aibox-model-queue/tests/test_docs.py	0.1
+ingress/tests/verify-target-test.sh	0.1
+media/tests/install-test.sh	0.0

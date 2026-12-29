@@ -17,13 +17,15 @@ Fixed bugs (PR #43), each checked as the property it violated:
     agree and are the llama-server port;
   * re-running install.sh narrowed the bind: for every combination of installed unit and
     environment, environment beats the unit, which beats the default, and a second run
-    changes nothing; an upstream URL with the characters install.sh escapes is verbatim.
+    changes nothing; an upstream URL reaches the service verbatim, or is refused when
+    it holds whitespace.
 
 Implicit invariants:
 
   * tool-schema cleaning leaves no grammar-hostile keyword at any walked schema position,
     leaves parameter names and data positions (enum, default, const) alone, counts
     exactly, is idempotent, and always ends with an object schema that has properties;
+    a value of the wrong type ("tools": 5, "anyOf": true) is passed on for the upstream to judge;
   * the reasoning off-switch only ever adds ``reasoning_effort: "none"``, an explicit
     ``reasoning_effort`` always wins, and it is idempotent;
   * a body the proxy does not rewrite reaches the upstream byte for byte on every path,
@@ -34,12 +36,6 @@ Implicit invariants:
     earlier waiter for another model, and always returns to idle (random arrival, hold
     and cancel schedules), including after an acquire timeout;
   * every path whose body is cleaned is a path whose model is parsed.
-
-Known violations: defects this file found in the shipped code that are recorded, not fixed
-(KNOWN_VIOLATIONS below). Each is reproduced on every run and the run fails with "no longer a
-violation: remove it" once the code is fixed. The generators still reach them: a generated
-input that hits one must show the recorded misbehaviour exactly, and the rest of its
-checks run on the input with the offending part neutralised.
 
 Hypothesis runs derandomized, so a run is the same every time; a failure prints the
 traceback with the falsifying example.
@@ -226,7 +222,7 @@ LEAF = st.fixed_dictionaries({}, optional={
 })
 
 
-# A truthy non-iterable value for a keyword the cleaner iterates (KNOWN_VIOLATIONS "anyof-not-a-list").
+# A truthy value that is not a list, for a keyword whose value should be one.
 NONITER = st.one_of(st.integers(1, 5), st.just(True))
 
 
@@ -267,85 +263,20 @@ def oracle(node):
     return out, n
 
 
+def has_noniter(node):
+    """Whether a position the cleaner walks holds a number or a boolean where a list belongs."""
+    if isinstance(node, list):
+        return any(has_noniter(n) for n in node)
+    if not isinstance(node, dict):
+        return False
+    return any((k in LIST and bool(v) and isinstance(v, (int, float)))
+               or (k in ONE + LIST and has_noniter(v))
+               or (k in MAP and isinstance(v, dict) and any(has_noniter(x) for x in v.values()))
+               for k, v in node.items())
+
+
 def tool(params):
     return {"type": "function", "function": {"name": "t", "parameters": params}}
-
-
-def neutralise(node):
-    """(copy, found): a schema with each truthy non-iterable value of a walked list keyword
-    replaced by [], found when there was one. Walks the positions the cleaner walks, no others."""
-    if isinstance(node, list):
-        parts = [neutralise(n) for n in node]
-        return [c for c, _ in parts], any(f for _, f in parts)
-    if not isinstance(node, dict):
-        return copy.deepcopy(node), False
-    out, found = {}, False
-    for k, v in node.items():
-        if k in ONE:
-            out[k], f = neutralise(v)
-            found |= f
-        elif k in LIST:
-            if v and isinstance(v, (int, float)):
-                out[k], found = [], True
-            else:
-                out[k], f = neutralise(v)
-                found |= f
-        elif k in MAP and isinstance(v, dict):
-            out[k] = {}
-            for name, sub in v.items():
-                out[k][name], f = neutralise(sub)
-                found |= f
-        else:
-            out[k] = copy.deepcopy(v)
-    return out, found
-
-
-def neutralise_body(body):
-    """(copy, ids): a request body with the known not-a-list shapes removed, and which were there."""
-    out, ids = copy.deepcopy(body), set()
-    tools = out.get("tools")
-    if tools and isinstance(tools, (int, float)):  # bool is an int
-        ids.add("tools-not-a-list")
-        out["tools"] = []
-    elif isinstance(tools, list):
-        for t in tools:
-            fn = t.get("function") if isinstance(t, dict) else None
-            if isinstance(fn, dict) and isinstance(fn.get("parameters"), dict):
-                fn["parameters"], found = neutralise(fn["parameters"])
-                if found:
-                    ids.add("anyof-not-a-list")
-    return out, ids
-
-
-def fixed(entry):
-    return AssertionError(f"known violation {entry!r} is no longer a violation: remove it from "
-                          "KNOWN_VIOLATIONS and the generator filter")
-
-
-# Defects in the shipped code that these properties found. They are recorded here and not fixed in
-# this change. Each one is reproduced by t_known_violations, and the generators still produce it:
-# a generated input that hits one must show exactly the recorded behaviour. When the code is fixed
-# the run fails with "no longer a violation: remove it".
-KNOWN_VIOLATIONS = [
-    dict(id="tools-not-a-list", file="proxy.py clean_tool_schemas",
-         what='a request whose "tools" is a truthy non-list ("tools": 5, true) answers HTTP 500',
-         why='`for tool in data.get("tools") or ()` iterates the value and raises TypeError, which the handler does not catch'),
-    dict(id="anyof-not-a-list", file="proxy.py _clean_schema",
-         what='a tool schema with a non-list anyOf/oneOf/allOf/prefixItems ("anyOf": 5) answers HTTP 500',
-         why='`for sub in node.get(key) or ()` iterates the value and raises TypeError, which the handler does not catch'),
-    dict(id="effort-null-is-off", file="proxy.py translate_reasoning",
-         what='"reasoning": {"effort": null} is treated as thinking off (reasoning_effort "none" is added)',
-         why='`str(r.get("effort", ""))` turns None into "None"; a null effort means unspecified'),
-    dict(id="install-url-hash", file="install.sh",
-         what='an upstream URL argument containing "#" makes install.sh exit 1 with a sed error ("unknown option to `s\'") before writing the unit, or writes a truncated URL',
-         why='the unit is rendered with sed using "#" as the delimiter and the escape does not cover it'),
-    dict(id="install-url-space", file="install.sh and systemd/hermes-model-queue.service",
-         what='an upstream URL containing whitespace is written unquoted; systemd splits Environment= on whitespace and the proxy gets a truncated URL',
-         why='the value is not quoted in the unit template'),
-    dict(id="install-url-percent", file="install.sh and systemd/hermes-model-queue.service",
-         what='an upstream URL containing "%" is written without doubling it; systemd expands or rejects the specifier',
-         why='"%" is not escaped as "%%" in the unit'),
-]
 
 
 def t_schema():
@@ -354,17 +285,8 @@ def t_schema():
     @settings(max_examples=250, **SET)
     @given(SCHEMA, st.sampled_from(["object", None, "string"]))
     def run(s, top_type):
-        clean_s, found = neutralise(s)
-        if found:  # the recorded misbehaviour, shown exactly; the rest is checked without it
-            try:
-                proxy.clean_tool_schemas({"tools": [tool(copy.deepcopy(s))]})
-            except TypeError:
-                cover.hit("anyof-not-a-list")
-            else:
-                raise fixed("anyof-not-a-list")
-        else:
-            cover.hit("clean")
-        dirty = dict(clean_s)
+        cover.hit("anyof-not-a-list" if has_noniter(s) else "clean")
+        dirty = dict(s)
         if top_type:
             dirty["type"] = top_type
         else:
@@ -389,7 +311,7 @@ def t_schema():
 prop("schema cleaning: no hostile keyword at a walked position, names and data untouched, exact count, idempotent", t_schema)
 
 
-# "tools" itself: mostly a list, sometimes a non-list (5 and true are KNOWN_VIOLATIONS "tools-not-a-list").
+# "tools" itself: mostly a list, sometimes a non-list (5 and true included).
 TOOL_ITEM = st.one_of(JSON.map(lambda p: {"type": "function", "function": {"name": "t", "parameters": p}}),
                       st.just({"type": "function", "function": {"name": "n"}}),
                       st.just({"type": "function"}), JSON)
@@ -404,17 +326,10 @@ def t_schema_params():
     @given(TOOLS_FIELD)
     def run(tools):
         body = {"tools": copy.deepcopy(tools)}
-        if tools and isinstance(tools, (int, float)):
-            try:
-                proxy.clean_tool_schemas(body)
-            except TypeError:
-                cover.hit("tools-not-a-list")
-                return
-            raise fixed("tools-not-a-list")
         proxy.clean_tool_schemas(body)
         if not isinstance(tools, list):
             assert body["tools"] == tools, ("a non-list tools value was rewritten", tools, body["tools"])
-            cover.hit("tools-other")
+            cover.hit("tools-not-a-list" if tools and isinstance(tools, (int, float)) else "tools-other")
             return
         cover.hit("tools-list")
         for before, after in zip(tools, body["tools"]):
@@ -433,7 +348,7 @@ def t_schema_params():
 prop("every tool with a function ends with an object-typed parameters schema carrying properties; others untouched", t_schema_params)
 
 # ------------------------------------------------------------------ reasoning off-switch
-# None is KNOWN_VIOLATIONS "effort-null-is-off": str(None) is "None", which the proxy reads as off.
+# None means unspecified. It must not be read as the string "None", which is off.
 EFFORT = st.one_of(st.sampled_from(["none", "None", " NONE ", "low", "high", "", "medium", "nonexistent"]),
                    st.none(), st.integers(), st.booleans(), st.lists(st.text(max_size=3), max_size=2))
 PADDED_NONE = st.sampled_from([" NONE ", "None", " none", "NoNe\n", "\tnone  "])
@@ -455,7 +370,7 @@ REASONING_EXAMPLES = [  # (base, reasoning, effort_top): the classes a mutation 
 
 
 def effort_null(data):
-    """The recorded input of KNOWN_VIOLATIONS "effort-null-is-off": a null effort, nothing else asking for off."""
+    """A null effort and nothing else asking for off."""
     r = data.get("reasoning")
     return ("reasoning_effort" not in data and isinstance(r, dict) and "effort" in r
             and r["effort"] is None and r.get("enabled") is not False)
@@ -475,12 +390,8 @@ def t_reasoning():
         before = copy.deepcopy(data)
         args = (base, reasoning, effort_top)
         got = proxy.translate_reasoning(data)
-        if effort_null(before):  # the recorded misbehaviour, shown exactly
-            if got is not True:
-                raise fixed("effort-null-is-off")
-            assert data == dict(before, reasoning_effort="none"), data
+        if effort_null(before):
             cover.hit("effort-null", args)
-            return
         eff = reasoning.get("effort") if isinstance(reasoning, dict) else None
         off = isinstance(reasoning, dict) and (
             reasoning.get("enabled") is False
@@ -534,7 +445,7 @@ TOOLED = st.fixed_dictionaries(
     {"model": st.sampled_from(["m", "n"]), "messages": st.just([{"role": "user", "content": "x"}])},
     optional={"tools": st.one_of(st.lists(SCHEMA.map(lambda p: tool(dict(p, type="object"))), max_size=2),
                                  st.lists(SCHEMA.map(lambda p: tool(dict(p, type="object"))), max_size=2),
-                                 st.integers(1, 5), st.just(True)),  # a non-list is KNOWN_VIOLATIONS "tools-not-a-list"
+                                 st.integers(1, 5), st.just(True)),
               "reasoning": st.one_of(st.sampled_from(OFF_SWITCHES), st.sampled_from(OFF_SWITCHES),
                                      REASONING | st.sampled_from([{"effort": "none"}, {"enabled": True}])),
               })
@@ -569,9 +480,9 @@ REWRITE_RUNS = (
     (case(with_part(reasoning=st.sampled_from(OFF_SWITCHES), tools=st.just([HOSTILE_TOOL])), st.none()), 20),
     # the embeddings path with the off-switch on and no explicit reasoning_effort
     (case(with_part(reasoning=st.sampled_from(OFF_SWITCHES)), st.none(), st.just("/v1/embeddings")), 20),
-    # KNOWN_VIOLATIONS "tools-not-a-list"
+    # tools that is not a list
     (case(with_part(tools=st.integers(1, 5) | st.just(True))), 20),
-    # KNOWN_VIOLATIONS "anyof-not-a-list"
+    # a list keyword in a schema that is not a list
     (case(with_part(tools=st.builds(lambda k, v: [tool({"type": "object", "properties": {"a": {k: v}}})],
                                     st.sampled_from(LIST), NONITER))), 20),
 )
@@ -592,16 +503,11 @@ def t_rewrite():
                 body = dict(body, reasoning_effort=effort_top)
             raw = json.dumps(body, **fmt).encode()
             got.pop("body", None)
-            clean_body, ids = neutralise_body(body)
-            if ids and path in REWRITTEN:  # the recorded misbehaviour: a 500, and nothing reaches the upstream
-                status, _ = s.req("POST", path, data=raw)
-                if status != 500:
-                    raise fixed(sorted(ids)[0])
-                assert "body" not in got, "a request answered 500 reached the upstream"
-                cover.hit("known-" + sorted(ids)[0], args)
-                settle(s)
-                assert idle(), vars(proxy.GATE)
-                return
+            t = body.get("tools")
+            if path in REWRITTEN and t and isinstance(t, (int, float)):
+                cover.hit("tools-not-a-list", args)
+            if path in REWRITTEN and isinstance(t, list) and any(has_noniter(x["function"]["parameters"]) for x in t):
+                cover.hit("anyof-not-a-list", args)
             expect, dropped, translated = copy.deepcopy(body), 0, False
             if path in REWRITTEN:
                 dropped = proxy.clean_tool_schemas(expect)
@@ -618,7 +524,7 @@ def t_rewrite():
             if translated:
                 cover.hit("translated", args)
             r = body.get("reasoning")
-            off_switch = isinstance(r, dict) and (r.get("enabled") is False or str(r.get("effort", "")).strip().lower() == "none")
+            off_switch = isinstance(r, dict) and (r.get("enabled") is False or str(r.get("effort") or "").strip().lower() == "none")
             if path not in REWRITTEN and off_switch and "reasoning_effort" not in body:
                 cover.hit("embeddings-with-off-switch", args)
                 assert json.loads(got["body"]).get("reasoning_effort") is None
@@ -633,7 +539,7 @@ def t_rewrite():
             if i == 0:
                 test = with_examples(test, [(e,) for e in REWRITE_EXAMPLES])
             test()
-    cover.check(["translated", "embeddings-with-off-switch", "tools-cleaned", "known-tools-not-a-list", "known-anyof-not-a-list"])
+    cover.check(["translated", "embeddings-with-off-switch", "tools-cleaned", "tools-not-a-list", "anyof-not-a-list"])
 
 
 prop("handler rewrites exactly as the pure functions do, only on REASONING_PATHS, and the counters match", t_rewrite)
@@ -984,28 +890,7 @@ def upstream_line(text):
     return m and (m.group(1), m.group(2))
 
 
-# How each recorded install.sh violation shows up. Used by the generated property and by t_known_violations.
-def hash_shows(url, r, text):
-    # sed fails ("unknown option to `s'", "number option ... may not be zero") or, when the "#" ends
-    # the URL, reads the rest as a comment and the unit gets a truncated URL.
-    if r.returncode == 1:
-        return "sed:" in r.stderr
-    q = upstream_line(text or "")
-    return r.returncode == 0 and bool(q) and q[1] != url
-
-
-def space_shows(url, r, text):
-    q = upstream_line(text or "")
-    return bool(q) and q[0] == "" and bool(re.search(r"\s", q[1]))
-
-
-def percent_shows(url, r, text):
-    q = upstream_line(text or "")
-    return bool(q) and q[1].count("%") == url.count("%")  # none doubled to "%%"
-
-
-# The tail of an upstream URL. One branch per recorded violation guarantees its character is present
-# ("#" hides the others, so only its own branch and the mixed one contain it).
+# The tail of an upstream URL. One branch per special character guarantees that it is present.
 URL_CHARS = "abc09&|\\/:.?=-_~+,;@"
 PLAIN_TAIL = st.text(alphabet=URL_CHARS, min_size=1, max_size=14)
 
@@ -1029,28 +914,20 @@ def t_install_upstream():
         with tempfile.TemporaryDirectory() as t:
             home = pathlib.Path(t)
             r = run_install(home, {}, [url])
-            text = unit(home) if r.returncode == 0 else None
-            ids = [i for i, hit in (("install-url-hash", "#" in url), ("install-url-space", re.search(r"\s", url)),
-                                    ("install-url-percent", "%" in url)) if hit]
-            shows = {"install-url-hash": hash_shows, "install-url-space": space_shows, "install-url-percent": percent_shows}
-            if "install-url-hash" in ids:  # it breaks the unit, so the others cannot be told apart
-                ids = ["install-url-hash"]
-            for i in ids:  # the recorded misbehaviour, exactly
-                if not shows[i](url, r, text):
-                    raise fixed(i)
-                cover.hit(i, (url,))
-            if "install-url-hash" in ids:
+            if re.search(r"\s", url):
+                assert r.returncode == 2 and "whitespace" in r.stderr, (url, r.returncode, r.stderr)
+                assert not (home / ".config/systemd/user/hermes-model-queue.service").exists(), "a refused URL left a unit"
+                cover.hit("space", (url,))
                 return
             assert r.returncode == 0, (url, r.stderr)
-            if not ids:
-                cover.hit("plain", (url,))
-            # With neither whitespace nor "%" the assignment is the URL verbatim, as written.
-            assert upstream_line(text) == ("", url) or ids, (url, text)
+            # systemd reads "%%" in a unit as "%".
+            assert upstream_line(unit(home)) == ("", url.replace("%", "%%")), url
+            cover.hit("hash" if "#" in url else "percent" if "%" in url else "plain", (url,))
     run()
-    cover.check(["install-url-hash", "install-url-space", "install-url-percent", "plain"])
+    cover.check(["hash", "space", "percent", "plain"])
 
 
-prop("install.sh renders an upstream URL verbatim for every character it escapes (& | \\) and the ordinary URL characters", t_install_upstream)
+prop("install.sh: the service gets the upstream URL verbatim, whatever its characters; whitespace is refused before anything is written", t_install_upstream)
 
 # ------------------------------------------------------------------ static invariants
 SRC = {n: (HERE / n).read_text() for n in ("proxy.py", "install.sh", "__init__.py")}
@@ -1075,38 +952,6 @@ def t_static():
 prop("proxy and plugin defaults agree on the llama-server port; cleaned paths are parsed paths; every test file is documented", t_static)
 
 
-def t_known_violations():
-    """Reproduce each recorded violation on its minimal input. Fails once the code is fixed."""
-    def status(path, body):
-        with Stack(lambda r: web.Response(body=b"ok")) as s:
-            return s.req("POST", path, json=body)[0]
-
-    def install(url):
-        with tempfile.TemporaryDirectory() as t:
-            home = pathlib.Path(t)
-            r = run_install(home, {}, [url])
-            return r, (unit(home) if r.returncode == 0 else None)
-
-    repro = {
-        "tools-not-a-list": lambda: status(CHAT, {"model": "m", "tools": 5}) == 500,
-        "anyof-not-a-list": lambda: status(CHAT, {"model": "m", "tools": [tool({"type": "object", "properties": {
-            "a": {"anyOf": 5}}})]}) == 500,
-        "effort-null-is-off": lambda: proxy.translate_reasoning({"reasoning": {"effort": None}}) is True,
-        "install-url-hash": lambda: (lambda u, r_t: hash_shows(u, *r_t))("http://h:1/a#frag", install("http://h:1/a#frag")),
-        "install-url-space": lambda: (lambda u, r_t: space_shows(u, *r_t))("http://h:1/a b", install("http://h:1/a b")),
-        "install-url-percent": lambda: (lambda u, r_t: percent_shows(u, *r_t))("http://h:1/x%2Fy", install("http://h:1/x%2Fy")),
-    }
-    assert set(repro) == {k["id"] for k in KNOWN_VIOLATIONS}, "KNOWN_VIOLATIONS and its reproducers differ"
-    for k in KNOWN_VIOLATIONS:
-        if not repro[k["id"]]():
-            raise fixed(k["id"])
-
-
-prop("each recorded violation (KNOWN_VIOLATIONS) still reproduces on its minimal input", t_known_violations)
-
-print("\nKnown violations (recorded, not fixed):")
-for k in KNOWN_VIOLATIONS:
-    print(f"  - {k['id']} ({k['file']}): {k['what']}. Why: {k['why']}")
 print()
 if FAILS:
     print(f"{len(FAILS)} FAILED")

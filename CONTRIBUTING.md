@@ -161,6 +161,11 @@ nightly workflow uses with the docker socket.
 `tests/suites-allowlist.tsv`, and when a row names a file that is gone, so a
 suite cannot sit unrun.
 
+**Order.** `tests/run.sh` starts the slowest suites first, by the median seconds
+in `tests/suite-times.tsv`, so the lanes finish together; a suite with no row
+there starts before all of them. Add a row for a suite that takes more than a
+few seconds, with the time from its first CI run.
+
 **In CI.** `checks.yml` runs the fast tier on every pull request and push to
 `master`; `nightly.yml` runs the whole table with docker every night and on
 demand. Both go through `test-suites.yml`, which pulls the image that

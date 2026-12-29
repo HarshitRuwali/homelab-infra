@@ -15,4 +15,6 @@ docker build \
 
 echo
 docker run --rm "$IMAGE" restic version
-docker run --rm "$IMAGE" rclone version | head -1
+# sed reads to the end: `head -1` would exit first and end rclone with a broken
+# pipe, which pipefail turns into a failed build.
+docker run --rm "$IMAGE" rclone version | sed -n 1p

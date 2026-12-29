@@ -9,7 +9,7 @@ Two layers. The first needs only the standard library and always runs; it reads
 the template text:
   * the listener's static labels carry job="firewall-other", and the relabel
     rule copies the syslog program name into job only for suricata, filterlog,
-    unbound and pfstats
+    unbound, pfstats and leaseflow
   * the iface and action labels are set BEFORE the drop stage, the drop selects
     on iface through alloy_syslog_drop_filterlog_iface, and the rate limit does
     not select on an interface
@@ -30,7 +30,7 @@ it pushes to a fake Loki on loopback:
   * the iface and action labels are present on what is kept, for every allowed
     value, and a forged value (any text, a third digit, a long suffix) gets no
     label while the line is still stored
-  * suricata, unbound and pfstats keep their name as job; any other sender
+  * suricata, unbound, pfstats and leaseflow keep their name as job; any other sender
     name, including near misses of an allowed one, is stored as
     job="firewall-other"
   * the rate limit applies on every interface, and caps a flood
@@ -111,8 +111,8 @@ def test_text():
         check('source_labels = ["__syslog_message_app_name"]' in body, "the relabel rule does not read the syslog app name")
         check('target_label  = "job"' in body, "the relabel rule does not write job")
         names = re.search(r'regex\s*=\s*"\^\(([^)]*)\)\$"', body)
-        check(names is not None and sorted(names.group(1).split("|")) == ["filterlog", "pfstats", "suricata", "unbound"],
-              "the relabel rule does not restrict job to suricata, filterlog, unbound and pfstats, anchored")
+        check(names is not None and sorted(names.group(1).split("|")) == ["filterlog", "leaseflow", "pfstats", "suricata", "unbound"],
+              "the relabel rule does not restrict job to suricata, filterlog, unbound, pfstats and leaseflow, anchored")
 
     process = section[section.index('loki.process "firewall_syslog"'):]
     expressions = re.findall(r"stage\.regex \{\s*expression = `([^`]*)`", process)
@@ -387,6 +387,7 @@ def test_alloy():
                 frame("suricata", '{"event_type":"alert","tag":"S-suricata"}'),
                 frame("unbound", "[1:0] info: 192.0.2.1 example.org. A IN tag=U-unbound"),
                 frame("pfstats", "banned=0 tag=P-pfstats"),
+                frame("leaseflow", '{"t":"run","tag":"L-leaseflow"}'),
                 frame("attacker42", "tag=X-attacker"),
                 frame("evil-filterlog", "tag=X-evil-filterlog"),
                 frame("Suricata", "tag=X-case"),
@@ -462,6 +463,7 @@ def check_entries(entries):
         check(re.fullmatch(ACTION_ALLOWED, lbl.get("action", "pass")) is not None,
               tag + " has the action label " + str(lbl.get("action")) + ", outside the allowed set")
     for tag, job in (("S-suricata", "suricata"), ("U-unbound", "unbound"), ("P-pfstats", "pfstats"),
+                     ("L-leaseflow", "leaseflow"),
                      ("X-attacker", "firewall-other"), ("X-evil-filterlog", "firewall-other"),
                      ("X-case", "firewall-other"), ("X-suffix", "firewall-other")):
         check(by_tag.get(tag, {}).get("job") == job,

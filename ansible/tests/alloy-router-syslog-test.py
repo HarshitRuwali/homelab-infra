@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 import jinja2
 import yaml
@@ -224,18 +225,25 @@ def test_alloy():
                     + [str(tmp / (fmt + ".alloy"))],
                     stdout=log, stderr=subprocess.STDOUT, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp)})
                 procs.append(proc)
-                time.sleep(6)
+                if not ready(http_port, proc):
+                    check(False, fmt + ": alloy did not get ready: " + (tmp / (fmt + ".log")).read_text()[-500:])
+                    continue
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                msgs = [("<%d>Nov 29 12:00:00 h a: S%d-sev" % (128 + i, i)).encode() for i in range(8)] + [
+                # The header-less line goes first: Alloy reads one socket in order, so once
+                # a later line is stored, a missing D was dropped, not late.
+                msgs = [b"<134>D-headerless-info"] + [  # no timestamp or host
+                    ("<%d>Nov 29 12:00:00 h a: S%d-sev" % (128 + i, i)).encode() for i in range(8)] + [
                     b"<134>Nov 29 12:00:00 ER605 pppd[1]: A-3164-info",          # facility 16 severity 6
                     b"<131>Nov 29 12:00:00 ER605 kernel: B-3164-err",            # severity 3
                     b"<191>Nov 29 12:00:00 evil-host evil-app[9]: C-3164-debug",  # hostile host and app name
-                    b"<134>D-headerless-info",                                   # no timestamp or host
                 ]
                 for m in msgs:
                     s.sendto(m, ("127.0.0.1", port))
                     time.sleep(0.2)
-                time.sleep(5)
+                wanted = {"A", "B", "C"} | {"S%d" % i for i in range(8)} | ({"D"} if fmt == "raw" else set())
+                deadline = time.time() + 30
+                while time.time() < deadline and not wanted <= set(tags(loki.snapshot())):
+                    time.sleep(0.2)
                 check_entries(fmt, loki.snapshot())
                 proc.kill()
                 proc.wait()
@@ -247,12 +255,30 @@ def test_alloy():
             loki.close()
 
 
-def check_entries(fmt, entries):
+def ready(http_port, proc, seconds=60):
+    """Whether Alloy reports ready, which it does once its components run."""
+    deadline = time.time() + seconds
+    while time.time() < deadline and proc.poll() is None:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/-/ready" % http_port, timeout=2):
+                return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+
+def tags(entries):
+    """Labels of each stored test line, by the tag the line starts with."""
     by = {}
     for labels, line in entries:
         m = re.search(r"([A-DS][0-9]?)-[\w-]+", line)
         if m:
             by[m.group(1)] = labels
+    return by
+
+
+def check_entries(fmt, entries):
+    by = tags(entries)
     static = {"job": "er605-syslog", "source": "er605", "host": "er605", "role": "router"}
     for tag, level in (("A", "informational"), ("B", "error"), ("C", "debug")):
         lbl = by.get(tag)

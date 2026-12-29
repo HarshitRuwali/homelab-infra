@@ -1,0 +1,11 @@
+# Managed by ansible/roles/lease_history. Do not edit by hand.
+[Unit]
+Description=Collect the records of the GPU lease portal
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec={{ lease_history_interval }}
+Unit=lease-history.service
+
+[Install]
+WantedBy=timers.target

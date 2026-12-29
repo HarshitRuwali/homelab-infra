@@ -23,7 +23,7 @@ For how variable precedence works at all, see
 | `alloy_enable_process` | `false` | per-process metrics; **opt-in on cardinality grounds** |
 | `alloy_process_keep_regex` | see file | the per-process metric names kept where `alloy_enable_process` is on; empty keeps all. The default keeps what the Host processes dashboard reads |
 | `alloy_process_drop_memtypes` | `virtual\|swapped\|proportionalResident\|proportionalSwapped` | `memtype` values of `namedprocess_namegroup_memory_bytes` dropped; empty keeps all |
-| `alloy_syslog_listener_port` | `""` | empty means no listener; `5514` in `group_vars/central` for the firewall's syslog (Suricata, filter log, resolver log, `pfstats`; any other program name is stored as `job="firewall-other"`) |
+| `alloy_syslog_listener_port` | `""` | empty means no listener; `5514` in `group_vars/central` for the firewall's syslog (Suricata, filter log, resolver log, `pfstats`, `leaseflow`; any other program name is stored as `job="firewall-other"`) |
 | `alloy_router_syslog_port` | `""` | empty means no router listener; `514` in `group_vars/central` for the ER605's UDP syslog (`job="er605-syslog"`); a port below 1024 adds the `CAP_NET_BIND_SERVICE` drop-in `alloy.service.d/30-bind-low-port.conf`. Needs the next row |
 | `alloy_router_syslog_address` | `""` | the one IPv4 address the router listener binds; `10.10.0.129` (home-LAN leg) in `group_vars/central`. Required when the port is set; the role refuses empty, `0.0.0.0` and anything that is not an IPv4 address, so the port does not answer on the sandbox leg |
 | `alloy_router_syslog_format` | `rfc3164` | `rfc3164`, `rfc5424` or `raw` (experimental in Alloy: the role then adds `--stability.level=experimental`). A datagram that does not parse is dropped and counted in `loki_source_syslog_parsing_errors_total`; switch to `raw` if the router's lines do not parse |
@@ -110,7 +110,7 @@ under [Proxmox guest NIC names](#proxmox-guest-nic-names).
 **OPNsense, over syslog.** The firewall cannot run Alloy, so it sends syslog to
 the listener `alloy_syslog_listener_port` opens (central node only). Each
 stream's `job` is the sender's syslog program name when that is one of
-`suricata` (as before), `filterlog`, `unbound` and `pfstats`; a sender with any
+`suricata` (as before), `filterlog`, `unbound`, `pfstats` and `leaseflow`; a sender with any
 other program name gets `job="firewall-other"`. All carry `source="opnsense"`,
 `host="opnsense"` and `role="firewall"`. A `filterlog` line also gets `iface`
 and `action`, read from the fifth and seventh fields of its CSV, so one
@@ -331,6 +331,39 @@ inventory, not in `host_vars` in git.
 | `mirror_usage_home` | `/opt/mirror-usage` | the script |
 | `mirror_usage_data_dir` | `/var/lib/mirror-usage` | the ledger `usage.db`, never pruned or removed by the role |
 | `mirror_usage_textfile` | `{{ alloy_textfile_dir }}/mirror-usage.prom` | the metrics file Alloy reads |
+
+## Lease history (PostgreSQL)
+
+`roles/lease_history/defaults/main.yml`. Run by `playbooks/lease-history.yml`; see
+[playbooks and roles](playbooks.md#lease_history).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `lease_history_enabled` | `false` | **the switch**; set it for the central host |
+| `lease_history_portal_selector` | `{unit="gpu-lease-portal.service"}` | Loki stream of the portal's journal |
+| `lease_history_host_selector` | `{host="t7920", job="systemd-journal"}` | Loki stream of the Proxmox host's journal, for the SSH logins |
+| `lease_history_loki_url` | `http://127.0.0.1:3100` | Loki |
+| `lease_history_first_days` | `29` | how far back the first run reads |
+| `lease_history_db_host` | `memory` | inventory name of the PostgreSQL host; the setup runs there (delegated) |
+| `lease_history_db_address` | the `ansible_host` of `lease_history_db_host` | where the collector and Grafana connect to |
+| `lease_history_db_port` | `5432` | PostgreSQL port |
+| `lease_history_db_name` | `lease_history` | the database the role creates; it never touches any other |
+| `lease_history_db_writer` | `lease_history_writer` | owns schema `lease`; used by the collector |
+| `lease_history_db_reader` | `lease_history_reader` | SELECT only; used by Grafana |
+| `lease_history_db_container` | `postgres` | the docker container running PostgreSQL |
+| `lease_history_db_superuser` | `jarvis` | the superuser the setup SQL runs as, over the container's local socket |
+| `lease_history_db_admin_database` | `postgres` | the database that superuser connects to first |
+| `lease_history_secret_dir` | `/etc/lease-history` | `writer.password` and `reader.password`, generated once, root 0700; never in git |
+| `lease_history_home` | `/opt/lease-history` | the collector and its virtualenv |
+| `lease_history_pg8000` | `pg8000==1.31.6` | the pure-python PostgreSQL driver |
+| `lease_history_interval` | `5min` | how often it runs |
+| `lease_history_textfile` | `{{ alloy_textfile_dir }}/lease-history.prom` | the metrics file Alloy reads |
+| `lease_history_matrix_enabled` | `false` | post what happens on the portal, and a weekly summary, to the alert room; see [playbooks and roles](playbooks.md#lease_history) |
+| `lease_history_matrix_url` | `http://127.0.0.1:{{ matrix_webhook_listen_port \| default(4785) }}/` | the `matrix_webhook` relay |
+| `lease_history_matrix_env_file` | `{{ grafana_env_file \| default('/etc/default/grafana-monitoring') }}` | where the relay's key and the alert room are read from, as written by `grafana_alerting` |
+| `lease_history_matrix_room` | `""` | internal id (`!...`) of another room to post to, with the relay's account in it; empty means the alert room |
+| `lease_history_grafana_provisioning_dir` | `/etc/grafana/provisioning/datasources` | where `lease-history.yml` goes |
+| `lease_history_grafana_group` | `grafana` | group of the datasource file, which holds the reader password |
 
 ## Network history (90-day tier, PostgreSQL, nethist)
 
@@ -664,6 +697,23 @@ each is for, is in `roles/bastion/README.md`; it is not repeated here. The
 Tailscale tag and the auth key lookup (`BASTION_TS_AUTHKEY`) are in
 `inventory/group_vars/bastions/main.yml`.
 
+## Lease connection records
+
+`roles/lease_netlog/defaults/main.yml`
+
+Set `lease_netlog_targets` and `lease_netlog_ignore_ssh_from` in `hosts.local.yml`,
+group `bastions`. What it collects is in
+[the security module's wiring page](https://harshitruwali.github.io/homelab-infra/security/wiring/#inside-a-leased-vm).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `lease_netlog_targets` | `[]` | one entry per leased VM: `guest` (its Proxmox name), `ssh_host` (a `Host` in the user's ssh config) and `addresses` (its own, LAN and tailnet); empty removes the collector |
+| `lease_netlog_user` | `bastion_admin_user`, else `admin` | who logs into the VMs; never root |
+| `lease_netlog_ignore_ssh_from` | `[]` | this host's addresses as the VMs see them; SSH logins from them are left out of the records |
+| `lease_netlog_interval` | `60` | seconds between two rounds, at least 30 |
+| `lease_netlog_home` | `/opt/lease-netlog` | program and settings |
+| `lease_netlog_textfile` | `{{ alloy_textfile_dir }}/lease-netlog.prom` | the last successful fetch per VM |
+
 ## Argus guard
 
 `roles/argus_guard/defaults/main.yml`
@@ -785,6 +835,7 @@ Every variable is prefixed `sshd_hardening_`. The full table is in
 | `grafana_api_url` | `http://127.0.0.1:3000` | |
 | `central_host_label` | from `host_vars` | must match `MONITOR_HOSTNAME` |
 | `grafana_alerting_static_files` | every committed rules file, plus contact points, templates, policies and mute timings | `rules-availability.yaml` is templated, not listed |
+| `grafana_alerting_lends_gpu` | unset | per host, in the inventory: `true` for the VM that is shut down while its GPU is leased to another VM. Host Down and Collector Data Lagging then follow `gpu_lease_live` of the lease portal |
 
 ## Site-wide
 

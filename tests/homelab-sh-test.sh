@@ -231,6 +231,29 @@ run -- install monitoring web1 --role collector
 check "collector dry run uses --check --diff" logged "playbooks/onboard.yml --limit web1 --check --diff"
 check "controller modules use no ssh" not_logged "ssh "
 
+echo "MODULE_ARGS reach the installer or are refused"
+run -- install ansible web1 --apply -- --tags "a b"
+check "ansible apply passes them to site.yml" logged "ansible-playbook playbooks/site.yml --limit web1 --tags a b (in"
+run -- install ansible web1 -- --tags x
+check "ansible dry run shows them for --apply" has "$OUT" "playbooks/site.yml --limit web1 --tags x"
+run -- install monitoring web1 --role collector --apply -- --tags x
+check "collector apply passes them to onboard.yml" logged "playbooks/onboard.yml --limit web1 --tags x"
+run -- install monitoring web1 --role collector -- --tags x
+check "collector dry run passes them too" logged "playbooks/onboard.yml --limit web1 --check --diff --tags x"
+reset_host; printf '#!/bin/sh\nexit 0\n' > "$EXTRA/flock"; chmod +x "$EXTRA/flock"
+run -- install s3-backup box --dest "$DEST" -- --secrets aws
+check "s3-backup dry run passes them to --check" logged "installer s3-backup/install.sh [--check --secrets aws]"
+mkdir -p "$FAKE/memory/api-service"
+for m in ingress proxmox "memory --role all" "memory --role storage" "memory --role api" \
+         "security --role dns" "security --role crowdsec" "security --role wazuh" "security --role scan"; do
+  read -r mod role <<<"$m"
+  # shellcheck disable=SC2086  # role is empty or "--role R"
+  run -- install "$mod" box $role --apply -- --surprise
+  check "$m takes none: exits 2" test "$RC" -eq 2
+  check "$m says so" has "$OUT" "takes no MODULE_ARGS: --surprise"
+  check "$m: no host was contacted" not_logged "ssh "
+done
+
 echo "HOST local: this machine, no ssh"
 reset_host; printf '#!/bin/sh\nexit 0\n' > "$EXTRA/flock"; chmod +x "$EXTRA/flock"
 run_local() { # like run, with the stubs first on PATH (they stand in for this machine's tools)
