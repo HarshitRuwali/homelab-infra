@@ -1,0 +1,130 @@
+---
+# Connection records of leased VMs. See defaults/main.yml for the settings.
+
+- name: Collect the connection records of leased VMs
+  when: lease_netlog_targets | length > 0
+  block:
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - lease_netlog_user is regex('^[a-z_][a-z0-9_-]*$')
+          - lease_netlog_user != 'root'
+          - lease_netlog_interval | int >= 30
+          - lease_netlog_targets | map(attribute='guest') | select('match', '^[A-Za-z0-9.-]+$') | list | length == lease_netlog_targets | length
+          - lease_netlog_targets | map(attribute='guest') | unique | list | length == lease_netlog_targets | length
+          - lease_netlog_targets | map(attribute='ssh_host') | select('match', '^[A-Za-z0-9][A-Za-z0-9.-]*$') | list | length == lease_netlog_targets | length
+          - lease_netlog_targets | map(attribute='addresses') | select('sequence') | reject('string') | select() | list | length == lease_netlog_targets | length
+          - lease_netlog_targets | map(attribute='addresses') | flatten | reject('match', '^[0-9a-f.:]+$') | list | length == 0
+          - lease_netlog_ignore_ssh_from | reject('match', '^[0-9a-f.:]+$') | list | length == 0
+        quiet: true
+        fail_msg: >-
+          lease_netlog needs, for each entry of lease_netlog_targets (hosts.local.yml, group
+          bastions): a unique guest name, an ssh_host, and addresses, a list of the VM's own IP
+          addresses. lease_netlog_user must not be root, lease_netlog_interval must be at
+          least 30 and lease_netlog_ignore_ssh_from must be a list of IP addresses.
+
+    - name: Ensure the program directory exists
+      ansible.builtin.file:
+        path: "{{ lease_netlog_home }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the collector
+      ansible.builtin.copy:
+        src: lease-netlog-collector.py
+        dest: "{{ lease_netlog_home }}/lease-netlog-collector.py"
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart lease-netlog-collector
+
+    - name: Install the settings
+      ansible.builtin.template:
+        src: config.json.j2
+        dest: "{{ lease_netlog_home }}/config.json"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart lease-netlog-collector
+
+    # Root owns the directory; the service owns this one file and rewrites it in place.
+    - name: Create the metrics file for the service user
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ lease_netlog_textfile }}"
+        force: false
+        owner: "{{ lease_netlog_user }}"
+        group: root
+        mode: "0644"
+
+    - name: Install the collector service
+      ansible.builtin.template:
+        src: lease-netlog-collector.service.j2
+        dest: /etc/systemd/system/lease-netlog-collector.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart lease-netlog-collector
+
+    - name: Enable and start the collector
+      ansible.builtin.systemd:
+        name: lease-netlog-collector.service
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
+    # A file left by an earlier run must not satisfy the check below.
+    - name: Note the time before the restart
+      ansible.builtin.command: date +%s
+      register: lease_netlog_marker
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Flush handlers so the restart happens before the check
+      ansible.builtin.meta: flush_handlers
+
+    # A round takes at most 45 s per VM; one that is switched off takes 10 s.
+    - name: Wait for a round to finish
+      ansible.builtin.stat:
+        path: "{{ lease_netlog_textfile }}"
+      register: lease_netlog_written
+      until: >-
+        lease_netlog_written.stat.size > 0 and
+        lease_netlog_written.stat.mtime >= lease_netlog_marker.stdout | int
+      retries: 30
+      delay: 5
+      when: not ansible_check_mode
+
+- name: Remove the collector when there is no leased VM to read
+  when: lease_netlog_targets | length == 0
+  block:
+    - name: Check for a leftover collector service
+      ansible.builtin.stat:
+        path: /etc/systemd/system/lease-netlog-collector.service
+      register: lease_netlog_unit
+
+    - name: Stop and disable the leftover collector
+      ansible.builtin.systemd:
+        name: lease-netlog-collector.service
+        enabled: false
+        state: stopped
+      when: lease_netlog_unit.stat.exists and not ansible_check_mode
+
+    # The metrics file goes too, or Alloy would keep shipping its last values.
+    - name: Remove the leftover collector files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/lease-netlog-collector.service
+        - "{{ lease_netlog_home }}"
+        - "{{ lease_netlog_textfile }}"
+      when: lease_netlog_unit.stat.exists
+
+    - name: Reload systemd after removing the leftover unit
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: lease_netlog_unit.stat.exists and not ansible_check_mode

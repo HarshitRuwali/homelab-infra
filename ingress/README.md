@@ -46,7 +46,7 @@ systemd/             ingress-dns@.service, the template for the two dnsmasq inst
 sites.example.tsv    Example site data (documentation addresses only)
 hosts.example.tsv    Example host records
 .gitignore           Keeps a real sites.tsv or hosts.tsv out of git
-tests/               Render, installer, Caddy access and docs-consistency tests
+tests/               Render, installer, Caddy access, docs-consistency and property tests
 docs/                MkDocs source for the published site
 mkdocs.yml           Site configuration
 ```
@@ -82,6 +82,7 @@ or a running service.
 ./tests/tailnet-test.sh                     # Caddy: who reaches a tailnet site, how redirects change
 ./tests/install-test.sh                     # install.sh in a container: validate, order, rollback
 ./tests/docs-consistency-test.sh            # docs against the code
+./tests/properties-test.sh                  # Hypothesis: render.sh against a model of the documented grammar (docker, or a python with hypothesis)
 ```
 
 The render test checks the rendered Caddyfile with Caddy in a container, runs

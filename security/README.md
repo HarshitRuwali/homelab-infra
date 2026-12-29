@@ -12,7 +12,7 @@ firewall only sees traffic that crosses it, so anything sharing a layer 2
 segment, or any multi-homed host, is invisible to it. That is why this stack
 pairs a network sensor with host agents rather than relying on either alone.
 
-Four guests, **8 vCPU, 15.5 GB RAM, 81 GB disk** in total, sized for roughly
+Four guests, **8 vCPU, 15.5 GB RAM, 96 GB disk** in total, sized for roughly
 15 monitored hosts at 30 day retention. Suricata and the NetFlow capture run on
 the firewall itself and need no guest. Full specs, and the working behind each
 number, in [docs/reference](docs/reference/index.md).
@@ -98,6 +98,7 @@ the fleet or the dashboard:
 | `provision-security-stack.sh` | Creates the four guests on Proxmox. Dry run by default. |
 | `install/` | One installer per guest, same dry-run convention. |
 | `opnsense/pfstats/` | The per-minute `pfstats` line the firewall writes to syslog, and its installer. Run on the firewall, not on a guest. See [Wiring](docs/wiring/index.md#pfstats). |
+| `opnsense/leaseflows/` | What the leased VMs sent and received, per destination and site name, as syslog lines, and its installer. Run on the firewall. See [Wiring](docs/wiring/index.md#leaseflows). |
 | `opnsense/segflows/` | Inter-segment traffic accounting from the firewall's NetFlow: Prometheus counters through node_exporter and a permanent ledger on the firewall, with its installer and removal. Run on the firewall, not on a guest. See [Routers and firewall](https://harshitruwali.github.io/homelab-infra/monitoring/monitoring/routers/#inter-segment-traffic). |
 | `docs/` | The MkDocs site published at the link below. |
 
@@ -131,10 +132,9 @@ and against a sandboxed copy of the system directories it writes to, so it
 checks what the scripts would do to a host: dry runs, the upgrade preflight and
 holds, agent group creation, HTTPS-only downloads (no wget without
 `--max-redirect=0`, the cloud image checksum check against a stubbed curl), and
-the guest table against the docs. Both test files list the defects they found
-in the shipped code in a `KNOWN_VIOLATIONS` table: each is reported on every
-run, and a check fails with "no longer a violation: remove it" once the code is
-fixed.
+the guest table against the docs. A defect that is found and not fixed at once
+goes into its `KNOWN_VIOLATIONS` table (empty now): it is reported on every run,
+and a check fails with "no longer a violation: remove it" once the code is fixed.
 `properties-test.sh` runs in a `python:3.12-slim` container (or a python3 that
 has `hypothesis` and `pyyaml`) and installs nothing on the host.
 `PROP_EXAMPLES=N` changes the example count; the draws are fixed, and

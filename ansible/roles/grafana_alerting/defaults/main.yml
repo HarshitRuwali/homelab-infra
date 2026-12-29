@@ -47,3 +47,6 @@ grafana_alerting_static_files:
   # rule uses noDataState: OK: only the host that runs the backup has these
   # series; see the file's header.
   - rules-backup.yaml
+  # The GPU lease portal, from its own textfile metrics. noDataState: OK
+  # everywhere: only the portal's host has these series.
+  - rules-compute.yaml

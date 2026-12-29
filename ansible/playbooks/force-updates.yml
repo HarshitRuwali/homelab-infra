@@ -85,10 +85,12 @@
         update_cache: true
       changed_when: false
 
+    # grep exits 1 when nothing matches, which means 0 pending. Only that is
+    # forgiven: an apt-get that cannot even simulate the upgrade stops here.
     - name: Record what is pending before the upgrade
       ansible.builtin.shell: |
         set -o pipefail
-        apt-get --just-print upgrade 2>/dev/null | grep -c '^Inst ' || true
+        apt-get --just-print upgrade 2>/dev/null | { grep -c '^Inst ' || [ $? -eq 1 ]; }
       args: {executable: /bin/bash}
       register: force_update_before
       # Read-only, and must run under --check too: a skipped shell task
@@ -142,9 +144,12 @@
     - name: Count what is still pending afterwards
       ansible.builtin.shell: |
         set -o pipefail
-        apt-get --just-print upgrade 2>/dev/null | grep -c '^Inst ' || true
+        apt-get --just-print upgrade 2>/dev/null | { grep -c '^Inst ' || [ $? -eq 1 ]; }
       args: {executable: /bin/bash}
       register: force_update_after
+      # Reported, not fatal: a host that fails here would drop out of the reboot
+      # list below, and its upgrade has already happened.
+      failed_when: false
       # Read-only, and must run under --check too: a skipped shell task
       # registers a stub, so the report below would reference an
       # undefined stdout and fail the very dry run you use to preview.
@@ -171,7 +176,8 @@
         msg: >-
           {{ inventory_hostname }}:
           {{ force_update_before.stdout | trim }} pending ->
-          {{ force_update_after.stdout | trim }} remaining.
+          {{ (force_update_after.stdout | trim) if force_update_after.rc == 0
+             else 'UNKNOWN (apt-get failed)' }} remaining.
           {{ 'REBOOT REQUIRED' if force_update_reboot.stat.exists else 'no reboot needed' }}
 
 # ---------------------------------------------------------------------------

@@ -59,17 +59,7 @@ ansible_ssh_common_args: >-
   -o StrictHostKeyChecking=accept-new
 
 # --- Patching ------------------------------------------------------------
-# This host DOES auto-apply security updates, but never to the monitoring
-# stack itself. Those five packages are upgraded deliberately by
-# `scripts/lxc-update.sh central`, which re-renders their configs in the same
-# run. Letting unattended-upgrades bump them instead would:
-#   - restart grafana/prometheus/loki, blinding the fleet at 03:00
-#   - reload nginx, briefly 502-ing every collector's ingest path
-#   - upgrade a package whose config file this repo owns, without
-#     re-rendering that config
-#
-# So: OS and security patches here, stack upgrades stay a supervised action.
-# Nothing held back here by policy either. Consequence to be aware of: a
+# Nothing is held back on this host by policy. Consequence to be aware of: a
 # grafana/loki/prometheus/nginx upgrade restarts those services, so the
 # monitoring itself has a brief gap and collectors may see a short 502 on the
 # ingest path. Their configs are still owned by scripts/lxc-update.sh, so

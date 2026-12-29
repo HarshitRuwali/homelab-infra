@@ -82,7 +82,7 @@ TABLE_NAMES = {  # --table / report name -> daily table, monthly view
 }
 
 DEFAULT_WAN = "wan1"   # the label used while the ER605 poller has no wan label yet
-SEGMENTS_RE = "LAN|TENANT|DMZ|LAB|LEASE|WAN"
+SEGMENTS_RE = "LAN|TENANT|DMZ|LAB|LEASE|SHARE|WAN"
 GUEST_DEV = "(tap|veth)[0-9]+i[0-9]+"
 
 # ------------------------------------------------------------------ schema ---
@@ -124,7 +124,7 @@ DAILY = [
      ("day", "wan")),
     ("segment_daily",
      "One row per IST day per OPNsense interface: bytes routed for each segment.",
-     [("interface", "text NOT NULL", "OPNsense interface label: LAN, TENANT, DMZ, LAB, LEASE or WAN."),
+     [("interface", "text NOT NULL", "OPNsense interface label: LAN, TENANT, DMZ, LAB, LEASE, SHARE or WAN."),
       ("received_bytes", "bigint", "Bytes the segment's hosts sent into the firewall."),
       ("transmitted_bytes", "bigint", "Bytes the firewall delivered to the segment.")],
      ("day", "interface")),

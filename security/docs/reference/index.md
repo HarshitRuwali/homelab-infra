@@ -63,7 +63,7 @@ for anything wanting kernel tunables, raw sockets or its own memory locking.
 | every monitored host | `sec-crowdsec` | 8080/tcp | CrowdSec LAPI |
 | LAN clients | `sec-dns` | 53/tcp, 53/udp | DNS |
 | admin | `sec-dns` | 3000/tcp | AdGuard UI |
-| the firewall | the central stack | 5514/tcp | Syslog into Loki: Suricata EVE alerts, the filter log, the resolver log and `pfstats`. Not 1514, which is Wazuh's |
+| the firewall | the central stack | 5514/tcp | Syslog into Loki: Suricata EVE alerts, the filter log, the resolver log, `pfstats` and `leaseflow`. Not 1514, which is Wazuh's |
 | the home router (`10.10.0.1`) | the central stack, home-LAN address `10.10.0.129` only | 514/udp | Syslog into Loki: PPPoE, WAN link and DHCP events (`job="er605-syslog"`). Same segment, so it does not cross the firewall. The router has no port setting; Alloy binds it with `CAP_NET_BIND_SERVICE` only |
 | admin | `sec-scan` | 9392/tcp, 443/tcp | Greenbone UI, **bound to loopback**; reach it over an SSH tunnel through your jump host |
 | `sec-scan` | everything it scans | any | Scans, originated from the sandbox bridge. Trusted-side targets see the firewall's address |
@@ -107,8 +107,8 @@ own the dashboard.
 Wazuh alerts reach Grafana by tailing `/var/ossec/logs/alerts/alerts.json` with
 the Alloy collector that monitored hosts already run, labelled `job="wazuh"`.
 Suricata's EVE alerts go to Loki as `job="suricata"`, and the firewall's filter
-log, resolver log and per-minute state table line as `job="filterlog"`,
-`job="unbound"` and `job="pfstats"` ([Wiring](../wiring/index.md#3-firewall-streams-and-flow-visibility)).
+log, resolver log, per-minute state table line and lease traffic lines as
+`job="filterlog"`, `job="unbound"`, `job="pfstats"` and `job="leaseflow"` ([Wiring](../wiring/index.md#3-firewall-streams-and-flow-visibility)).
 None needs new collector software.
 
 ## Licences

@@ -82,6 +82,9 @@
     enabled: true
     state: started
     daemon_reload: true
+  # The unit file is not installed in check mode, so a fresh central host has
+  # nothing to enable.
+  when: not ansible_check_mode
 
 - name: Flush handlers before the smoke test
   ansible.builtin.meta: flush_handlers

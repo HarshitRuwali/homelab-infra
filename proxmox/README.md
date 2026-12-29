@@ -218,11 +218,18 @@ then hand it over.
    AVX state, so AVX2 is not the line. `--uncapped` VMs are not held to the
    list; `--cpu host` is still refused for them.
 
-2. **Log in through OPNsense**, the only host a tenant VM accepts SSH from:
+2. **Open the SSH window and log in through OPNsense.** A tenant VM accepts
+   SSH from no network. `ssh-window` lets OPNsense in, to this one VM, for 30
+   minutes (`--minutes`, 120 at most):
 
    ```bash
+   ./pve-guest.sh ssh-window --vmid 113 --apply      # on the Proxmox host
    ssh -J root@10.10.0.114 alice@10.10.90.10
    ```
+
+   A timer on disk closes it, also after a reboot or a power cut. A session
+   that is open at that moment stays until it ends. To close it early:
+   `systemctl start pve-ssh-window-113.service`. Later repairs work the same way.
 
    `-J`, not `ssh -A` and a second hop: your key stays on your laptop
    instead of being forwarded into OPNsense.
@@ -286,11 +293,14 @@ regenerated. That's why step 4 comes first.
   hard-coded in the VM (such as `8.8.8.8`) is redirected to it. DNS over TLS
   (TCP 853) and DNS over QUIC (UDP 853) are blocked. DNS over HTTPS, and DNS
   inside your own Tailscale tunnel, can't be seen.
-- The firewall logs the new connections from the VM (addresses, ports, time)
-  and the DNS lookups it answers, and keeps those records for 30 days. It does
-  not see the content of the traffic, and traffic inside your own Tailscale
-  tunnel, or through an exit node, shows only as one connection to a relay or
-  peer. See [Monitoring tenants](#monitoring-tenants).
+- Network activity is recorded. The records are kept for 30 days, and daily totals
+  for the largest destinations without a limit. The firewall logs the new
+  connections from the VM (addresses, ports, time), the amount of data, the site
+  names and the DNS lookups it answers. A small recorder in the VM
+  (`lease-netlog`) logs the same facts, names apart, for the connections inside
+  your Tailscale tunnel. Neither sees the content of the traffic, and the
+  commands you run are not recorded. The login message says so too. Please leave
+  the recorder running. See [Monitoring tenants](#monitoring-tenants).
 - Please don't make it a Tailscale exit node. Your browsing would leave from
   my home IP.
 
@@ -548,7 +558,7 @@ your own. Which one a VM is on depends on what it is:
 | Attacking other guests through the CPU | A lease's CPU model hides AVX and AVX2, so its guest cannot run the gather instructions that GDS (Downfall) style attacks need. This adds to the host's microcode and kernel mitigations and does not replace them. The script refuses any model for a lease that is not on its list of ones that hide AVX. |
 | Joining your tailnet | Tailscale in the VM is logged in with **the tenant's** account, never yours. Your tailnet routes `10.10.0.0/24` and its ACLs allow everything, so one login with your account would hand them your network. |
 | Reaching your network | A lease is on `vmbr5`, a bridge only OPNsense is on, never `vmbr0` (which carries the hypervisor's own address). The `lease` firewall group drops every private range in both directions, except the lease gateway, and logs each drop; the ranges are listed below, IPv6 included. OPNsense blocks the same ranges. |
-| Reaching each other | A lease shares no segment with a work VM (`vmbr2`). Every tenant's inbound policy is DROP, the only exception being SSH from OPNsense (your setup path), and other leases and work VMs are private addresses. `ipfilter` pins each VM to its one IP, and `macfilter` to its MAC, so it can't pose as a neighbour. `dhcp: 0` and `radv: 0` stop it handing out DHCP leases or router advertisements. |
+| Reaching each other | A lease shares no segment with a work VM (`vmbr2`). Every tenant's inbound policy is DROP, with no exception for SSH: OPNsense gets in only while an `ssh-window` is open, so whoever holds a key to OPNsense does not hold one to the VMs. Other leases and work VMs are private addresses. `ipfilter` pins each VM to its one IP, and `macfilter` to its MAC, so it can't pose as a neighbour. `dhcp: 0` and `radv: 0` stop it handing out DHCP leases or router advertisements. |
 | Starving your services | Reserved RAM (no ballooning), half the default CPU weight, disk capped at 100 MB/s and 2000 IOPS each way, network at 12.5 MB/s (`TENANT_*` to change). `--uncapped` drops all but the reserved RAM, so it's for your own VMs only. |
 | Filling the host's conntrack table | A packets-per-second ceiling on each lease's tap (see [Packet-rate limit](#packet-rate-limit)), which the byte cap on the NIC does not give. `host.fw` also raises the table size and shortens the half-open timeout. |
 | Abuse from your home IP | Outbound port 25 is blocked, in the hypervisor group and on OPNsense. On the LEASE interface OPNsense allows each source 10000 states in the TCP pass rule and 10000 in the rule for every other protocol, so up to 20000 in all, and 300 new TCP connections per 10 seconds; a source over the connection rate is banned for up to an hour. DNS over TLS (TCP 853) and DNS over QUIC (UDP 853) are blocked. Suricata on OPNsense sees their traffic. |
@@ -571,9 +581,9 @@ drop in both directions:
 | `fc00::/7` | IPv6 unique local, which includes the tailnet's `fd7a::/48` |
 
 The script refuses to create a tenant while either firewall group (`tenant` or
-`lease`) is missing from `cluster.fw`, while the lease gateway alias
-(`lease_gw`) is missing or points elsewhere, or while the datacenter firewall
-is off, so there is never a moment when a tenant VM is unfiltered.
+`lease`) is missing from `cluster.fw`, while the gateway alias of the VM's
+segment (`lease_gw`, or `tenant_gw` with `--uncapped`) is missing or points
+elsewhere, or while the datacenter firewall is off, so there is never a moment when a tenant VM is unfiltered.
 
 What you can't prevent from the outside: a tenant can make their VM an exit
 node on their own tailnet, and then their browsing leaves from your home IP.
@@ -713,7 +723,7 @@ is missing. It never rewrites a `cluster.fw` that has both groups. It does not:
 
 - install the SMT unit, the sysctl file or the modules-load file above;
 - touch OPNsense: the LEASE and TENANT interfaces, their rules, the DNS
-  redirect, Unbound logging, Suricata, the syslog forwarding, the SSH setup path;
+  redirect, Unbound logging, Suricata, the syslog forwarding, SSH on it for the setup hop;
 - configure Alloy or Loki, or run the `pve_guest_metrics` role: the log and
   metric pipeline is Ansible's;
 - create the bridges (`vmbr5`, `vmbr2`) or attach OPNsense's NICs to them;
@@ -759,7 +769,7 @@ interface:
 - **Suricata** on the LEASE interface too. Its alerts carry the interface in
   `in_iface`: `vtnet5` for a lease, `vtnet2` for a work VM.
 - **Logs to Loki.** The firewall's filter log, the resolver log and a
-  per-minute `pfstats` line go by syslog to the host that runs Alloy's syslog
+  per-minute `pfstats` line, and what the leases sent and received (`leaseflow`), go by syslog to the host that runs Alloy's syslog
   listener, which stores them in Loki. See
   [the wiring page](../security/docs/wiring/index.md) for the receiving side
   and [Monitoring tenants](#monitoring-tenants) for what ends up where.
@@ -835,10 +845,11 @@ LAN has no way in.
 
 ### Monitoring tenants
 
-Not from inside. Alloy in a tenant VM would need the fleet's collector
+Mostly from outside. Alloy in a tenant VM would need the fleet's collector
 password, which the tenant could read and use to forge metrics or logs for any
-host, and a path from its segment to the ingest endpoint. Watch them from the
-outside instead.
+host, and a path from its segment to the ingest endpoint. The one thing that runs
+in a leased VM holds no secret and sends nothing by itself: see
+[inside a leased VM](#inside-a-leased-vm).
 
 **The hypervisor sees each VM's CPU, memory, disk and network, and the
 per-VM metrics are in Grafana.** The `pve_guest_metrics` Ansible role
@@ -859,6 +870,7 @@ They reach Loki as these streams:
 | `job="pve-firewall"` | what the hypervisor firewall dropped (its rules log at `info`, SMTP at `warning`); labels `chain` and `vmid` | the `vmid` label |
 | `job="suricata"` | IDS alerts; the field `in_iface` is `vtnet2` for a work VM and `vtnet5` for a lease | the source IP |
 | `job="pfstats"` | the state table and the interface counters, once a minute | not per VM |
+| `job="leaseflow"` | leases only: bytes per destination, and the site names of TLS, QUIC and HTTP connections | the `vm` field |
 
 In Grafana's Explore view, on the Loki data source:
 
@@ -871,8 +883,30 @@ In Grafana's Explore view, on the Loki data source:
 Loki keeps 30 days on the live install: it takes the retention from
 `LOKI_RETENTION_PERIOD` in `.env` on the central node, set to `720h` there; see
 [Retention](../monitoring/docs/operations/retention.md#loki-retention-for-the-tenant-logs).
-The firewall also keeps the TLS server names and HTTP hosts a VM connects to in
-its local Suricata `eve.json`, which is not shipped to Loki.
+For a work VM the TLS server names and HTTP hosts stay in the firewall's local
+Suricata `eve.json`, which is not shipped to Loki.
+
+#### Inside a leased VM
+
+`lease-netlog-setup.sh` installs a recorder in a leased VM: a service that writes
+one journal line per network connection opened and closed (addresses, ports, times
+and bytes), and a login notice that says so. It is the only place where the
+traffic of the VM's Tailscale tunnel can be seen. It does not record commands,
+logins or content. Tell your friend before you install it. From the machine that
+holds the VM's key, with the VM running:
+
+```bash
+ssh alice-vm sudo bash -s            < lease-netlog-setup.sh   # dry run
+ssh alice-vm sudo bash -s -- --apply < lease-netlog-setup.sh
+```
+
+`--remove --apply` takes it out again. The VM cannot reach the homelab, so the
+admin jump host fetches the lines: add the VM to `lease_netlog_targets` and run
+`playbooks/lease-netlog.yml`
+([variables](../ansible/docs/reference/variables.md#lease-connection-records)).
+
+Your friend has `sudo` and can stop the recorder. The alert Lease VM Recorder Quiet
+fires when that happens while the VM runs, and the firewall's records go on.
 
 What none of this covers, or covers only in part:
 
@@ -881,13 +915,15 @@ What none of this covers, or covers only in part:
 - **Tailscale.** What runs inside a tenant's own Tailscale tunnel, or through
   their exit node, is encrypted: the firewall sees one flow to a relay or a
   peer, not where it was going, and a DNS lookup inside the tunnel is not seen
-  at all. DNS over HTTPS is invisible for the same reason.
+  at all. The recorder inside a leased VM sees the connections in the tunnel, not
+  what an exit node does with them. DNS over HTTPS is invisible for the same reason.
 - **Gaps in the logs themselves.** The log lines for a source the overload ban
   blocks are rate-limited on the way into Loki (the firewall's own log has all
   of them). The hypervisor's log is limited by PVE to one line a second per
   rule. Inbound flows to `--allow` ports are not logged on the hypervisor.
 - **Flows that never leave the guest.** Whatever happens between processes
-  inside the VM does not cross a segment, so no log here sees it.
+  inside the VM does not cross a segment, so no log here sees it. The recorder in
+  a leased VM leaves loopback out.
 
 ## Reference
 
@@ -986,6 +1022,7 @@ host or changes anything outside a temporary directory:
 ```bash
 ./tests/pve-guest-test.sh            # the script in a sandbox, with shims for qm, pvesh and the rest
 ./tests/docs-consistency-test.sh     # this README and the usage block against the script
+./tests/lease-netlog-setup-test.sh   # the recorder's installer in a scratch tree
 ```
 
 The first runs a copy of `pve-guest.sh` with its host paths moved into a

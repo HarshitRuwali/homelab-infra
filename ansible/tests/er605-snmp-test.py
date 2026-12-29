@@ -43,6 +43,7 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import sys
 import tempfile
 
@@ -380,6 +381,24 @@ check(booked(lr.db) == {}, f"a failed update must leave no partial booking: {boo
 lr.update(smp(ts(27, 1, 1, 0), 1600, 160))
 check(booked(lr.db) == {"2026-11-27T01:00:00Z": (600, 60)}, f"the next poll books from the last committed state: {booked(lr.db)}")
 
+# A ledger that cannot be read when the metrics are written is a logged error, not the end of the poller.
+def unreadable(self):
+    raise sqlite3.OperationalError("database is locked")
+real_info, real_scrape, real_write = poller.Ledger.reboot_info, poller.scrape, poller.write_prom
+written = []
+poller.Ledger.reboot_info, poller.scrape, poller.write_prom = unreadable, lambda ts, wans: poller.build_sample(BODY, ts), written.append
+try:
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        poller.run(data_dir=str(tmp / "locked"), once=True)
+    check("poll_error" in said.getvalue() and "database is locked" in said.getvalue(), f"a locked ledger must be logged: {said.getvalue()}")
+    check(len(written) == 1 and "er605_uptime_seconds" in "".join(written), "the router's own metrics are still written")
+    check("er605_reboots_total" not in "".join(written) and "er605_pppoe_reconnects_total" not in "".join(written),
+          "the ledger's counters are left out, not written as zero")
+except sqlite3.Error as e:
+    errors.append(f"a locked ledger stops the poller: {e!r}")
+finally:
+    poller.Ledger.reboot_info, poller.scrape, poller.write_prom = real_info, real_scrape, real_write
+
 # Finding 3: pe-wan1_poe missing from a poll (redial) keeps the old session state.
 lp = poller.Ledger(str(tmp / "redial.db"))
 lp.update(smp(base, 1000, 100, 100_000_00, 90_000_00, 500, 50))
@@ -478,7 +497,6 @@ CREATE TABLE reconnects (id INTEGER PRIMARY KEY, at REAL NOT NULL, previous_sess
 CREATE TABLE reboots (id INTEGER PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE state (key TEXT PRIMARY KEY, value);
 """
-import sqlite3
 oldp = str(tmp / "old.db")
 od = sqlite3.connect(oldp)
 od.executescript(OLD_SCHEMA)

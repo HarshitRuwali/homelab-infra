@@ -84,24 +84,7 @@ PACKAGES = ["wazuh-indexer", "wazuh-manager", "wazuh-dashboard"]
 # Real defects in the shipped code that these checks expose and that are not fixed in the change that adds
 # the checks. Each one is reported on every run. A check fails on any violation that is not listed here, and
 # fails with "no longer a violation: remove it" once the code is fixed, so a fix is never silent.
-KNOWN_VIOLATIONS = {
-    "only/empty-element": (
-        "provision-security-stack.sh:84",
-        "`--only ,` passes the name validation",
-        "`for _n in ${ONLY//,/ }` drops empty elements, so a list with no guest in it selects nothing and exits 0"),
-    "only/blank-element": (
-        "provision-security-stack.sh:84,107",
-        "`--only ' sec-dns'` passes the name validation and selects no guest",
-        "word splitting trims the blank, but selected() compares the untrimmed string, so nothing matches and exit is 0"),
-    "only/glob": (
-        "provision-security-stack.sh:84",
-        "`--only 'sec-d*'` passes the name validation in a directory that holds a file named sec-dns",
-        "the unquoted `${ONLY//,/ }` is globbed against the current directory (fix: IFS=, read -ra)"),
-    "docs/readme-totals": (
-        "README.md:15",
-        "the README totals do not equal the sums of the GUESTS rows",
-        "the README still gives the old disk total; docs/reference/index.md gives the right one"),
-}
+KNOWN_VIOLATIONS = {}
 
 
 def logical_lines(text):
@@ -538,7 +521,7 @@ class Provisioning(unittest.TestCase):
         m = re.search(r"\*\*(\d+) vCPU, ([\d.]+) GB RAM, (\d+) GB disk\*\*", (SEC / "README.md").read_text())
         self.assertTrue(m, "the totals sentence is gone from README.md")
         got = (int(m.group(1)), float(m.group(2)), int(m.group(3)))
-        check_known(self, "docs/", {} if got == want else {"docs/readme-totals": f"README says {got}, the guests sum to {want}"})
+        self.assertEqual(got, want, "README.md totals (vCPU, GB RAM, GB disk) against the sums of the GUESTS rows")
 
     def test_vmids_and_names_are_unique_and_each_guest_has_an_installer(self):
         rows, _ = guests()
@@ -598,19 +581,17 @@ class Provisioning(unittest.TestCase):
         return subprocess.run(["bash", str(SEC / "provision-security-stack.sh"), "--only", value], capture_output=True, text=True,
                               env=env, timeout=30, cwd=cwd)
 
-    def test_only_known_violations(self):
-        """Values that name no guest but pass the validation, and exit 0 as root. Recorded, not fixed here."""
+    def test_only_rejects_empty_and_blank_elements_and_globs(self):
+        """selected() compares the elements as written, so each of these would select no guest and exit 0."""
         rows, _ = guests()
         names = [r[0] for r in rows]
-        found = {}
-        for key, value, files in (("only/empty-element", ",", ()), ("only/blank-element", " sec-dns", ()),
-                                  ("only/glob", "sec-d*", names), ("only/glob", "sec-dn?", names)):
-            p = self.run_only(value, files)
-            if p.returncode != 2:
-                found.setdefault(key, f"--only {value!r}: exit {p.returncode}")
-        # the same values are all rejected when nothing in the directory can be matched, except the first two
-        self.assertEqual(self.run_only("sec-d*").returncode, 2, "a glob with no matching file stays literal and is rejected")
-        check_known(self, "only/", found)
+        for value, files in ((",", ()), (",sec-dns", ()), ("sec-dns,,sec-scan", ()), (" sec-dns", ()), ("sec-dns ", ()),
+                             ("sec-dns sec-scan", ()), ("sec-dns\nsec-scan", ()), ("sec-dns\n", ()),
+                             ("sec-d*", names), ("sec-dn?", names), ("sec-d*", ())):
+            with self.subTest(only=value, files=files):
+                p = self.run_only(value, files)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn("no such guest", p.stderr)
 
     def test_only_rejects_every_one_character_edit_of_a_guest_name(self):
         rows, _ = guests()

@@ -62,12 +62,23 @@ immich_sync() {
   (( failed == 0 )) || die "one or more Immich sync targets failed"
 }
 
+# "<bytes> <objects>" of the mirror. Fails, printing nothing, when S3 cannot be
+# asked: an unknown size must not read as an empty mirror.
 immich_remote_size() {
   [[ "$IMMICH_ENABLED" == "1" ]] || { echo "0 0"; return 0; }
-  local json
-  json="$(rclone_run size "s3:${S3_BUCKET}/${IMMICH_PREFIX}" --json --fast-list 2>/dev/null || echo '{}')"
-  local bytes count
-  bytes="$(printf '%s' "$json" | grep -o '"bytes":[0-9]*' | cut -d: -f2)"
-  count="$(printf '%s' "$json" | grep -o '"count":[0-9]*' | cut -d: -f2)"
-  echo "${bytes:-0} ${count:-0}"
+  local json bytes count
+  json="$(rclone_run size "s3:${S3_BUCKET}/${IMMICH_PREFIX}" --json --fast-list 2>/dev/null)" || return 1
+  bytes="$(printf '%s' "$json" | grep -o '"bytes":[0-9]*' | cut -d: -f2)" || return 1
+  count="$(printf '%s' "$json" | grep -o '"count":[0-9]*' | cut -d: -f2)" || return 1
+  echo "$bytes $count"
+}
+
+# The same, as text for a person.
+immich_remote_summary() {
+  local stats
+  if stats="$(immich_remote_size)"; then
+    printf '%s across %s objects' "$(human "${stats%% *}")" "${stats##* }"
+  else
+    printf 'size unknown (cannot read the mirror)'
+  fi
 }
