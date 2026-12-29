@@ -22,8 +22,10 @@
 #
 # The table is tests/suites.tsv (tab separated: file, module, tier, needs,
 # command); the consistency suite tests/suites-consistency-test.sh keeps it
-# complete. Commands run from the repository root, in table order, so list the
-# slowest suites first. Run it in the shared image for a CI-like environment:
+# complete. Commands run from the repository root, slowest first by the seconds
+# in tests/suite-times.tsv (a suite it does not list starts before all of them;
+# ties keep table order), so the lanes finish together. Run it in the shared
+# image for a CI-like environment:
 #
 #   docker build -t homelab-test tests/image
 #   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/repo:ro \
@@ -32,19 +34,21 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 TABLE="${SUITES_TABLE:-$ROOT/tests/suites.tsv}"
+TIMES="${SUITE_TIMES:-$ROOT/tests/suite-times.tsv}"
 
 tier=fast needs=auto jobs="" list=0 limit=900 keep=""
 modules=()
 usage() { sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; /^$/d'; }
+need_value() { (($# >= 2)) || { echo "run.sh: $1 needs a value" >&2; usage >&2; exit 2; }; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --tier) tier="${2:-}"; shift 2 ;;
-    --module) modules+=("${2:-}"); shift 2 ;;
-    --needs) needs="${2:-}"; shift 2 ;;
-    --jobs|-j) jobs="${2:-}"; shift 2 ;;
-    --timeout) limit="${2:-}"; shift 2 ;;
-    --keep-logs) keep="${2:-}"; shift 2 ;;
+    --tier) need_value "$@"; tier="$2"; shift 2 ;;
+    --module) need_value "$@"; modules+=("$2"); shift 2 ;;
+    --needs) need_value "$@"; needs="$2"; shift 2 ;;
+    --jobs|-j) need_value "$@"; jobs="$2"; shift 2 ;;
+    --timeout) need_value "$@"; limit="$2"; shift 2 ;;
+    --keep-logs) need_value "$@"; keep="$2"; shift 2 ;;
     --list) list=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "run.sh: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -122,9 +126,21 @@ run_one() { # run_one <index>
   fi
 }
 
+# Start order: longest expected run first, unknown suites before every known one.
+declare -A secs_of=()
+if [[ -r "$TIMES" ]]; then
+  while IFS=$'\t' read -r f s; do
+    [[ -z "$f" || "$f" == \#* ]] && continue
+    secs_of[$f]="$s"
+  done <"$TIMES"
+fi
+order=()
+while IFS=$'\t' read -r _ i; do order+=("$i"); done < <(
+  for i in "${!sel_file[@]}"; do printf '%s\t%s\n' "${secs_of[${sel_file[i]}]:-999999}" "$i"; done | sort -t$'\t' -k1,1gr -k2,2n -s)
+
 start=$EPOCHREALTIME
 running=0
-for i in "${!sel_file[@]}"; do
+for i in "${order[@]}"; do
   if [[ -n "${sel_skip[i]}" ]]; then
     printf 'SKIP  %7s  %s (%s)\n' "" "${sel_file[i]}" "${sel_skip[i]}"
     continue
@@ -145,6 +161,10 @@ done
 
 for i in "${failed[@]}"; do
   printf '\n==== FAILED: %s (%s)\n' "${sel_file[i]}" "${sel_cmd[i]}"
+  # A long suite can print its failing check well before the end.
+  head -n -60 "$logs/$i.log" | sed 's/\x1b\[[0-9;]*m//g' \
+    | grep -aE '(^|[^[:alnum:]_])(FAIL|FAILED|ERROR|not ok)([^[:alnum:]_]|$)' | head -n 20
+  printf -- '---- last 60 lines ----\n'
   tail -n 60 "$logs/$i.log"
 done
 

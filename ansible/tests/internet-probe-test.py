@@ -978,7 +978,8 @@ w1 = [ln for ln in out.splitlines() if ln.startswith("wan1")][0].split()
 check("availability_%" in out and "ongoing" in out and "0:30:00" in out and "old" not in out and "target" not in out, f"paths report: {out}")
 check(w1[1] == "2" and w1[2] == "0:15:00" and w1[3] == f"{100 * (1 - 900 / (7 * 86400)):.3f}", f"wan1 row: {w1}")
 check("no path outages recorded" in probe.report_paths(os.path.join(TMP, "lan-report-oldschema", "outages.db"), 7, NOW), "a ledger without the path table reads empty")
-sys.argv = ["internet-probe.py", "--data-dir", d, "--report", "paths"]
+# main() counts --days from the real clock, and the fixture's dates are fixed.
+sys.argv = ["internet-probe.py", "--data-dir", d, "--report", "paths", "--days", str(int((time.time() - NOW) / 86400) + 30)]
 out_buf = io.StringIO()
 with contextlib.redirect_stdout(out_buf):
     rc = probe.main()

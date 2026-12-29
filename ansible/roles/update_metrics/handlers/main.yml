@@ -9,3 +9,4 @@
   ansible.builtin.systemd:
     name: fleet-update-metrics.service
     state: started
+  when: not ansible_check_mode

@@ -129,7 +129,7 @@ all:
 
                 # Reached through lan_jump_host; see the overlay below.
                 app-01:
-                  pve_vmid: 106
+                  pve_vmid: 108
                   ansible_host: 10.0.1.11
                   ansible_user: root
                   monitor_role: service
@@ -294,11 +294,10 @@ all:
         pi-01: {}
         router-01: {}
         app-01: {}
-        # The central stack auto-applies OS and security patches, but the
-        # monitoring services themselves (grafana, prometheus, loki, alloy,
-        # nginx) are blacklisted in group_vars/central. Those stay on the
-        # deliberate `scripts/lxc-update.sh central` path, so an unattended
-        # run can never restart the stack that is watching the fleet.
+        # The central stack auto-applies every update, the monitoring services
+        # (grafana, prometheus, loki, alloy, nginx) included, so a nightly run can
+        # restart them for a moment. To hold them back, list them in
+        # uu_package_blacklist in group_vars/central, which is empty.
         monitor-lxc: {}
         # The jump host: every update nightly, never a reboot
         # (docs/fleet/bastion.md, Keeping it patched).
@@ -373,6 +372,13 @@ all:
         # The bastion's tailnet address, after it has joined (`tailscale ip -4`
         # on it). Tailnet-reached groups are pinned to it with from=.
         admin_keys_bastion_tailnet_address: 100.64.0.5
+        # Leased VMs whose connection records are fetched (playbooks/lease-netlog.yml,
+        # roles/lease_netlog). ssh_host is a Host of the login user's ssh config, for
+        # example a bastion_ssh_extra_hosts entry. The second list is this host's own
+        # address as the VMs see it.
+        lease_netlog_targets: []
+        #   - { guest: alice-vm, ssh_host: alice-vm, addresses: [10.0.90.10, 100.64.0.10] }
+        lease_netlog_ignore_ssh_from: [100.64.0.5]
         # Argus's action limits (playbooks/argus-guard.yml, roles/argus_guard).
         # Approvals are read from this room, and only a message whose sender is
         # exactly this Matrix user id approves. Required; the role has no default.

@@ -103,7 +103,7 @@ Run from this directory:
 ./tests/compose-test.sh                     # rendered compose file: ports, network, secret
 ./tests/docs-consistency-test.sh            # docs against the code, and the files mkdocs.yml loads
 ./tests/install-test.sh                     # install.sh against fake docker and tailscale
-./tests/walkman-test.sh                     # walkman.py name helpers, in a python container
+./tests/walkman-test.sh                     # walkman.py name helpers and upgrade planning, in a python container
 ./tests/properties-test.py                  # every service, port, mount, secret and setting checked against its invariant
 ```
 

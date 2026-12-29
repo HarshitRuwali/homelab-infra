@@ -386,12 +386,12 @@ loki.process "docker" {
 // the monitoring box had raised them. Labels on the stream take precedence
 // over external_labels, which is what makes this override work.
 loki.relabel "firewall_syslog" {
-  // The syslog program name becomes `job`, for the four programs the firewall
+  // The syslog program name becomes `job`, for the five programs the firewall
   // runs. Suricata keeps job="suricata", the value every dashboard and rule
-  // already selects; the others (filterlog, unbound, pfstats) get their own
-  // job instead of being stored as Suricata.
+  // already selects; the others (filterlog, unbound, pfstats, leaseflow) get
+  // their own job instead of being stored as Suricata.
   //
-  // Only those four. The listener cannot tell who is connecting and the
+  // Only those five. The listener cannot tell who is connecting and the
   // program name is whatever the sender writes, so copying it unchecked would
   // let anyone who can reach the port create streams without limit. Any other
   // name leaves the listener's static job="firewall-other" in place. The
@@ -399,7 +399,7 @@ loki.relabel "firewall_syslog" {
   // line.
   rule {
     source_labels = ["__syslog_message_app_name"]
-    regex         = "^(suricata|filterlog|unbound|pfstats)$"
+    regex         = "^(suricata|filterlog|unbound|pfstats|leaseflow)$"
     target_label  = "job"
     replacement   = "$1"
   }

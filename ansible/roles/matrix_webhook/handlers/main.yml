@@ -4,3 +4,4 @@
     name: matrix-webhook
     state: restarted
     daemon_reload: true
+  when: not ansible_check_mode

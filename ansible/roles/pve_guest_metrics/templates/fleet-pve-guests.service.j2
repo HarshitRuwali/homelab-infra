@@ -11,7 +11,7 @@ Type=oneshot
 User=root
 ExecStart={{ pve_guest_metrics_script }}
 
-# One pvesh call per guest, plus four iptables listings, one tc listing per
+# At most two pvesh calls, eight iptables and ip6tables listings, one tc listing per
 # running tenant VM and one streamed conntrack -L. A wedged cluster
 # filesystem must not hold the timer forever.
 TimeoutStartSec=120

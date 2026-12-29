@@ -1,0 +1,24 @@
+---
+# Fetches the connection records of leased VMs from the admin host (the `bastions` group)
+# into its journal, from where Alloy ships them to Loki. The recorder in the VM is
+# proxmox/lease-netlog-setup.sh. See files/lease-netlog-collector.py for the format.
+
+# One entry per leased VM. Empty removes the collector. Set it in hosts.local.yml:
+#   lease_netlog_targets:
+#     - guest: alice-vm                  # its name in Proxmox, which the alert rule joins on
+#       ssh_host: alice-vm               # a Host of lease_netlog_user's ~/.ssh/config
+#       addresses: [10.10.90.10, 100.64.0.10]   # its own, to tell in from out
+lease_netlog_targets: []
+
+# Who logs into the VMs: the user whose ~/.ssh has the key and the known host key.
+lease_netlog_user: "{{ bastion_admin_user | default('admin') }}"
+
+# This host's own addresses as the VMs see them. SSH logins from them are the collector's,
+# one a minute, and are left out. Other SSH from this host is left out with them.
+lease_netlog_ignore_ssh_from: []
+
+# Seconds between two rounds.
+lease_netlog_interval: 60
+
+lease_netlog_home: /opt/lease-netlog
+lease_netlog_textfile: "{{ alloy_textfile_dir }}/lease-netlog.prom"

@@ -57,6 +57,13 @@ def configure_wazuh(path):
     atomic_write(path, "\n".join(ET.tostring(child, encoding="unicode") for child in root) + "\n")
 
 
+def section(parent, key):
+    """parent[key] as a mapping, made when it is missing. A key with nothing under it loads as None."""
+    if parent.get(key) is None:
+        parent[key] = {}
+    return parent[key]
+
+
 def configure_crowdsec(config_path, credentials_path, url):
     import yaml
     from urllib.parse import urlparse
@@ -66,13 +73,14 @@ def configure_crowdsec(config_path, credentials_path, url):
     # An empty or comment-only file loads as None.
     config = yaml.safe_load(Path(config_path).read_text()) or {}
     credentials = yaml.safe_load(Path(credentials_path).read_text()) or {}
-    server = config.setdefault("api", {}).setdefault("server", {})
+    api = section(config, "api")
+    server = section(api, "server")
     server["listen_uri"] = "0.0.0.0:8080"
-    server.setdefault("tls", {}).update(cert_file="/etc/crowdsec/tls/server.crt",
-                                         key_file="/etc/crowdsec/tls/server.key")
+    section(server, "tls").update(cert_file="/etc/crowdsec/tls/server.crt",
+                                  key_file="/etc/crowdsec/tls/server.key")
     credentials["url"] = url
     credentials["ca_cert_path"] = "/etc/crowdsec/tls/ca.crt"
-    config["api"].setdefault("client", {}).pop("insecure_skip_verify", None)
+    section(api, "client").pop("insecure_skip_verify", None)
     credentials.pop("insecure_skip_verify", None)
     atomic_write(config_path, yaml.safe_dump(config, sort_keys=False))
     atomic_write(credentials_path, yaml.safe_dump(credentials, sort_keys=False))

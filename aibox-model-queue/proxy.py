@@ -117,7 +117,40 @@ REASONING_PATHS = ("/v1/chat/completions", "/v1/completions",
 # reasoning_off_translated: off-switches this proxy rewrote.
 # reasoning_off_forwarded:  requests sent upstream with thinking off, by any route (the wire truth).
 STATS = {"reasoning_off_translated": 0, "reasoning_off_forwarded": 0,
-         "tool_schema_keywords_dropped": 0}
+         "tool_schema_keywords_dropped": 0, "alias_rewrites": 0}
+
+
+def load_aliases(text: str) -> dict:
+    """Parse MODEL_PROXY_ALIASES: alias name -> body fields forced onto the request.
+
+    Every entry must name the real model, otherwise the alias itself would reach the
+    gate and the upstream. A bad value stops the proxy at start instead of surfacing
+    as failed requests later."""
+    if not text.strip():
+        return {}
+    aliases = json.loads(text)
+    if not isinstance(aliases, dict) or not all(
+            isinstance(v, dict) and isinstance(v.get("model"), str) and v["model"]
+            for v in aliases.values()):
+        raise ValueError('MODEL_PROXY_ALIASES must map each alias to an object with a "model"')
+    return aliases
+
+
+# Extra model names served by the resident model. An alias is rewritten before the gate,
+# so it shares the running batch instead of queueing as a different model.
+ALIASES = load_aliases(os.environ.get("MODEL_PROXY_ALIASES", ""))
+
+
+def apply_alias(data: dict) -> bool:
+    """Rewrite *data* in place when its model is an alias. True if changed."""
+    model = data.get("model")
+    forced = ALIASES.get(model) if isinstance(model, str) else None
+    if not forced:
+        return False
+    if "reasoning_effort" in forced:
+        data.pop("reasoning", None)  # the client's switch must not fight the forced effort
+    data.update(forced)
+    return True
 
 # Validation-only schema keywords the llama.cpp grammar compiler (used by LM Studio and
 # llama-server alike) can choke on.
@@ -143,8 +176,8 @@ def _clean_schema(node) -> int:
         if key in node:
             dropped += _clean_schema(node[key])
     for key in _SUB_LIST:
-        for sub in node.get(key) or ():
-            dropped += _clean_schema(sub)
+        if isinstance(node.get(key), list):  # anything else is not ours to judge: the upstream answers
+            dropped += _clean_schema(node[key])
     for key in _SUB_MAP:
         sub = node.get(key)
         if isinstance(sub, dict):
@@ -160,7 +193,8 @@ def clean_tool_schemas(data: dict) -> int:
     ``properties`` key LM Studio's request validator required (no-argument tools often omit
     it; harmless on llama-server)."""
     fixed = 0
-    for tool in data.get("tools") or ():
+    tools = data.get("tools")
+    for tool in tools if isinstance(tools, list) else ():
         fn = tool.get("function") if isinstance(tool, dict) else None
         if not isinstance(fn, dict):
             continue
@@ -182,7 +216,8 @@ def translate_reasoning(data: dict) -> bool:
     r = data.get("reasoning")
     if not isinstance(r, dict):
         return False
-    if r.get("enabled") is False or str(r.get("effort", "")).strip().lower() == "none":
+    effort = r.get("effort")  # null means unspecified
+    if r.get("enabled") is False or (isinstance(effort, str) and effort.strip().lower() == "none"):
         data["reasoning_effort"] = "none"
         return True
     return False
@@ -215,6 +250,7 @@ class ModelGate:
 
     async def acquire(self, model: str) -> None:
         ticket = next(self._tickets)
+        admitted = False
         async with self._cond:
             self._waiters.append((ticket, model))
             try:
@@ -227,11 +263,16 @@ class ModelGate:
                         self._cond.wait_for(lambda: self._admissible(ticket, model)),
                         timeout=ACQUIRE_TIMEOUT,
                     )
+                admitted = True
             finally:
                 try:
                     self._waiters.remove((ticket, model))
                 except ValueError:
                     pass
+                if not admitted:
+                    # Timed out or cancelled: whoever queued behind this one may
+                    # join the running batch now, without waiting for a release.
+                    self._cond.notify_all()
             if self.current != model:
                 log.info("switching box to %s", model)
             self.current = model
@@ -286,6 +327,10 @@ async def handle(request: web.Request) -> web.StreamResponse:
         except ValueError:
             data = None
         if isinstance(data, dict):
+            aliased = apply_alias(data)
+            if aliased:
+                STATS["alias_rewrites"] += 1
+                body = json.dumps(data).encode("utf-8")
             model = data.get("model")
             if path in REASONING_PATHS:
                 dropped = clean_tool_schemas(data)

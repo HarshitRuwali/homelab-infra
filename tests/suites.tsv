@@ -12,8 +12,8 @@
 #            pdf-runtime: needs ARTIFACTS_PDF_RUNTIME (Chromium for the PDF export).
 #   command  run with bash -c from the repository root; the file's name must appear in it.
 #
-# Slowest first inside a tier: run.sh starts rows in order, so the long suites
-# begin early and the lanes finish together.
+# Row order does not matter for speed: run.sh starts the slowest suites first, by
+# tests/suite-times.tsv.
 tests/suites-consistency-test.sh	repo	fast	none	bash tests/suites-consistency-test.sh
 ansible/tests/alloy-collector-docs-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-collector-docs-test.py
 ansible/tests/alloy-firewall-syslog-test.py	ansible	fast	none	python3 -I ansible/tests/alloy-firewall-syslog-test.py
@@ -26,7 +26,10 @@ ansible/tests/er605-snmp-test.py	ansible	fast	none	python3 -I ansible/tests/er60
 ansible/tests/grafana-admin-user-test.py	ansible	fast	none	python3 -I ansible/tests/grafana-admin-user-test.py
 ansible/tests/image-registry-docs-test.py	ansible	fast	none	python3 -I ansible/tests/image-registry-docs-test.py
 ansible/tests/internet-probe-test.py	ansible	fast	none	python3 -I ansible/tests/internet-probe-test.py
+ansible/tests/lease-netlog-test.py	ansible	fast	none	python3 -I ansible/tests/lease-netlog-test.py
+ansible/tests/leaseflows-test.py	ansible	fast	none	python3 -I ansible/tests/leaseflows-test.py
 ansible/tests/mirror-usage-test.py	ansible	fast	none	python3 -I ansible/tests/mirror-usage-test.py
+ansible/tests/lease-history-test.py	ansible	fast	none	python3 -I ansible/tests/lease-history-test.py
 ansible/tests/network-history-test.py	ansible	fast	none	python3 -I ansible/tests/network-history-test.py
 ansible/tests/opnsense-exporter-test.py	ansible	fast	none	python3 -I ansible/tests/opnsense-exporter-test.py
 ansible/tests/pfstats-test.py	ansible	fast	none	python3 -I ansible/tests/pfstats-test.py
@@ -43,6 +46,7 @@ ansible/tests/bastion-test.py	ansible	fast	none	python3 -I ansible/tests/bastion
 ansible/tests/central-url-test.py	ansible	fast	none	python3 -I ansible/tests/central-url-test.py
 ansible/tests/net-history-backup-test.py	ansible	fast	none	python3 -I ansible/tests/net-history-backup-test.py
 ansible/tests/fixed-bugs-properties-test.py	ansible	fast	none	python3 -I ansible/tests/fixed-bugs-properties-test.py
+ansible/tests/regressions-test.py	ansible	fast	none	python3 -I ansible/tests/regressions-test.py
 ansible/tests/fix-properties-hypothesis-test.py	ansible	fast	none	python3 ansible/tests/fix-properties-hypothesis-test.py
 aibox-model-queue/tests/test_disconnect.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_disconnect.py
 aibox-model-queue/tests/test_docs.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_docs.py
@@ -53,6 +57,7 @@ aibox-model-queue/tests/test_reasoning.py	aibox-model-queue	fast	none	cd aibox-m
 aibox-model-queue/tests/test_release_cancel.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_release_cancel.py
 aibox-model-queue/tests/test_schema.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_schema.py
 aibox-model-queue/tests/test_properties.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_properties.py
+aibox-model-queue/tests/test_aliases.py	aibox-model-queue	fast	none	cd aibox-model-queue && python3 -I tests/test_aliases.py
 ingress/tests/docs-consistency-test.sh	ingress	fast	none	cd ingress/tests && ./docs-consistency-test.sh
 ingress/tests/install-test.sh	ingress	fast	none	cd ingress/tests && ./install-test.sh
 ingress/tests/render-test.sh	ingress	fast	none	cd ingress/tests && ./render-test.sh
@@ -65,8 +70,10 @@ media/tests/install-test.sh	media	fast	none	cd media/tests && ./install-test.sh
 media/tests/properties-test.py	media	fast	none	cd media/tests && python3 -I ./properties-test.py
 media/tests/walkman-test.sh	media	nightly	docker	cd media/tests && ./walkman-test.sh
 monitoring/tests/config-consistency-test.sh	monitoring	fast	none	bash monitoring/tests/config-consistency-test.sh
+monitoring/tests/grafana-env-test.sh	monitoring	fast	none	bash monitoring/tests/grafana-env-test.sh
 monitoring/tests/alert-rules-test.py	monitoring	fast	none	python3 -I monitoring/tests/alert-rules-test.py
 proxmox/tests/docs-consistency-test.sh	proxmox	fast	none	bash proxmox/tests/docs-consistency-test.sh
+proxmox/tests/lease-netlog-setup-test.sh	proxmox	fast	none	bash proxmox/tests/lease-netlog-setup-test.sh
 proxmox/tests/pve-guest-test.sh	proxmox	fast	none	bash proxmox/tests/pve-guest-test.sh
 proxmox/tests/test_pve_guest.sh	proxmox	fast	root	bash proxmox/tests/test_pve_guest.sh
 vault-viewer/tests/docs-consistency-test.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/docs-consistency-test.sh
@@ -75,6 +82,7 @@ vault-viewer/tests/test_install.sh	vault-viewer	fast	none	cd vault-viewer && ./t
 vault-viewer/tests/test_obsidian.sh	vault-viewer	fast	none	cd vault-viewer && ./tests/test_obsidian.sh
 vault-viewer/tests/test_viewer.py	vault-viewer	fast	none	cd vault-viewer && python3 tests/test_viewer.py
 s3-backup/tests/docs-consistency-test.sh	s3-backup	fast	none	bash s3-backup/tests/docs-consistency-test.sh
+s3-backup/tests/build-test.sh	s3-backup	fast	none	bash s3-backup/tests/build-test.sh
 s3-backup/tests/smoke-test.sh	s3-backup	fast	root	REPO=$PWD/s3-backup bash s3-backup/tests/smoke-test.sh
 s3-backup/tests/deploy-test-inner.sh	s3-backup	fast	root	rm -rf /src && cp -r $PWD/s3-backup /src && bash s3-backup/tests/deploy-test-inner.sh
 s3-backup/tests/secret-parse-test.sh	s3-backup	nightly	docker	s3-backup/docker/build.sh >/dev/null && s3-backup/tests/secret-parse-test.sh

@@ -87,6 +87,9 @@
         enabled: true
         state: started
         daemon_reload: true
+      # The unit files are not installed in check mode, so a host with no prior
+      # deployment has nothing to enable.
+      when: not ansible_check_mode
 
     # noqa command-instead-of-module: the systemd module can change a unit's
     # state but cannot READ the next scheduled activation. This is a read.
