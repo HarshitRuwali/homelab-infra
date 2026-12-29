@@ -1,0 +1,18 @@
+---
+# Network connection records of the leased VMs, fetched from the admin jump host.
+#
+#   ansible-playbook playbooks/lease-netlog.yml -e @extra-vars/from-bastion.yml --check --diff
+#   ansible-playbook playbooks/lease-netlog.yml -e @extra-vars/from-bastion.yml
+#
+# Inert unless the `bastions` entry in the inventory sets lease_netlog_targets (see
+# roles/lease_netlog/defaults/main.yml); an empty list removes the collector. First install
+# the recorder in the VM with proxmox/lease-netlog-setup.sh. No secrets.
+# NOT in site.yml: it uses the bastion's own ssh key to log into someone else's VM.
+# Dashboard: monitoring/grafana/dashboards/fleet/tenant-activity.json (playbooks/dashboards.yml).
+
+- name: Collect the connection records of leased VMs
+  hosts: bastions
+  become: true
+  gather_facts: false
+  roles:
+    - lease_netlog

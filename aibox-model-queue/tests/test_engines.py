@@ -349,11 +349,8 @@ async def s_rewrites(e, up):
     for bad in ({"model": "m", "tools": 5}, {"model": "m", "tools": [{"function": {
             "parameters": {"type": "string", "anyOf": 5}}}]}):
         code, _, _ = await e.post(bad)
-        if e.kind == "python":
-            check(code == 500, "wrong-typed schema answers 500 (python)")
-        else:
-            check(code == 200 and up.seen[-1]["body"] == json.dumps(bad).encode(),
-                  "wrong-typed schema is relayed unchanged (rust)")
+        check(code == 200 and up.seen[-1]["body"] == json.dumps(bad).encode(),
+              "wrong-typed schema is relayed unchanged")
     check((await e.status())["active"] == 0, "no slot is left behind")
 
     # NaN sends the Rust engine down its lenient path, which uses U+F8FF internally.
@@ -469,16 +466,9 @@ async def s_disconnect(e, up):
     a2 = asyncio.create_task(held("q-a2", "A"))
     await e.until(lambda s: s["queued"] == ["B", "A"])
     wb.close()
-    if e.kind == "rust":
-        st = await e.until(lambda s: s["queued"] == [] and s["active"] == 2)
-        check(st["queued"] == [] and st["active"] == 2,
-              "a queued client that hangs up leaves; those behind it join (rust)")
-    else:
-        # proxy.py drops the waiter. Whether the one behind it joins now or at the next
-        # release depends on asyncio: from Python 3.13 a cancelled Condition.wait() wakes
-        # another waiter, earlier versions wake nobody.
-        st = await e.until(lambda s: "B" not in s["queued"])
-        check("B" not in st["queued"], "a queued client that hangs up leaves the queue (python)")
+    st = await e.until(lambda s: s["queued"] == [] and s["active"] == 2)
+    check(st["queued"] == [] and st["active"] == 2,
+          "a queued client that hangs up leaves; those behind it join")
     up.event("q-a").set()
     up.event("q-a2").set()
     await asyncio.gather(a, a2)

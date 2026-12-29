@@ -280,7 +280,7 @@ docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECO
 | `test_install.py` | `install.sh` keeps an installed unit's bind, port, upstream and engine, probes every bound address, switches between the engines |
 | `test_engines.py` | both engines as subprocesses over real sockets: relay, rewrites, gate, disconnects, streaming, errors, timeouts, shutdown, configuration, and random request bodies compared between the two |
 | `test_docs.py` | docs, installer and code of both engines agree on environment variables, the default upstream and the unit placeholders |
-| `test_properties.py` | the general rule behind each fixed bug and the module's invariants, generated with Hypothesis or exhaustive: schema cleaning, reasoning off-switch, byte-for-byte relay, bearer token, upstream failures, body limit, gate fairness and release, `install.sh` bind and upstream rendering, default upstream agreement. Runs derandomized. Defects it found and the module does not fix yet are listed in `KNOWN_VIOLATIONS`, reproduced on every run, and the run fails once one is fixed so the entry gets removed |
+| `test_properties.py` | the general rule behind each fixed bug and the module's invariants, generated with Hypothesis or exhaustive: schema cleaning, reasoning off-switch, byte-for-byte relay, bearer token, upstream failures, body limit, gate fairness and release, `install.sh` bind and upstream rendering, default upstream agreement. Runs derandomized |
 
 `test_engines.py` runs the Rust engine only when `MODEL_QUEUE_BINARY` names a binary,
 and prints a `SKIP` line otherwise:
@@ -343,10 +343,8 @@ cover, which cannot show that no other difference exists.
 | `https://` upstream | Used | Refused at start |
 | Upstream URL with credentials or a query, or not a URL; empty `MODEL_PROXY_HOST` | Not checked at start | Refused at start |
 | Negative `MODEL_PROXY_MAX_BODY_MB` | Every request gets `413` | Requests with a body get `413`, those without one are relayed |
-| A tool schema value of the wrong type (`"tools": 5`, a non-list `anyOf`) | `500` | The value is skipped and the request relayed |
 | A request body sent chunked | Forwarded with both `Transfer-Encoding` and `Content-Length`, which an upstream rejects | Relayed |
 | A compressed request body | Decompressed but still labelled compressed | Relayed as sent, not inspected or gated |
-| A queued client hangs up | Before Python 3.13, requests queued behind it wait for the next release; from 3.13 one of them is woken at once | All that may run join the running batch at once |
 | `Accept-Encoding` | The client's, else `gzip, deflate`; compressed answers are decompressed | `identity`; an answer compressed anyway keeps its `Content-Encoding` |
 | Upstream redirect | Followed | Relayed |
 | Upstream cookies | Stored (for a named host) and sent with later requests | Not stored |

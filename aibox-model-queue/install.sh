@@ -34,7 +34,7 @@ PYTHON="${MODEL_QUEUE_PYTHON:-$HOME/.hermes/hermes-agent/venv/bin/python}"
 EXISTING_UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT_NAME"
 unit_value() {
   [ -f "$EXISTING_UNIT" ] || return 0
-  sed -n "s/^Environment=$1=//p" "$EXISTING_UNIT" | head -n 1
+  sed -n "s/^Environment=$1=//p" "$EXISTING_UNIT" | head -n 1 | sed 's/%%/%/g'
 }
 PORT="${MODEL_PROXY_PORT:-$(unit_value MODEL_PROXY_PORT)}"
 PORT="${PORT:-8099}"
@@ -68,8 +68,13 @@ if [ "$#" -gt 1 ]; then
   exit 2
 fi
 
-# Escape values used as sed replacement text so custom URLs remain literal.
-UPSTREAM_ESCAPED="$(printf '%s' "$UPSTREAM" | sed 's/[&|\\]/\\&/g')"
+case "$UPSTREAM" in
+  *[[:space:]]*) echo "the upstream URL holds whitespace (write it as %20): $UPSTREAM" >&2; exit 2 ;;
+esac
+
+# Escape values used as sed replacement text so custom URLs remain literal ("#" is
+# the delimiter below), and double "%", which systemd reads as a specifier.
+UPSTREAM_ESCAPED="$(printf '%s' "$UPSTREAM" | sed -e 's/%/%%/g' -e 's/[&|#\\]/\\&/g')"
 
 case "$ENGINE" in
   python)
@@ -140,5 +145,5 @@ for _ in $(seq 1 20); do
 done
 
 echo "FAILED: no response on${BAD} port ${PORT} after 20s" >&2
-systemctl --user status "$UNIT_NAME" --no-pager | tail -20 >&2
+systemctl --user status "$UNIT_NAME" --no-pager | tail -20 >&2 || true  # non-zero for a failed unit
 exit 1

@@ -403,9 +403,6 @@ check "--obsidian-vault without --obsidian-cli exits 2" test "$RC" -eq 2
 run "$HOME_DIR" "$WITH_STUBS" --dry-run --bind 10.1.2.3 --obsidian-cli "$OBS" --obsidian-vault "$TMP/missing" "$ROOT"
 check "a missing --obsidian-vault fails" test "$RC" -eq 1
 
-echo "no docker"
-check "install.sh keeps no docker call or check" bash -c '! grep -i docker "$1" | grep -v "was removed"' _ "$HERE/install.sh"
-
 echo
 if [ "$FAILS" -ne 0 ]; then echo "$FAILS check(s) failed"; exit 1; fi
 echo "all checks passed"

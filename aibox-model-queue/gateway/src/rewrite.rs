@@ -409,12 +409,11 @@ pub fn translate_reasoning(data: &mut Object) -> bool {
     let Some(Value::Object(reasoning)) = data.get("reasoning") else {
         return false;
     };
-    let effort_is_none = match reasoning.get("effort") {
-        // proxy.py compares str(effort).lower(), so an explicit null also reads "none"
-        Some(Value::Null) => true,
-        Some(Value::String(s)) => s.trim().to_lowercase() == "none",
-        _ => false,
-    };
+    // an explicit null means unspecified
+    let effort_is_none = reasoning
+        .get("effort")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().to_lowercase() == "none");
     if reasoning.get("enabled") == Some(&Value::Bool(false)) || effort_is_none {
         data.insert("reasoning_effort".into(), "none".into());
         return true;
@@ -479,7 +478,7 @@ mod tests {
         let translated = |v: Value| translate_reasoning(&mut object(v));
         assert!(translated(json!({"reasoning": {"enabled": false}})));
         assert!(translated(json!({"reasoning": {"effort": " None "}})));
-        assert!(translated(json!({"reasoning": {"effort": null}})));
+        assert!(!translated(json!({"reasoning": {"effort": null}})));
         assert!(!translated(
             json!({"reasoning": {"enabled": 0, "effort": "low"}})
         ));
