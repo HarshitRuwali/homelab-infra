@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/security-v0.3.0...security-v0.4.0) (2026-12-29)
+
+
+### Features
+
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+* **monitoring:** record what leased VMs send and receive, per destination and inside their tailnet tunnel ([#111](https://github.com/HarshitRuwali/homelab-infra/issues/111)) ([7ebb544](https://github.com/HarshitRuwali/homelab-infra/commit/7ebb544e23856af685b2218762dc829f59d7258a))
+* **monitoring:** watch the second lease segment for shared VMs ([#113](https://github.com/HarshitRuwali/homelab-infra/issues/113)) ([fe7eb39](https://github.com/HarshitRuwali/homelab-infra/commit/fe7eb391065046c3c069e7296ce77e51c15a553d))
+
+
+### Bug Fixes
+
+* **security:** do not count the firewall's own address as a leased VM ([#112](https://github.com/HarshitRuwali/homelab-infra/issues/112)) ([3cfa814](https://github.com/HarshitRuwali/homelab-infra/commit/3cfa814abec69975af9470ec4ca0a7f458e0212f))
+* **security:** download the cloud image over https only and verify it against the published SHA512SUMS ([#79](https://github.com/HarshitRuwali/homelab-infra/issues/79)) ([693b65a](https://github.com/HarshitRuwali/homelab-infra/commit/693b65a915da7b6eba5e0f6e1e596cfa1a7cea16))
+* **security:** refuse --only names that select no guest and accept empty CrowdSec sections ([#105](https://github.com/HarshitRuwali/homelab-infra/issues/105)) ([14a7d9a](https://github.com/HarshitRuwali/homelab-infra/commit/14a7d9a2c0ff9a91e67d9ce9ac37cd42b5b30e37))
+
+
+### Documentation
+
+* **security:** GDS exposure verdict for t7920 ([#83](https://github.com/HarshitRuwali/homelab-infra/issues/83)) ([91735a1](https://github.com/HarshitRuwali/homelab-infra/commit/91735a1d84b5e79eed0e039eb08f2179d5f4ac20))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/security-v0.2.0...security-v0.3.0) (2026-11-28)
 
 

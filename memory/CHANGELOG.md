@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/HarshitRuwali/homelab-infra/compare/memory-v0.3.0...memory-v0.3.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **memory:** number ingested chunks per file, retry the scope backfill, and report unreadable collections and empty embeddings ([#115](https://github.com/HarshitRuwali/homelab-infra/issues/115)) ([a4fca68](https://github.com/HarshitRuwali/homelab-infra/commit/a4fca68b480c38ff5e56e584a9bbcfd417cf2061))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/memory-v0.2.0...memory-v0.3.0) (2026-11-28)
 
 
