@@ -41,6 +41,22 @@ argus_guard_guests_json: >-
   {{ ns.g | to_json }}
 argus_guard_guests: "{{ argus_guard_guests_json | from_json }}"
 
+# Guests `tailnet-join` may join: the `tailscale_nodes` hosts with a pve_vmid and
+# tailscale_node_tags, under the names and tags the tailscale_node role would use.
+# `lxc` group members are containers, every other guest is a VM (`qm` refuses a
+# container's id). A forbidden host is left out.
+argus_guard_tailnet_guests_json: >-
+  {%- set ns = namespace(g={}) -%}
+  {%- for h in groups['tailscale_nodes'] | default([]) | difference(argus_guard_forbidden) | sort -%}
+  {%- if hostvars[h].pve_vmid is defined and hostvars[h].tailscale_node_tags | default([]) | length > 0 -%}
+  {%- set ns.g = ns.g | combine({(hostvars[h].pve_vmid | string): {
+        'type': 'lxc' if h in groups['lxc'] | default([]) else 'qemu', 'name': h,
+        'hostname': hostvars[h].tailscale_node_hostname | default(h), 'tags': hostvars[h].tailscale_node_tags}}) -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {{ ns.g | to_json }}
+argus_guard_tailnet_guests: "{{ argus_guard_tailnet_guests_json | from_json }}"
+
 # Restarting these needs approval: the bastion (argus-act runs on it), OPNsense,
 # and the extra list.
 argus_guard_protected: >-

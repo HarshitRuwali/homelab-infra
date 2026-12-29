@@ -2,7 +2,7 @@
     /usr/local/sbin/argus-act only (root, 0600). JSON has no comments, so the
     note travels in the _comment key. -#}
 {{ {
-  "_comment": "Managed by Ansible (role argus_guard). Read by /usr/local/sbin/argus-act. No secrets: the Matrix token is in token_file.",
+  "_comment": "Managed by Ansible (role argus_guard). Read by /usr/local/sbin/argus-act. No secrets: the Matrix token is in token_file, the Tailscale one in tailscale_token_file.",
   "callers": argus_guard_callers,
   "fleet_user": argus_guard_fleet_user,
   "ssh_config": argus_guard_ssh_config,
@@ -17,6 +17,7 @@
   "urgent_room": argus_guard_urgent_room,
   "homeserver": argus_guard_homeserver,
   "token_file": argus_guard_token_file,
+  "tailscale_token_file": argus_guard_tailscale_token_file,
   "state_dir": argus_guard_state_dir,
   "local_host": inventory_hostname,
   "hypervisor": argus_guard_hypervisor,
@@ -28,6 +29,7 @@
   },
   "guests": argus_guard_guests,
   "protected_guests": argus_guard_protected,
+  "tailnet_guests": argus_guard_tailnet_guests,
   "unit_denylist": argus_guard_unit_denylist,
   "playbooks": argus_guard_playbooks,
   "check_playbooks": argus_guard_check_playbooks,

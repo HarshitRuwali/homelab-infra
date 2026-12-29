@@ -13,8 +13,9 @@
 # SCOPE is the `bastions` group. NOT in site.yml: it changes who may act on the
 # fleet, so it is run on purpose. Applying it moves nothing: the gateway keeps
 # running as the owner's login user until the cutover runbook in
-# docs/fleet/argus-guard.md is followed by hand. The @argus Matrix token file
-# (/etc/argus-act/matrix.env) is placed by hand; the role only keeps it root-only.
+# docs/fleet/argus-guard.md is followed by hand. The @argus Matrix token and
+# the Tailscale API token (/etc/argus-act/matrix.env and tailscale.env) are placed
+# by hand; the role only keeps them root-only.
 
 - name: Limit what Argus can do
   hosts: bastions
