@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/ansible-v0.3.0...ansible-v0.4.0) (2026-12-29)
+
+
+### Features
+
+* **ansible:** admin jump host roles (sshd_hardening, bastion, admin_keys) ([#84](https://github.com/HarshitRuwali/homelab-infra/issues/84)) ([78d8a30](https://github.com/HarshitRuwali/homelab-infra/commit/78d8a3080c1829c87b1aef85613a5ee25ed32e75))
+* **ansible:** argus_guard, a root-owned action broker for the infra agent ([#87](https://github.com/HarshitRuwali/homelab-infra/issues/87)) ([1a13d25](https://github.com/HarshitRuwali/homelab-infra/commit/1a13d255c81cf7c2bb74d5ff109073002be0f376))
+* **ansible:** back up the network history nightly, off-site and into S3 ([#63](https://github.com/HarshitRuwali/homelab-infra/issues/63)) ([b9d04be](https://github.com/HarshitRuwali/homelab-infra/commit/b9d04bea945090d256d301cb375937e30269d293))
+* **ansible:** keep the records of the GPU lease portal in PostgreSQL ([#118](https://github.com/HarshitRuwali/homelab-infra/issues/118)) ([468dbde](https://github.com/HarshitRuwali/homelab-infra/commit/468dbde0c3832488baef1d65f898a059b224650d))
+* **ansible:** let argus-act change the tailnet policy and join guests, with approval ([#110](https://github.com/HarshitRuwali/homelab-infra/issues/110)) ([fd7f18a](https://github.com/HarshitRuwali/homelab-infra/commit/fd7f18a26b8ceed2548663bf09de3cec6fa0845a))
+* **ansible:** let the GPU lease messages go to a room of their own ([#123](https://github.com/HarshitRuwali/homelab-infra/issues/123)) ([36155a6](https://github.com/HarshitRuwali/homelab-infra/commit/36155a61995464a475db4c077d9af785172b87b6))
+* **ansible:** let wazuh_agent install a pinned agent version ([#81](https://github.com/HarshitRuwali/homelab-infra/issues/81)) ([33a7338](https://github.com/HarshitRuwali/homelab-infra/commit/33a7338bd22fd7a1e88c1c0992194eae1c254fff))
+* **ansible:** receive the ER605 log in Loki over UDP syslog ([#61](https://github.com/HarshitRuwali/homelab-infra/issues/61)) ([9875167](https://github.com/HarshitRuwali/homelab-infra/commit/9875167a774e5ddc714b509a41c003b6a13ca1c3))
+* **ansible:** share one ssh connection per fleet host on the bastion ([#98](https://github.com/HarshitRuwali/homelab-infra/issues/98)) ([1d09c07](https://github.com/HarshitRuwali/homelab-infra/commit/1d09c07d73f7276615903bacea3e86a0c69985b3))
+* **monitoring:** alert on the GPU lease portal ([#114](https://github.com/HarshitRuwali/homelab-infra/issues/114)) ([70643a2](https://github.com/HarshitRuwali/homelab-infra/commit/70643a29062e06e8655db54c3a97adad709e3c23))
+* **monitoring:** OPNsense dashboard with internet usage per homelab VM ([#66](https://github.com/HarshitRuwali/homelab-infra/issues/66)) ([58b02c2](https://github.com/HarshitRuwali/homelab-infra/commit/58b02c24aa495b2e7e42222d4c560f5851295acf))
+* **monitoring:** post what happens on the GPU lease portal to Matrix ([#121](https://github.com/HarshitRuwali/homelab-infra/issues/121)) ([889ba77](https://github.com/HarshitRuwali/homelab-infra/commit/889ba77250a0d1c2aa9b27ea6680cdd76962f66b))
+* **monitoring:** record what leased VMs send and receive, per destination and inside their tailnet tunnel ([#111](https://github.com/HarshitRuwali/homelab-infra/issues/111)) ([7ebb544](https://github.com/HarshitRuwali/homelab-infra/commit/7ebb544e23856af685b2218762dc829f59d7258a))
+* **monitoring:** show who leases the GPU and how much of it they use ([#120](https://github.com/HarshitRuwali/homelab-infra/issues/120)) ([4ee9e70](https://github.com/HarshitRuwali/homelab-infra/commit/4ee9e70785677d8851b0f1740e6cd5aa76d07e5e))
+* **monitoring:** t7920 power dashboard from RAPL and GPU counters ([#93](https://github.com/HarshitRuwali/homelab-infra/issues/93)) ([3298f3c](https://github.com/HarshitRuwali/homelab-infra/commit/3298f3ccef6aea17b47918104235131197749532))
+* **monitoring:** tell power cuts from ISP outages and keep monthly history ([#62](https://github.com/HarshitRuwali/homelab-infra/issues/62)) ([244a251](https://github.com/HarshitRuwali/homelab-infra/commit/244a2511c05f71ef34b712a5c7e6110e7476a144))
+* **monitoring:** watch the second lease segment for shared VMs ([#113](https://github.com/HarshitRuwali/homelab-infra/issues/113)) ([fe7eb39](https://github.com/HarshitRuwali/homelab-infra/commit/fe7eb391065046c3c069e7296ce77e51c15a553d))
+
+
+### Bug Fixes
+
+* **ansible:** let a dry run finish on a host that has no Alloy yet ([#117](https://github.com/HarshitRuwali/homelab-infra/issues/117)) ([02341b8](https://github.com/HarshitRuwali/homelab-infra/commit/02341b8dafd248aa46173cafc3d97d36019f4799))
+* **ansible:** report failed update checks, hold back skipped minor releases, and pass --check on new hosts ([#102](https://github.com/HarshitRuwali/homelab-infra/issues/102)) ([5088071](https://github.com/HarshitRuwali/homelab-infra/commit/5088071ff825df61333da8be1f455b8e4177c2e9))
+* **ansible:** run the arrival checks through the central ingest URL ([#85](https://github.com/HarshitRuwali/homelab-infra/issues/85)) ([fc8064c](https://github.com/HarshitRuwali/homelab-infra/commit/fc8064c9f77b50f6cb4f8fec675ad3ddff9302d6))
+* **ansible:** stage the ingest CA under --check in onboard.yml ([#80](https://github.com/HarshitRuwali/homelab-infra/issues/80)) ([71f56f4](https://github.com/HarshitRuwali/homelab-infra/commit/71f56f4a58fe23421181d96b3322cc64123ba0a3))
+* **monitoring:** do not report a host as down while its GPU is leased out ([#119](https://github.com/HarshitRuwali/homelab-infra/issues/119)) ([74d9578](https://github.com/HarshitRuwali/homelab-infra/commit/74d9578704e7257cae0619d9b4579abf083d9ac4))
+* **security:** do not count the firewall's own address as a leased VM ([#112](https://github.com/HarshitRuwali/homelab-infra/issues/112)) ([3cfa814](https://github.com/HarshitRuwali/homelab-infra/commit/3cfa814abec69975af9470ec4ca0a7f458e0212f))
+
 ## [0.3.0](https://github.com/HarshitRuwali/homelab-infra/compare/ansible-v0.2.0...ansible-v0.3.0) (2026-11-28)
 
 
