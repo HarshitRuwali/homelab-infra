@@ -1,0 +1,23 @@
+# Managed by Ansible: role argus_guard, templates/argus-act-watch.service.j2.
+#
+# Runs what the owner approves in Homelab Urgent and posts the result in the
+# request's thread (docs/fleet/argus-guard.md, "Approval"). Root, like every
+# argus-act call; it reads the requests argus-act recorded and the room, nothing
+# that the agent can write.
+#
+# No sandboxing options, for the reason given in hermes-gateway-argus.service.j2:
+# it starts runuser and ssh as the fleet user.
+[Unit]
+Description=argus-act: run the requests the owner approves
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart={{ argus_guard_program }} watch
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

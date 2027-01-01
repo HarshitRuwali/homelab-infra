@@ -27,6 +27,9 @@ Checks:
     usage errors and run nothing; `run` words are quoted, never interpreted
   * the unit denylist and the playbook allowlist send an action to approval
   * `playbook` runs only from a clean deploy/live equal to origin/master
+  * `watch` runs a request once when the owner approved it, posts the end of the
+    output in its thread without secrets, and runs nothing for anyone else, for an
+    expired request, twice, or while the homeserver is down
   * rate limits: the same action on the same host twice an hour, ten mutating
     actions an hour, six requests an hour; a dry run counts nothing
   * approval: forged senders (@iris, @argus, the bot, the owner's name on
@@ -218,7 +221,7 @@ class World:
         self.matrix = FakeMatrix()
         self.steps, self.logs = [], []
         self.git = {"branch": "deploy/live\n", "dirty": "", "revs": "abc123\nabc123\n"}
-        self.rc = 0
+        self.rc, self.output = 0, ""
         self.tailnet, self.stdin = FakeTailnet(), b""
         self.guest = {"state": "NeedsLogin", "tags": [], "up_rc": 0, "up_err": "", "exited": True}
 
@@ -242,6 +245,8 @@ class World:
         self.steps.append(step)
         if step.capture and GUEST_WORDS & set(step.argv[-1].split()[:1]):
             return self.in_guest(step)
+        if step.merge:  # the watcher collects the output of what it runs
+            return self.rc, self.output
         if step.capture:
             argv = step.argv
             if "--abbrev-ref" in argv:
@@ -694,6 +699,138 @@ def propose(w, text=NEW_POLICY):
 def approve(w, rid):
     w.matrix.events = [msg(OWNER, "approve " + rid, int(w.requests()[rid]["created"] * 1000) + 1)]
     return w.act("approved", rid)
+
+
+# ==========================================================================================
+# watch: run what the owner approves
+# ==========================================================================================
+def watched(w, *argv, by=OWNER, text=None, after=1000):
+    """Request an action, let `by` answer, and make one pass of the watcher."""
+    _, rid = requested(w, *argv)
+    req = w.requests()[rid]
+    w.matrix.events.append(msg(by, text or "approve " + rid, int(req["created"] * 1000) + after,
+                               rel={"rel_type": "m.thread", "event_id": req["event_id"]}))
+    return rid, req
+
+
+w = World()
+rc, steps = w.act("watch", "--once", caller="root")
+check(rc == 0 and not steps and not w.logs and not w.matrix.sent, "with no open request a pass does and logs nothing")
+w.matrix.messages_since = lambda *a: check(False, "the watcher reads the room with no open request") or []
+w.act("watch", "--once", caller="root")
+
+w = World()
+w.output = "one\n\x1b[31mtwo\x1b[0m\nAPI_TOKEN=abc123\nAuthorization: Bearer zzz999\n"
+rid, req = watched(w, "run", "ingress", "uptime")
+rc, steps = w.act("watch", "--once", caller="root")
+check(rc == 0 and [s.argv for s in steps] == [ssh_argv(w, "ingress", "sudo -n uptime")], "an approved request runs once, exactly as asked: %r" % steps)
+room, content = w.matrix.sent[-1]
+check(room == ROOM and content["m.relates_to"]["rel_type"] == "m.thread" and content["m.relates_to"]["event_id"] == req["event_id"],
+      "the result is posted in the request's thread: %r" % content)
+check("Done (exit 0): argus-act run ingress uptime" in content["body"] and "one\ntwo\n" in content["body"] and content["m.mentions"] == {},
+      "a success shows the action and its output and pings nobody: %r" % content["body"])
+check("abc123" not in str(content) and "zzz999" not in str(content) and "\x1b" not in content["body"], "values of secrets and control codes are not posted")
+check(not act_mod.approval_matches(dict(msg("@argus:matrix.example.org", content["body"], 1), content=content), req, OWNER, ROOM),
+      "the watcher's own message is no approval")
+check(w.requests()[rid]["used"] and w.requests()[rid]["rc"] == 0, "the request is used and keeps its exit status")
+check("uptime" not in w.last_out and "two" not in w.last_out, "the output does not go to the journal")
+sent = len(w.matrix.sent)
+rc, steps = w.act("watch", "--once", caller="root")
+check(not steps and len(w.matrix.sent) == sent, "a second pass runs and posts nothing")
+rc, steps = w.act("approved", rid)
+check(rc == 5 and not steps and "already used (exit 0)" in w.last_err, "`approved` after the watcher is refused and says how it ended: %r" % w.last_err)
+
+w = World()
+w.rc, w.output = 3, "x" * 5000 + "\n" + "\n".join("line%d" % n for n in range(40))
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+w.act("watch", "--once", caller="root")
+body = w.matrix.sent[-1][1]
+check("Failed (exit 3)" in body["body"] and body["m.mentions"] == {"user_ids": [OWNER]} and "line39" in body["body"]
+      and "line24" not in body["body"] and len(body["body"]) < 2000, "a failure pings the owner and shows only the end of the output")
+steps = w.act("watch", "--once", caller="root")[1]
+check(not steps, "a failed command is not tried again")
+
+for what, kw in {"another sender": {"by": "@iris:matrix.example.org"}, "Argus": {"by": "@argus:matrix.example.org"},
+                 "other words": {"text": "yes"}, "an earlier message": {"after": -1000}}.items():
+    w = World()
+    rid, req = watched(w, "restart", "t7920", "pveproxy", **kw)
+    rc, steps = w.act("watch", "--once", caller="root")
+    check(rc == 0 and not steps and not w.requests()[rid]["used"] and len(w.matrix.sent) == 1, "%s must not start a request" % what)
+w = World()
+w.matrix.events = list(FORGED)
+_, rid = requested(w, "restart", "t7920", "pveproxy")
+check(not w.act("watch", "--once", caller="root")[1], "approvals of other requests start nothing")
+
+w = World()
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+w.clock[0] += 3601
+check(not w.act("watch", "--once", caller="root")[1], "an expired request does not run")
+w.matrix.messages_since = lambda *a: check(False, "the watcher reads the room for an expired request") or []
+w.act("watch", "--once", caller="root")
+
+# Two requests, one approved: only that one runs. Refused by now: one message, no retry.
+w = World()
+_, other = requested(w, "restart", "t7920", "corosync")
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+steps = w.act("watch", "--once", caller="root")[1]
+check(len(steps) == 1 and "pveproxy" in steps[0].argv[-1] and not w.requests()[other]["used"], "only the approved request runs")
+w = World()
+rid, req = watched(w, "restart", "matrix", "sshd")
+w.cfg["hosts"]["forbidden"].append("matrix")
+steps = w.act("watch", "--once", caller="root")[1] + w.act("watch", "--once", caller="root")[1]
+check(not steps and len(w.matrix.sent) == 2 and "Stopped" in w.matrix.sent[-1][1]["body"] and not w.requests()[rid]["used"],
+      "a host forbidden since the request is refused, and said once: %r" % [c["body"] for _, c in w.matrix.sent[1:]])
+
+# The policy change keeps its own protection, and its message goes to the thread.
+w = World()
+_, pid = propose(w)
+rid, req = watched(w, "tailnet-apply", pid)
+w.act("watch", "--once", caller="root")
+check(len(w.tailnet.wrote()) == 1 and w.requests()[rid]["rc"] == 0 and "Done (exit 0)" in w.matrix.sent[-1][1]["body"],
+      "an approved policy is written once by the watcher: %r" % w.matrix.sent[-1][1]["body"])
+
+# The homeserver is down: nothing runs, one log line, and the service goes on.
+w = World()
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+w.logs.clear()
+real, naps = w.matrix.messages_since, []
+
+
+def down(*a):
+    raise act_mod.Unreachable("HTTP 502")
+
+
+def nap(seconds):
+    naps.append(seconds)
+    if len(naps) == 3:
+        w.matrix.messages_since = real
+    if len(naps) == 5:
+        raise KeyboardInterrupt
+
+
+w.matrix.messages_since, real_sleep, act_mod.time.sleep = down, act_mod.time.sleep, nap
+try:
+    w.act("watch", caller="root")
+except KeyboardInterrupt:
+    pass
+act_mod.time.sleep = real_sleep
+check(naps == [act_mod.WATCH_SECONDS] * 5, "the watcher waits between passes: %r" % naps)
+check(sum("HTTP 502" in line for line in w.logs) == 1, "an outage is logged once: %r" % w.logs)
+check(w.requests()[rid]["used"] and w.requests()[rid]["rc"] == 0, "after the outage the approved request runs")
+
+# The result cannot be posted: it ran once all the same, and is not run again.
+w = World()
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+w.matrix.send = down
+steps = w.act("watch", "--once", caller="root")[1] + w.act("watch", "--once", caller="root")[1]
+check(len(steps) == 1 and w.requests()[rid]["used"], "a result that cannot be posted does not run the command again")
+
+w = World()
+check(w.act("watch", "--once")[0] == 3, "argus may not run the watcher")
+check(w.act("watch", "--forever", caller="root")[0] == 2 and w.act("--dry-run", "watch", "--once", caller="root")[0] == 2, "watch takes only --once")
+merged = act_mod.Step(["/bin/sh", "-c", "echo out; echo err >&2; exit 4"], "x", capture=True)
+merged.merge = True
+check(act_mod.real_execute(merged) == (4, "out\nerr\n"), "the posted output holds stderr too")
 
 
 w = World()

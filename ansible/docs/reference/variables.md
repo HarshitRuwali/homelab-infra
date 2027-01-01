@@ -749,6 +749,7 @@ from the inventory (`roles/argus_guard/vars/main.yml`).
 | `argus_guard_urgent_room` | empty, required | the Homelab Urgent room id (`!...`) |
 | `argus_guard_homeserver` | empty, required | `https://` URL of the homeserver |
 | `argus_guard_approval_ttl_minutes` | `60` | how long a request can be approved |
+| `argus_guard_watch` | `true` | run a request as soon as the owner approves it (`argus-act-watch.service`); `false` waits for `argus-act approved <id>` |
 | `argus_guard_forbidden_extra` | `[]` | more hosts refused outright, besides `opnsense`, `work_vms` and the bastion role's extra ssh hosts |
 | `argus_guard_read_only_extra` | `[]` | more read-only hosts, besides the hypervisor and the bastion |
 | `argus_guard_hypervisor` | the `admin_keys_hypervisor` host | runs `qm`/`pct reboot` and the silences |

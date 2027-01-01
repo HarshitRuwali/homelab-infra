@@ -684,7 +684,8 @@ fleet key), `/usr/local/sbin/argus-act` with its root-only policy
 run that one program as root and nothing else. argus-act runs read and small
 mitigation actions on the fleet as the fleet user, refuses OPNsense and the work
 VMs, and runs anything else only after the owner's `approve <id>` in Homelab
-Urgent. Tagged per concern: `user`, `program`, `sudoers`, `gateway`. What it
+Urgent. The service `argus-act-watch` waits for that approval and runs the command.
+Tagged per concern: `user`, `program`, `sudoers`, `watch`, `gateway`. What it
 allows, the approval flow and the cutover of the Hermes gateway to `argus` are in
 [Argus's action limits](../fleet/argus-guard.md); variables in
 [Variables](variables.md#argus-guard).
