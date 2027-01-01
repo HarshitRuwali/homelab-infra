@@ -563,8 +563,9 @@ FORGED = [
     msg(OWNER, "approve " + rid, created_ms + 1009, msgtype="m.emote"),
     msg(OWNER, "* approve " + rid, created_ms + 1010, rel={"rel_type": "m.replace", "event_id": "$old"},
         content={"m.new_content": {"msgtype": "m.text", "body": "approve " + rid}}),
-    msg(OWNER, "approve " + rid, created_ms + 1011, rel={"m.in_reply_to": {"event_id": "$some-other-event"}}),
-    msg(OWNER, "approve " + rid, created_ms + 1012, rel={"rel_type": "m.thread", "event_id": "$some-other-thread"}),
+    msg(OWNER, "approve deadbeef", created_ms + 1011, rel={"rel_type": "m.thread", "event_id": "$request1"}),
+    msg(OWNER, "> <@iris:matrix.example.org> approve %s\n\nno" % rid, created_ms + 1012, rel={"m.in_reply_to": {"event_id": "$x"}}),
+    msg(OWNER, "approve " + rid, created_ms + 1012, rel={"rel_type": "m.annotation", "event_id": "$request1"}),
     msg(OWNER, "approve deadbeef", created_ms + 1013),
     msg(OWNER, "approve", created_ms + 1014),
     msg(OWNER, "approve %s please" % rid, created_ms + 1015),
@@ -596,7 +597,7 @@ check(any(json.loads(line).get("decision") == "approved" and json.loads(line).ge
       "the approved run is logged with its request id")
 
 # Accepted forms: capitalised, thread reply, reply with fallback; each a new request.
-for form in ("plain-cap", "thread", "reply"):
+for form in ("plain-cap", "thread", "reply", "other-thread", "other-reply"):
     w = World()
     rc, rid = requested(w, "apt-clean", "bastion")
     req = w.requests()[rid]
@@ -609,6 +610,10 @@ for form in ("plain-cap", "thread", "reply"):
     else:
         ev = msg(OWNER, "> <@argus:matrix.example.org> Argus asks for approval %s\n> Action: ...\n\napprove %s" % (rid, rid), t,
                  rel={"m.in_reply_to": {"event_id": req["event_id"]}})
+    if form == "other-thread":  # the thread of the alert the owner and Argus talk in
+        ev = msg(OWNER, "approve " + rid, t, rel={"rel_type": "m.thread", "event_id": "$alert"})
+    elif form == "other-reply":
+        ev = msg(OWNER, "> <@argus:matrix.example.org> send approve\n\napprove " + rid, t, rel={"m.in_reply_to": {"event_id": "$chat"}})
     w.matrix.events = [ev]
     rc, steps = w.act("approved", rid)
     check(rc == 0 and len(steps) == 1 and steps[0].argv == ["apt-get", "clean"],
@@ -765,8 +770,41 @@ w = World()
 rid, req = watched(w, "restart", "t7920", "pveproxy")
 w.clock[0] += 3601
 check(not w.act("watch", "--once", caller="root")[1], "an expired request does not run")
-w.matrix.messages_since = lambda *a: check(False, "the watcher reads the room for an expired request") or []
+sent = w.matrix.sent[-1][1]
+check("Expired at" in sent["body"] and "nothing ran" in sent["body"] and not w.requests()[rid]["used"], "the owner is told that it expired: %r" % sent["body"])
+n = len(w.matrix.sent)
 w.act("watch", "--once", caller="root")
+check(len(w.matrix.sent) == n, "and told once")
+w.clock[0] += act_mod.ANSWER_SECONDS
+w.matrix.messages_since = lambda *a: check(False, "the watcher reads the room for an old request") or []
+w.act("watch", "--once", caller="root")
+
+# Approved again after it ran: nothing runs, and the owner is told, where he wrote.
+w = World()
+w.output = "up 9 days\n"
+rid, req = watched(w, "run", "ingress", "uptime")
+w.act("watch", "--once", caller="root")
+w.clock[0] += 600
+late = msg(OWNER, "approve " + rid, int(w.clock[0] * 1000) - 5, rel={"rel_type": "m.thread", "event_id": "$alert"})
+w.matrix.events += [late, msg("@iris:matrix.example.org", "approve " + rid, int(w.clock[0] * 1000) - 4)]
+steps = w.act("watch", "--once", caller="root")[1] + w.act("watch", "--once", caller="root")[1]
+sent = w.matrix.sent[-1][1]
+check(not steps and len(w.matrix.sent) == 3, "a second approval runs nothing and gets one answer: %r" % [c["body"] for _, c in w.matrix.sent])
+check("Already done" in sent["body"] and "(exit 0)" in sent["body"] and "up 9 days" in sent["body"] and sent["m.mentions"] == {}
+      and sent["m.relates_to"]["event_id"] == "$alert" and sent["m.relates_to"]["m.in_reply_to"]["event_id"] == late["event_id"],
+      "the answer says when and how it ran, in the owner's thread: %r" % sent)
+w.matrix.events.append(msg(OWNER, "approve " + rid, int(w.clock[0] * 1000) - 1))
+w.act("watch", "--once", caller="root")
+check(len(w.matrix.sent) == 4 and w.matrix.sent[-1][1]["m.relates_to"]["event_id"] == req["event_id"], "a third one, in the room, is answered in the request's thread")
+
+# Run by hand with `approved`, like a request from before the watcher: no output is known.
+w = World()
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+w.clock[0] += 5
+w.act("approved", rid)
+w.clock[0] += 60
+w.matrix.events.append(msg(OWNER, "approve " + rid, int(w.clock[0] * 1000) - 1))
+check(not w.act("watch", "--once", caller="root")[1] and "Already done" in w.matrix.sent[-1][1]["body"], "one that was run by hand is answered too")
 
 # Two requests, one approved: only that one runs. Refused by now: one message, no retry.
 w = World()
@@ -824,6 +862,45 @@ rid, req = watched(w, "restart", "t7920", "pveproxy")
 w.matrix.send = down
 steps = w.act("watch", "--once", caller="root")[1] + w.act("watch", "--once", caller="root")[1]
 check(len(steps) == 1 and w.requests()[rid]["used"], "a result that cannot be posted does not run the command again")
+
+# `wait`: the agent asks, waits, and reads the result. It never starts anything.
+w = World()
+w.rc, w.output = 7, "disk is full\nPASSWORD=hunter2\n"
+rid, req = watched(w, "run", "ingress", "df")
+
+
+def napping(passes):
+    """A clock in which the watcher makes its pass after `passes` sleeps."""
+    n = [0]
+
+    def sleep(seconds):
+        n[0] += 1
+        w.clock[0] += seconds
+        if n[0] == passes:
+            w.act("watch", "--once", caller="root")
+    return sleep
+
+
+real_sleep, act_mod.time.sleep = act_mod.time.sleep, napping(3)
+rc, steps = w.act("wait", rid)
+check(rc == 7 and "ran (exit 7)" in w.last_out and "disk is full" in w.last_out and "hunter2" not in w.last_out,
+      "wait returns the status and the output of the approved run: rc=%s %r" % (rc, w.last_out))
+check("hunter2" not in json.dumps(w.requests()), "the kept output holds no secret")
+w = World()
+_, rid = requested(w, "restart", "t7920", "pveproxy")
+act_mod.time.sleep = napping(10 ** 9)
+rc, steps = w.act("wait", rid)
+check(rc == 5 and not steps and "not approved yet" in w.last_err and w.clock[0] - 1_800_000_000 <= act_mod.WAIT_SECONDS + 3,
+      "wait gives up before the agent's terminal does and runs nothing: rc=%s %r" % (rc, w.last_err))
+w.clock[0] += 3600
+check(w.act("wait", rid)[0] == 5 and "expired" in w.last_err, "wait says that a request expired")
+check(w.act("wait", "0123abcd")[0] == 5 and w.act("wait", "../x")[0] == 2 and w.act("--dry-run", "wait", rid)[0] == 2, "wait checks its id")
+w = World()
+rid, req = watched(w, "restart", "matrix", "sshd")
+w.cfg["hosts"]["forbidden"].append("matrix")
+w.act("watch", "--once", caller="root")
+check(w.act("wait", rid)[0] == 3 and "stopped" in w.last_err, "wait says that a request was refused after all")
+act_mod.time.sleep = real_sleep
 
 w = World()
 check(w.act("watch", "--once")[0] == 3, "argus may not run the watcher")

@@ -314,7 +314,7 @@ for var in ("argus_guard_owner", "argus_guard_urgent_room", "argus_guard_homeser
 
 # --- the guide ------------------------------------------------------------------------------------------------
 guide = read(GUIDE)
-for name in list(act.SPECS) + ["request", "approved", "pending", "watch"]:
+for name in list(act.SPECS) + ["request", "approved", "wait", "pending", "watch"]:
     check(re.search(r"`(sudo argus-act |argus-act )?%s[ `]" % re.escape(name), guide), "the guide does not document the action %s" % name)
 for needle in ("approve <id>", "/etc/sudoers.d/argus-act", "/etc/argus-act/config.json", "/etc/argus-act/matrix.env",
                "/etc/argus-act/tailscale.env", "TAILSCALE_API_TOKEN",
@@ -347,7 +347,7 @@ for rel, text in docs.items():
     for flag in re.findall(shown + r" (--[a-z-]+)", text):
         check(flag in ("--dry-run", "--help"), "%s shows argus-act %s, which argus-act does not take" % (rel, flag))
     for action in re.findall(shown + r" (?:--dry-run )?([a-z][a-z-]*)", text):
-        check(action in act.SPECS or action in ("request", "approved", "pending", "watch"), "%s shows argus-act %s, which is no action" % (rel, action))
+        check(action in act.SPECS or action in ("request", "approved", "wait", "pending", "watch"), "%s shows argus-act %s, which is no action" % (rel, action))
     for rel_e in re.findall(r"-e @([\w./-]+)", text):
         check((ANSIBLE / rel_e).is_file(), "%s passes -e @%s, which does not exist" % (rel, rel_e))
     if rel.endswith(".md"):
