@@ -237,6 +237,7 @@ case "$cmd" in
             fi
             {
               echo "-- fake ${svc} dump"
+              [[ -n "${FAKE_RESTORE_ASSET:-}" ]] && echo "asset-row	$FAKE_RESTORE_ASSET"
               if [[ -n "${FAKE_RESTORE_TRUNCATED:-}" ]]; then
                 # Cut off before the completion trailer: the failure mode that
                 # silently produces an unusable backup.
@@ -277,7 +278,15 @@ case "$cmd" in
       size)
         [[ -n "${FAKE_SIZE_FAIL:-}" ]] && { echo "Failed to size" >&2; exit 1; }
         echo '{"count":1234,"bytes":567890123}' ;;
-      check) echo "0 differences found" ;;
+      check)
+        # Like `rclone check --combined -`: one line per local file. FAKE_CHECK_MARK
+        # is the mark every non-dot file gets; FAKE_CHECK_FAIL a check that never ran.
+        [[ -n "${FAKE_CHECK_FAIL:-}" ]] && { echo "Failed to check: AccessDenied" >&2; exit 1; }
+        mark="${FAKE_CHECK_MARK:-=}"; found=0
+        while IFS= read -r f; do
+          if [[ "$(basename "$f")" == .* ]]; then echo "= $f"; else echo "$mark $f"; found=1; fi
+        done < <(cd "$1" && find . -type f -printf '%P\n')
+        [[ "$mark" == "=" || "$found" == 0 ]] || exit 1 ;;
       copy) echo "copied" ;;
       version) echo "rclone v1.68.2" ;;
       *) echo "fake rclone: $sub" ;;

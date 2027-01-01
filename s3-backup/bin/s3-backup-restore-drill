@@ -79,15 +79,71 @@ for d in "${DUMPS[@]}"; do
 done
 
 echo
-echo "== 3. Immich mirror spot check =="
-if [[ "$IMMICH_ENABLED" == "1" ]]; then
+echo "== 3. every Immich original is in S3 =="
+# Same directories the nightly sync mirrors. Which of them holds the originals
+# depends on Immich: upload/ by default, library/ once its storage template is on.
+# So all are compared, and comparing no original at all is a failure, not a pass.
+immich_mirror_check() {
+  local dump stamp dump_ts=0 dir rc line path
+  local compared=0 missing=0 differ=0 fresh=0 errors=0
+  local out="$WORK/immich-check" cand="$WORK/immich-missing"
+  : > "$cand"
+  dump="$(printf '%s\n' "${DUMPS[@]}" | grep immich-db | tail -1 || true)"
+  stamp="$(basename "$dump" | grep -oE '[0-9]{8}T[0-9]{6}Z' || true)"
+  [[ -n "$stamp" ]] && dump_ts="$(date -u -d "${stamp:0:8} ${stamp:9:2}:${stamp:11:2}:${stamp:13:2}" +%s)"
+
   IMMICH_MOUNTS=(-v "${IMMICH_UPLOAD_LOCATION}:${IMMICH_UPLOAD_LOCATION}:ro")
-  if rclone_run check "${IMMICH_UPLOAD_LOCATION%/}/library" "s3:${S3_BUCKET}/${IMMICH_PREFIX}/library" \
-       --size-only --one-way --fast-list >/dev/null 2>&1; then
-    pass "every local Immich original exists in S3 at the right size"
-  else
-    fail "rclone check found Immich originals missing or mismatched in S3"
+  for dir in $IMMICH_SYNC_DIRS; do
+    [[ -d "${IMMICH_UPLOAD_LOCATION%/}/${dir}" ]] || continue
+    rc=0
+    # --combined prints one line per file: "=" same, "+" missing in S3,
+    # "*" different size, "!" could not be compared.
+    rclone_run check "${IMMICH_UPLOAD_LOCATION%/}/${dir}" "s3:${S3_BUCKET}/${IMMICH_PREFIX}/${dir}" \
+      --size-only --one-way --fast-list --combined - >"$out" 2>"$out.err" || rc=$?
+    # A non-zero exit with no difference listed is a check that did not happen.
+    if (( rc != 0 )) && ! grep -qE '^[+*!] ' "$out"; then
+      errors=$((errors+1)); tail -3 "$out.err" | redact | sed 's/^/    /'
+    fi
+    while IFS= read -r line; do
+      path="${line:2}"
+      # Immich's own marker files (.immich) are not originals.
+      [[ "${path##*/}" == .* ]] && continue
+      compared=$((compared+1))
+      case "${line:0:1}" in
+        =) ;;
+        +) printf '/%s/%s\n' "$dir" "$path" >> "$cand" ;;
+        # A sidecar rewritten after the backup differs until the next one.
+        \*) if (( dump_ts && $(stat -c %Y "${IMMICH_UPLOAD_LOCATION%/}/${dir}/${path}" 2>/dev/null || echo 0) > dump_ts )); then
+              fresh=$((fresh+1))
+            else differ=$((differ+1)); fi ;;
+        *) errors=$((errors+1)) ;;
+      esac
+    done < <(grep -E '^[=+*!] ' "$out" || true)
+  done
+
+  # Files uploaded since the last backup are not in S3 yet, and that is fine.
+  # The restored database tells them apart: it was dumped before the sync, so a
+  # file it names had to be uploaded. Without a dump every missing file counts.
+  if [[ -s "$cand" ]]; then
+    missing="$(wc -l < "$cand")"
+    if [[ -n "$dump" ]]; then
+      local known
+      known="$(dump_cat "$dump" | { grep -oFf "$cand" || true; } | sort -u | wc -l)"
+      fresh=$((fresh + missing - known)); missing="$known"
+    fi
   fi
+
+  (( fresh )) && echo "  ${fresh} file(s) are newer than the last backup; the next one takes them"
+  if (( compared == 0 )); then
+    fail "no Immich originals found in: ${IMMICH_SYNC_DIRS} - nothing was compared"
+  elif (( missing || differ || errors )); then
+    fail "Immich originals: ${missing} missing in S3, ${differ} with a different size, ${errors} not compared"
+  else
+    pass "every backed-up Immich original exists in S3 at the right size ($((compared - fresh)) files)"
+  fi
+}
+if [[ "$IMMICH_ENABLED" == "1" ]]; then
+  immich_mirror_check
 else
   echo "  (immich disabled)"
 fi

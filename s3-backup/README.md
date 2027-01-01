@@ -135,7 +135,8 @@ python3 -m venv .venv
   data; removed objects move to `_deleted/<date>/` for 90 days.
 - **The restore is tested, monthly, automatically** -
   `s3-backup-restore-drill --deep` loads the dumps into scratch containers
-  built from the production images and checks that the tables have rows.
+  built from the production images, checks that the tables have rows, and compares
+  every Immich original with its copy in S3.
 
 ## Restoring
 

@@ -84,7 +84,8 @@ enables the timers. It then prints the three commands that finish the job.
    Manager: a lost AWS account takes the password *and* the backups with it.
    Put it in a password manager today. See [Secrets](secrets.md).
 2. **Run the restore drill.** `sudo s3-backup-restore-drill --deep` actually
-   pulls the dumps out of S3 and loads them into throwaway databases. It runs
+   pulls the dumps out of S3, loads them into throwaway databases and compares
+   every Immich original with its copy in S3. It runs
    monthly by itself, but run it once by hand after setup so you have seen it
    pass.
 
