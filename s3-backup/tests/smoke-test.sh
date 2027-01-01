@@ -489,6 +489,35 @@ FAKE_RESTORE_TRUNCATED=1 drill
 check '[[ $? -ne 0 ]] && grep -q "no completion trailer" "$T/drill.log"' "the drill fails on a dump with no trailer"
 
 echo
+echo "== the drill compares every mirrored Immich directory =="
+# Immich's default layout: originals in upload/, library/ holding only a marker.
+IMG="$HDD/immich-default"
+mkdir -p "$IMG/library" "$IMG/upload/user1/ab"
+touch "$IMG/library/.immich"
+echo photo > "$IMG/upload/user1/ab/IMG_0002.jpg"
+touch -d 2025-06-01 "$IMG/upload/user1/ab/IMG_0002.jpg"
+sed -e "s|^IMMICH_UPLOAD_LOCATION=.*|IMMICH_UPLOAD_LOCATION=\"$IMG\"|" \
+    -e 's|^IMMICH_SYNC_DIRS=.*|IMMICH_SYNC_DIRS="library upload"|' "$T/backup.env" > "$T/drill.env"
+chmod 600 "$T/drill.env"
+drill2() { "$DRILL" --config "$T/drill.env" >"$T/drill.log" 2>&1; }
+drill2
+check '[[ $? -eq 0 ]] && grep -q "right size (1 files)" "$T/drill.log"' "originals in upload/ are compared and counted"
+FAKE_CHECK_MARK="+" FAKE_RESTORE_ASSET="/data/upload/user1/ab/IMG_0002.jpg" drill2
+check '[[ $? -ne 0 ]] && grep -q "1 missing in S3" "$T/drill.log"' "an original the restored database names but S3 lacks fails the drill"
+FAKE_CHECK_MARK="+" drill2
+check '[[ $? -eq 0 ]] && grep -q "1 file(s) are newer than the last backup" "$T/drill.log"' "a file uploaded after the last backup does not"
+FAKE_CHECK_MARK="*" drill2
+check '[[ $? -ne 0 ]] && grep -q "1 with a different size" "$T/drill.log"' "an original with a different size fails the drill"
+touch "$IMG/upload/user1/ab/IMG_0002.jpg"
+FAKE_CHECK_MARK="*" drill2
+check '[[ $? -eq 0 ]] && grep -q "newer than the last backup" "$T/drill.log"' "a file rewritten after the last backup does not"
+FAKE_CHECK_FAIL=1 drill2
+check '[[ $? -ne 0 ]]' "a comparison that could not run fails the drill"
+rm -r "$IMG/upload"
+drill2
+check '[[ $? -ne 0 ]] && grep -q "nothing was compared" "$T/drill.log"' "finding no original at all fails the drill"
+
+echo
 echo "############ Immich only (no Nextcloud) ############"
 # Reproduces the real-server failure: s3-backup-discover finds no Nextcloud,
 # writes NEXTCLOUD_DB_ENGINE="UNKNOWN", and every command then refused to run

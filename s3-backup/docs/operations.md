@@ -132,8 +132,9 @@ of `size-only` is a file rewritten with identical length and different content
 (bit rot is the realistic case; Immich does not do this). Run a one-off
 `checksum` pass occasionally if you want to cover it: set
 `RCLONE_COMPARE="checksum"`, run `sudo s3-backup run`, then set it back.
-`s3-backup-restore-drill` independently checks that every local original exists
-in S3 at the right size.
+`s3-backup-restore-drill` independently checks that every local original in
+`IMMICH_SYNC_DIRS` exists in S3 at the right size. Files uploaded after the last
+backup are counted separately, and finding no original at all is a failure.
 
 ## Updating
 

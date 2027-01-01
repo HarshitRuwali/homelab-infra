@@ -29,7 +29,8 @@ and refuses even then while the service containers are running. Start with
 
 Because Immich originals are a plain mirror, this needs nothing but a browser.
 
-1. S3 console → your bucket → `immich/library/<user-id>/…`
+1. S3 console → your bucket → `immich/upload/<user-id>/…` (Immich's default), or
+   `immich/library/<user-id>/…` if its storage template is on.
 2. Find the file and download it.
 3. If it is in `GLACIER_IR`, download works immediately, no restore job.
 
@@ -38,7 +39,7 @@ file to Immich again rather than dropping it into `library/`; Immich's
 database will not know about a file placed there behind its back.
 
 Files removed from the HDD in the last 90 days are under
-`_deleted/<date>/immich/library/…`.
+`_deleted/<date>/immich/upload/…` (or `library/…`).
 
 ## B. Recover a single Nextcloud file
 
