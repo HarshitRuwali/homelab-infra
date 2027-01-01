@@ -21,6 +21,7 @@ from `site.yml`.
 | `user` | the system user `argus` with its own home (0750) and no supplementary group; a sudo or adm membership fails the run |
 | `program` | `/usr/local/sbin/argus-act` (root:root 0755), `/etc/argus-act/config.json` (root 0600, checked as JSON), the config and state directories (root 0700), and owner and mode of the hand-placed Matrix and Tailscale token files when they exist |
 | `sudoers` | `/etc/sudoers.d/argus-act`: `argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act`, checked with `visudo -cf` |
+| `watch` | the service `argus-act-watch.service`, which runs a request once the owner approves it; enabled and started when `argus_guard_watch` is true (default) and the Matrix token file exists |
 | `gateway` | the system unit `hermes-gateway-argus.service`, only when `argus_guard_gateway_unit` is true; never enabled or started |
 
 A preflight (tag `always`) stops on a missing or malformed owner, room or

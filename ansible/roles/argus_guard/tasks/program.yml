@@ -20,6 +20,7 @@
     owner: root
     group: root
     mode: "0755"
+  notify: Restart the approval watcher
 
 - name: Write the configuration
   ansible.builtin.template:
@@ -29,6 +30,7 @@
     group: root
     mode: "0600"
     validate: /usr/bin/python3 -I -m json.tool %s
+  notify: Restart the approval watcher
 
 - name: Look for the Matrix token file
   ansible.builtin.stat:

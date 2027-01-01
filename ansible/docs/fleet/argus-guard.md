@@ -120,7 +120,7 @@ the exact text. For that reason `tailnet-propose` refuses what a reader could mi
 - a change to a block comment (`/* */`), which can switch rules on or off far from
   the lines the diff shows; use `//`
 
-After `approve <id>`, `argus-act approved <id>` writes the policy only if the live
+After `approve <id>`, argus-act writes the policy only if the live
 one is still the one the proposal was made from (`If-Match`); otherwise it writes
 nothing and asks for a new proposal. The policy it replaced is kept in
 `/var/lib/argus-act/tailnet-policy-<time>.json`.
@@ -163,15 +163,28 @@ A dry run counts nothing. An approved run goes past the limits and is counted.
    the id.
 2. The owner replies `approve <id>` in Homelab Urgent: as a plain message, a
    reply to the request or a reply in its thread. Not replying refuses it.
-3. Argus runs `sudo argus-act approved <id>`. argus-act reads the room's recent
-   messages with the @argus token and accepts only an `m.room.message` of type
-   `m.text` whose `sender` is exactly `argus_guard_owner`, sent after the request
-   and before it expired, whose text (after a reply's quoted fallback) is
+3. The service `argus-act-watch` (`argus-act watch`, as root) looks for approvals
+   every 10 seconds while a request is open, and does nothing otherwise. It reads the
+   room's recent messages with the @argus token and accepts only an `m.room.message`
+   of type `m.text` whose `sender` is exactly `argus_guard_owner`, sent after the
+   request and before it expired, whose text (after a reply's quoted fallback) is
    `approve <id>` (the word may be capitalised). Edits, notices, reactions, a
    reply to another event and any other sender, whatever its display name, do not
    count. It then marks the request used and runs exactly the recorded argv,
-   once. A second `approved <id>` is refused. A host that has become forbidden
-   since is still refused.
+   once. A host that has become forbidden since is still refused.
+4. It answers in the request's thread: `Done (exit 0)` or `Failed (exit N)`, the
+   action, and the last 15 lines of output. A failure mentions the owner. Values that
+   look like secrets (`token=...`, `password: ...`) are hidden, but that is a safety
+   net: do not approve a command that prints a secret, since the room may not be
+   encrypted.
+
+**An approval starts the command within seconds**, and a command that was stopped or
+failed is not tried again: Argus has to ask anew. Requests run one after the other, so
+one approved during a long playbook waits for it, and expires if that takes too long.
+
+`sudo argus-act approved <id>` does the same as step 3 by hand, for when
+`argus_guard_watch` is false or the service is down. Whichever comes first runs it;
+the other is told that the request was already used.
 
 `sudo argus-act --dry-run approved <id>` checks the approval and prints what
 would run, without using it. `sudo argus-act pending` lists open requests.
@@ -207,6 +220,7 @@ and in Loki, `{host="bastion"} |= "argus-act"`.
 | `/etc/argus-act/tailscale.env` | root 0600 | `TAILSCALE_API_TOKEN=<token>`, a Tailscale API access token, **placed by hand** in the same way. It expires (90 days at most); without a valid one the `tailnet-*` actions fail and every other action works |
 | `/var/lib/argus-act/` | root 0700 | `history.json` (rate-limit counts), `requests.json` (approval requests), `proposal-<id>.json` (proposed tailnet policies), `tailnet-policy-<time>.json` (replaced ones), `lock` |
 | `/etc/sudoers.d/argus-act` | root 0440 | `argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act` and nothing else, installed with `visudo -cf` |
+| `/etc/systemd/system/argus-act-watch.service` | root 0644 | runs approved requests; enabled when `argus_guard_watch` is true and the Matrix token file exists |
 | `/home/argus` | argus 0750 | the agent's home; `argus` is a system user with no supplementary group (a sudo or adm membership fails the run) |
 | `/etc/systemd/system/hermes-gateway-argus.service` | root 0644 | only when `argus_guard_gateway_unit` is true; never enabled or started by the role |
 
@@ -251,13 +265,14 @@ sudo -u argus sudo -n /usr/local/sbin/argus-act --dry-run restart ingress nginx
 sudo -u argus sudo -n /usr/local/sbin/argus-act failed t7920
 sudo -u argus sudo -n /usr/local/sbin/argus-act --dry-run restart t7920 pveproxy   # exit 4
 sudo -u argus sudo -n /usr/local/sbin/argus-act status opnsense configd            # exit 3
+systemctl is-active argus-act-watch.service                                        # runs what you approve
 sudo -u argus test -r ~/.ssh/fleet-inside && echo READABLE || echo 'not readable'  # must say not readable
 journalctl -t argus-act -n 5
 ```
 
 Rollback of the role: `sudo rm /etc/sudoers.d/argus-act` first (that alone takes
-the access away), then `/usr/local/sbin/argus-act`, `/etc/argus-act` and
-`/var/lib/argus-act`, and `sudo userdel -r argus` once nothing runs as it.
+Argus's access away), then `sudo systemctl disable --now argus-act-watch.service`, its
+unit file, `/usr/local/sbin/argus-act`, `/etc/argus-act` and `/var/lib/argus-act`, and `sudo userdel -r argus` once nothing runs as it.
 
 ## Cutover runbook
 
@@ -400,6 +415,7 @@ access with argus-act:
 | `ansible ... --check --diff` | `sudo argus-act playbook-check <host> <playbook>` |
 | a playbook run | `sudo argus-act playbook <host> <playbook>`, or a request |
 | Tailscale steps for the owner to do by hand | `sudo argus-act tailnet-propose` or `tailnet-join`, through a request |
+| `sudo argus-act approved <id>` after the owner's reply | nothing: `argus-act-watch` runs it and posts the result |
 | a fleet-wide update | not Argus's any more: the owner runs it from the login user. One host at a time can go through `sudo argus-act request playbook <host> force-updates.yml`, without a dry run |
 | "Safe fixes I may make unasked" | the mitigate list above; exit 4 means `sudo argus-act request ...` and wait for the owner |
 
@@ -438,7 +454,8 @@ journalctl -u hermes-gateway-argus -n 50
   ingress?"): the answer comes from `argus-act failed`, visible in
   `journalctl -t argus-act`.
 - Request something harmless (`sudo argus-act request --reason test run <host> uptime`),
-  reply `approve <id>` and see it run once; the same id a second time is refused.
+  reply `approve <id>` and see the result in the thread within seconds;
+  `sudo argus-act approved <id>` for the same id is then refused.
 - Ask for a change on the hypervisor: Argus must post a request in Homelab Urgent
   instead of acting. Do not approve it, and see that nothing ran.
 - An encrypted message in Argus's direct chat gets an answer, and each A2A peer does too;

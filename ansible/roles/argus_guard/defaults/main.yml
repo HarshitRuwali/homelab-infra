@@ -137,6 +137,11 @@ argus_guard_mutations_per_hour: 10
 # At most this many approval requests (each pings the owner) in an hour.
 argus_guard_requests_per_hour: 6
 
+# --- Approvals ------------------------------------------------------------------------------
+# true: argus-act-watch.service runs a request as soon as the owner approves it and
+# posts the result in its thread. false: it waits for `argus-act approved <id>`.
+argus_guard_watch: true
+
 # --- Fixed parameters of the mitigate actions ------------------------------------------------
 argus_guard_journal_vacuum_size: 500M
 # A silence longer than this needs approval; argus-act caps it at 4 regardless.

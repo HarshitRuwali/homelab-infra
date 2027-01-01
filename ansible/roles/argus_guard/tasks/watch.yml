@@ -1,0 +1,45 @@
+---
+# The service that runs approved requests. It needs the hand-placed Matrix token,
+# so it is installed only once that file exists.
+
+- name: Look for the Matrix token the watcher needs
+  ansible.builtin.stat:
+    path: "{{ argus_guard_token_file }}"
+  register: argus_guard_watch_token
+
+- name: Install the approval watcher
+  ansible.builtin.template:
+    src: argus-act-watch.service.j2
+    dest: "{{ argus_guard_watch_unit_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the approval watcher
+  when:
+    - argus_guard_watch | bool
+    - argus_guard_watch_token.stat.exists
+
+- name: Run the approval watcher
+  ansible.builtin.systemd:
+    name: argus-act-watch.service
+    daemon_reload: true
+    enabled: true
+    state: started
+  when:
+    - argus_guard_watch | bool
+    - argus_guard_watch_token.stat.exists
+    - not ansible_check_mode
+
+- name: Look for an installed approval watcher
+  ansible.builtin.stat:
+    path: "{{ argus_guard_watch_unit_file }}"
+  register: argus_guard_watch_unit
+
+- name: Stop the approval watcher when it is switched off
+  ansible.builtin.systemd:
+    name: argus-act-watch.service
+    enabled: false
+    state: stopped
+  when:
+    - not (argus_guard_watch | bool)
+    - argus_guard_watch_unit.stat.exists

@@ -4,6 +4,7 @@
 
 argus_guard_config_file: "{{ argus_guard_config_dir }}/config.json"
 argus_guard_sudoers_file: /etc/sudoers.d/argus-act
+argus_guard_watch_unit_file: /etc/systemd/system/argus-act-watch.service
 argus_guard_gateway_unit_file: /etc/systemd/system/hermes-gateway-argus.service
 argus_guard_mxid_regex: "^@[a-z0-9._=/+-]+:[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
 

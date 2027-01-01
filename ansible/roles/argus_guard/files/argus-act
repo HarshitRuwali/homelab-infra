@@ -5,6 +5,7 @@
     sudo /usr/local/sbin/argus-act [--dry-run] request [--reason TEXT] <action> [arguments]
     sudo /usr/local/sbin/argus-act [--dry-run] approved <id>
     sudo /usr/local/sbin/argus-act pending
+    /usr/local/sbin/argus-act watch [--once]        (root only: argus-act-watch.service)
 
 Runs as root, started through sudo by the `argus` user (the sudoers drop-in allows
 this program and nothing else) or by root. Argus holds no fleet key: this program
@@ -56,6 +57,10 @@ Ask first (only through `request` and the owner's `approve <id>` in Homelab Urge
 Forbidden hosts (OPNsense, the work VMs, anything not in the configured classes)
 are refused even with approval.
 
+`watch` waits for the owner's approvals: it runs each approved request once, as
+`approved <id>` would, and posts the exit status and the end of the output in the
+request's thread. --once makes one pass and exits.
+
 --dry-run validates, decides and prints the exact argv without running it.
 
 Exit status: the action's own status when it ran; 2 bad usage; 3 refused;
@@ -72,6 +77,7 @@ import fnmatch
 import hashlib
 import html
 import http.client
+import io
 import json
 import os
 import pwd
@@ -111,6 +117,11 @@ MAX_DIFF_LINE = 160
 MAX_INDENT = 40
 PROPOSAL_SECONDS = 24 * 3600
 JOIN_KEY_SECONDS = 600
+# `watch`: how often it looks for approvals while a request is open, and how much
+# of a command's output it posts.
+WATCH_SECONDS = 10
+MAX_RESULT_LINES = 15
+MAX_RESULT_CHARS = 1500
 
 TAILSCALE_API = "https://api.tailscale.com/api/v2"
 
@@ -135,6 +146,10 @@ TAG_RE = re.compile(r"tag:[a-z][a-z0-9-]{0,49}")
 TAILNET_NAME_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 TSKEY_RE = re.compile(r"tskey-[A-Za-z0-9-]+")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# `name: value` and `name=value` where the name says that the value is a secret.
+SECRET_RE = re.compile(r"(?i)([\w-]*(?:token|secret|passw(?:or)?d|api[_-]?key|authorization)[\w-]*[\"']?\s*[:=]\s*)"
+                       r"(?:bearer\s+)?\S+")
 
 # name: (class, positional fields, options)
 SPECS = {
@@ -528,6 +543,7 @@ class Step:
     def __init__(self, argv, display, cwd=None, env=None, capture=False, timeout=300, stdin=None):
         self.argv, self.display, self.cwd, self.env = argv, display, cwd, env
         self.capture, self.timeout, self.stdin = capture, timeout, stdin
+        self.merge = False  # with capture: stderr goes into the captured output
 
 
 class Call:
@@ -1090,8 +1106,10 @@ class Runtime:
 def real_execute(step: Step) -> tuple:
     sys.stdout.flush()
     given = {"stdin": subprocess.DEVNULL} if step.stdin is None else {"input": step.stdin}
+    if step.capture:
+        given.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT if step.merge else subprocess.PIPE)
     try:
-        p = subprocess.run(step.argv, cwd=step.cwd, env=step.env, capture_output=step.capture, text=True,
+        p = subprocess.run(step.argv, cwd=step.cwd, env=step.env, text=True,
                            errors="replace", timeout=step.timeout, **given)
     except subprocess.TimeoutExpired:
         return 124, ""
@@ -1128,7 +1146,24 @@ def caller_of(euid: int, environ, getpwnam, callers: list) -> str:
 
 
 # --- the commands -------------------------------------------------------------------------------
-def execute_action(rt, a: Action, dry: bool, approval: dict | None = None) -> int:
+def run_step(rt, s, sink: list | None) -> int:
+    """Run one step; with a sink, its output goes there instead of to the caller."""
+    if sink is None:
+        return s.run() if isinstance(s, Call) else rt.execute(s)[0]
+    if isinstance(s, Call):
+        out, rt.out = rt.out, io.StringIO()
+        try:
+            return s.run()
+        finally:
+            sink.append(rt.out.getvalue())
+            rt.out = out
+    s.capture = s.merge = True
+    rc, text = rt.execute(s)
+    sink.append(text)
+    return rc
+
+
+def execute_action(rt, a: Action, dry: bool, approval: dict | None = None, sink: list | None = None) -> int:
     reasons = decide(rt, a)
     pre, steps = plan(rt, a)
     base = {"action": a.name, "class": a.cls, "target": target_of(a), "argv": a.argv,
@@ -1162,7 +1197,7 @@ def execute_action(rt, a: Action, dry: bool, approval: dict | None = None) -> in
     run_prechecks(rt, a, pre)
     rc = 0
     for s in steps:
-        rc = s.run() if isinstance(s, Call) else rt.execute(s)[0]
+        rc = run_step(rt, s, sink)
         if rc != 0:
             break
     rt.log(decision="approved" if approval else "allowed", rc=rc, **base)
@@ -1229,25 +1264,47 @@ def cmd_request(rt, args: list, dry: bool) -> int:
     return 0
 
 
+def open_request(rt, rid: str) -> dict:
+    req = load_state(rt, "requests.json", {}).get(rid)
+    if not req:
+        raise NotApproved(f"no request {rid}")
+    if req.get("used"):
+        raise NotApproved(f"request {rid} was already used" + (f" (exit {req['rc']})" if "rc" in req else ""))
+    if rt.now() > req["expires"]:
+        raise NotApproved(f"request {rid} expired")
+    return req
+
+
+def update_request(rt, rid: str, **fields) -> None:
+    with locked(rt):
+        reqs = load_state(rt, "requests.json", {})
+        reqs[rid].update(fields)
+        save_state(rt, "requests.json", reqs)
+
+
+def run_approved(rt, a: Action, rid: str, event: dict, sink: list | None = None) -> int:
+    """Mark the request used, then run it: a second caller finds it used."""
+    with locked(rt):
+        req = open_request(rt, rid)
+        reqs = load_state(rt, "requests.json", {})
+        reqs[rid].update(used=True, used_at=rt.now(), approval_event=event.get("event_id"))
+        save_state(rt, "requests.json", reqs)
+    rc = execute_action(rt, a, False, approval=req, sink=sink)
+    update_request(rt, rid, rc=rc)
+    return rc
+
+
+def approvals_of(rt, req: dict, events: list) -> list:
+    return [ev for ev in events if approval_matches(ev, req, rt.cfg["owner"], rt.cfg["urgent_room"])]
+
+
 def cmd_approved(rt, args: list, dry: bool) -> int:
     if len(args) != 1 or not REQ_ID_RE.fullmatch(args[0]):
         raise Usage("approved takes one request id (8 hex characters)")
     rid, cfg = args[0], rt.cfg
-
-    def current():
-        req = load_state(rt, "requests.json", {}).get(rid)
-        if not req:
-            raise NotApproved(f"no request {rid}")
-        if req.get("used"):
-            raise NotApproved(f"request {rid} was already used")
-        if rt.now() > req["expires"]:
-            raise NotApproved(f"request {rid} expired")
-        return req
-
     with locked(rt):
-        req = current()
-    events = rt.matrix().messages_since(cfg["urgent_room"], int(req["created"] * 1000))
-    ok = [ev for ev in events if approval_matches(ev, req, cfg["owner"], cfg["urgent_room"])]
+        req = open_request(rt, rid)
+    ok = approvals_of(rt, req, rt.matrix().messages_since(cfg["urgent_room"], int(req["created"] * 1000)))
     if not ok:
         rt.log(decision="not_approved", action="approved", request=rid, argv=req["argv"])
         raise NotApproved(f"no approval for {rid} from {cfg['owner']} yet")
@@ -1255,12 +1312,88 @@ def cmd_approved(rt, args: list, dry: bool) -> int:
     decide(rt, a)  # what is refused by now must not use up the approval
     if dry:
         return execute_action(rt, a, True, approval=req)
+    return run_approved(rt, a, rid, ok[0])
+
+
+# --- watch: run what the owner approves ---------------------------------------------------------
+def output_tail(text: str) -> str:
+    """The end of a command's output, fit for the room: short, printable, and
+    without what looks like a secret."""
+    text = SECRET_RE.sub(r"\1(hidden)", redact(ANSI_RE.sub("", text)))
+    lines = ["".join(c for c in ln if c == "\t" or c.isprintable()).rstrip() for ln in text.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    tail = "\n".join(lines[-MAX_RESULT_LINES:])[-MAX_RESULT_CHARS:]
+    return ("...\n" if len(tail) < len("\n".join(lines)) else "") + tail
+
+
+def post_result(rt, req: dict, head: str, output: str, failed: bool) -> None:
+    owner = rt.cfg["owner"]
+    head = f"{owner} {head}" if failed else head
+    body = head + (f"\n{output}" if output else "")
+    content = {"msgtype": "m.notice", "body": body, "format": "org.matrix.custom.html",
+               "formatted_body": html.escape(head) + (f"<pre><code>{html.escape(output)}</code></pre>" if output else ""),
+               "m.mentions": {"user_ids": [owner]} if failed else {},
+               "m.relates_to": {"rel_type": "m.thread", "event_id": req["event_id"], "is_falling_back": True,
+                                "m.in_reply_to": {"event_id": req["event_id"]}}}
+    try:
+        rt.matrix().send(rt.cfg["urgent_room"], content)
+    except ActError as e:  # it ran, and the journal has the result; only the message is missing
+        rt.log(decision=e.decision, action="watch", request=req["id"], reason=str(e)[:500])
+
+
+def watch_pass(rt) -> None:
+    """Run every open request the owner has approved by now, oldest first."""
+    now = rt.now()
     with locked(rt):
-        req = current()
         reqs = load_state(rt, "requests.json", {})
-        reqs[rid].update(used=True, used_at=rt.now(), approval_event=ok[0].get("event_id"))
-        save_state(rt, "requests.json", reqs)
-    return execute_action(rt, a, False, approval=req)
+    waiting = [r for r in reqs.values() if not r.get("used") and not r.get("stopped") and now <= r["expires"]]
+    if not waiting:
+        return
+    waiting.sort(key=lambda r: r["created"])
+    events = rt.matrix().messages_since(rt.cfg["urgent_room"], int(waiting[0]["created"] * 1000))
+    for req in waiting:
+        ok = approvals_of(rt, req, events)
+        if not ok:
+            continue
+        what, sink = f"argus-act {shlex.join(req['argv'])}", []
+        try:
+            a = parse(req["argv"])
+            decide(rt, a)
+            rc = run_approved(rt, a, req["id"], ok[0], sink)
+        except NotApproved:  # used or expired since this pass began
+            continue
+        except Exception as e:
+            # Not tried again by itself: the next pass would fail and post the same way.
+            why = str(e) if isinstance(e, ActError) else f"internal error ({type(e).__name__})"
+            update_request(rt, req["id"], stopped=why[:500])
+            rt.log(decision=getattr(e, "decision", "error"), action="watch", request=req["id"], argv=req["argv"], reason=why[:500])
+            post_result(rt, req, f"Stopped: {what}: {why}", output_tail("".join(sink)), True)
+            continue
+        post_result(rt, req, f"{'Failed' if rc else 'Done'} (exit {rc}): {what}", output_tail("".join(sink)), rc != 0)
+
+
+def cmd_watch(rt, args: list, dry: bool) -> int:
+    if dry or args not in ([], ["--once"]):
+        raise Usage("watch takes only --once; to preview a request use --dry-run approved <id>")
+    if rt.caller != "root":
+        raise Refused("watch is for the argus-act-watch service, which runs as root")
+    last = None
+    while True:
+        try:
+            watch_pass(rt)
+            last = None
+        except Exception as e:
+            # The homeserver may be down for hours: say it once, and keep trying.
+            why = str(e) if isinstance(e, ActError) else type(e).__name__
+            if why != last:
+                rt.log(decision=getattr(e, "decision", "error"), action="watch", reason=why[:500])
+            last = why
+            if isinstance(rt._matrix, Matrix):
+                rt._matrix = None  # the token may have been replaced: read it again
+        if args:
+            return 0
+        time.sleep(WATCH_SECONDS)
 
 
 def cmd_pending(rt) -> int:
@@ -1297,6 +1430,8 @@ def dispatch(rt, argv: list) -> int:
         if len(args) != 1:
             raise Usage("pending takes no arguments")
         return cmd_pending(rt)
+    if verb == "watch":
+        return cmd_watch(rt, args[1:], dry)
     return execute_action(rt, parse(args), dry)
 
 

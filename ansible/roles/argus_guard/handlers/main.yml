@@ -2,3 +2,12 @@
 - name: Reload systemd
   ansible.builtin.systemd:
     daemon_reload: true
+
+# The watcher reads the program and its configuration once, at its start. A
+# restart also ends an approved command that is running at that moment.
+# try-restart leaves a stopped watcher stopped; 5 is "no such unit".
+- name: Restart the approval watcher
+  ansible.builtin.command: systemctl try-restart argus-act-watch.service
+  register: argus_guard_watch_restart
+  changed_when: argus_guard_watch_restart.rc == 0
+  failed_when: argus_guard_watch_restart.rc not in [0, 5]

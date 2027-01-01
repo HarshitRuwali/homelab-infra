@@ -29,6 +29,8 @@ Checks:
     argus_guard_gateway_unit is true (default false), and is never enabled or
     started by the role; it sets no namespace or NoNewPrivileges option that
     would break sudo
+  * the approval watcher runs `argus-act watch`, only with a token file, and is
+    the one unit the role starts
   * the playbook targets `bastions` with the role, its tag comment matches
     tasks/main.yml, and it is not in site.yml
   * every default has a row in docs/reference/variables.md and the reverse; no
@@ -122,7 +124,7 @@ def render_mode(out_dir):
     host = "bastion"
     t = templar(host)
     result = {"templates": {}, "values": {}, "preflight": {}}
-    for name in ("config.json.j2", "sudoers.j2", "hermes-gateway-argus.service.j2"):
+    for name in ("config.json.j2", "sudoers.j2", "hermes-gateway-argus.service.j2", "argus-act-watch.service.j2"):
         result["templates"][name] = t.template(trust_as_template((ROLE / "templates" / name).read_text()))
     result["ssh_config"] = t.template(trust_as_template((ANSIBLE / "roles" / "bastion" / "templates" / "ssh_config.j2").read_text()))
     for var in ("argus_guard_mutate", "argus_guard_read_only", "argus_guard_forbidden", "argus_guard_guests",
@@ -266,7 +268,22 @@ for opt in ("NoNewPrivileges", "ProtectSystem", "ProtectHome", "PrivateTmp", "Pr
 gateway = read(ROLE / "tasks" / "gateway.yml")
 check("when: argus_guard_gateway_unit | bool" in gateway and defaults.get("argus_guard_gateway_unit") == "false",
       "the gateway unit is installed only when argus_guard_gateway_unit is true, false by default")
-check(not re.search(r"enabled:|state: started|state: restarted", all_tasks), "the role must never enable or start a unit")
+others = "".join(read(p) for p in (ROLE / "tasks").glob("*.yml") if p.name != "watch.yml")
+check(not re.search(r"enabled:|state: started|state: restarted", others), "only tasks/watch.yml may enable or start a unit")
+
+# --- the approval watcher ----------------------------------------------------------------------------------
+watch_unit = read(ROLE / "templates" / "argus-act-watch.service.j2")
+directives = [ln for ln in watch_unit.splitlines() if ln and not ln.startswith("#")]
+check("ExecStart={{ argus_guard_program }} watch" in directives and "Restart=always" in directives
+      and not any(d.startswith(("User=", "EnvironmentFile=")) for d in directives), "the watcher runs argus-act watch as root, and is kept running")
+watch = read(ROLE / "tasks" / "watch.yml")
+for name in ("Install the approval watcher", "Run the approval watcher"):
+    block = task_block(watch, name)
+    check("argus_guard_watch | bool" in block and "argus_guard_watch_token.stat.exists" in block, "%s only when it is on and the token file exists" % name)
+check("not ansible_check_mode" in task_block(watch, "Run the approval watcher"), "check mode must not start a unit that is not installed")
+check("gateway" not in watch, "tasks/watch.yml must leave the gateway alone")
+check(defaults.get("argus_guard_watch") == "true", "the watcher is on by default")
+check(program.count("notify: Restart the approval watcher") == 2, "a new program or configuration restarts the watcher")
 
 # --- playbook --------------------------------------------------------------------------------------------
 pb = read(PLAYBOOK)
@@ -297,12 +314,12 @@ for var in ("argus_guard_owner", "argus_guard_urgent_room", "argus_guard_homeser
 
 # --- the guide ------------------------------------------------------------------------------------------------
 guide = read(GUIDE)
-for name in list(act.SPECS) + ["request", "approved", "pending"]:
+for name in list(act.SPECS) + ["request", "approved", "pending", "watch"]:
     check(re.search(r"`(sudo argus-act |argus-act )?%s[ `]" % re.escape(name), guide), "the guide does not document the action %s" % name)
 for needle in ("approve <id>", "/etc/sudoers.d/argus-act", "/etc/argus-act/config.json", "/etc/argus-act/matrix.env",
                "/etc/argus-act/tailscale.env", "TAILSCALE_API_TOKEN",
                "/var/lib/argus-act", "/usr/local/sbin/argus-act", "SYSLOG_IDENTIFIER=argus-act", "hermes-gateway-argus.service",
-               "argus_guard_gateway_unit", "SOUL.md", "matrix-alerts", "infra-triage-watchdog", "pyvenv.cfg", "--dry-run",
+               "argus_guard_gateway_unit", "argus-act-watch.service", "argus_guard_watch", "SOUL.md", "matrix-alerts", "infra-triage-watchdog", "pyvenv.cfg", "--dry-run",
                "visudo -cf"):
     check(needle in guide, "the guide does not mention %s" % needle)
 heads = anchors(GUIDE)
@@ -330,7 +347,7 @@ for rel, text in docs.items():
     for flag in re.findall(shown + r" (--[a-z-]+)", text):
         check(flag in ("--dry-run", "--help"), "%s shows argus-act %s, which argus-act does not take" % (rel, flag))
     for action in re.findall(shown + r" (?:--dry-run )?([a-z][a-z-]*)", text):
-        check(action in act.SPECS or action in ("request", "approved", "pending"), "%s shows argus-act %s, which is no action" % (rel, action))
+        check(action in act.SPECS or action in ("request", "approved", "pending", "watch"), "%s shows argus-act %s, which is no action" % (rel, action))
     for rel_e in re.findall(r"-e @([\w./-]+)", text):
         check((ANSIBLE / rel_e).is_file(), "%s passes -e @%s, which does not exist" % (rel, rel_e))
     if rel.endswith(".md"):
@@ -389,6 +406,7 @@ if interpreter and os.path.exists(interpreter):
             check([ln for ln in sud.splitlines() if ln and not ln.startswith("#")] == ["argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act"],
                   "rendered sudoers rule: %r" % sud)
             check("User=argus\n" in res["templates"]["hermes-gateway-argus.service.j2"], "the rendered unit runs as argus")
+            check("ExecStart=/usr/local/sbin/argus-act watch\n" in res["templates"]["argus-act-watch.service.j2"], "the rendered watcher")
             # The rendered config, loaded and used by argus-act itself.
             cfg = json.loads(res["templates"]["config.json.j2"])
             (tmp / "state").mkdir()
