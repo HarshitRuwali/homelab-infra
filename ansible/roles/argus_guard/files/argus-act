@@ -124,6 +124,9 @@ JOIN_KEY_SECONDS = 600
 # `watch`: how often it looks for approvals while a request is open, and how much
 # of a command's output it posts.
 WATCH_SECONDS = 10
+# So long after a request an `approve` for it still gets an answer, also when the
+# request is used or expired.
+ANSWER_SECONDS = 3 * 3600
 # `wait`: shorter than the ten minutes after which the agent's terminal gives up.
 WAIT_SECONDS = 540
 MAX_RESULT_LINES = 15
@@ -783,11 +786,12 @@ def strip_reply_fallback(body: str) -> str:
     return "\n".join(lines[i:])
 
 
-def approval_matches(ev: dict, req: dict, owner: str, room_id: str) -> bool:
+def approval_matches(ev: dict, req: dict, owner: str, room_id: str, late: bool = False) -> bool:
     """The owner's own `approve <id>` in the urgent room, after the request and
     within its TTL: a plain message, a reply, or a message in any thread there.
     The id names the request, so where in the room it is written does not matter.
-    Only the sender id counts; display names, edits and notices never do."""
+    Only the sender id counts; display names, edits and notices never do.
+    `late` also accepts one after the TTL: good for an answer, never for a run."""
     if not isinstance(ev, dict) or ev.get("type") != "m.room.message":
         return False
     if ev.get("sender") != owner:
@@ -795,7 +799,7 @@ def approval_matches(ev: dict, req: dict, owner: str, room_id: str) -> bool:
     if ev.get("room_id") not in (None, room_id):
         return False
     ts = ev.get("origin_server_ts")
-    if not isinstance(ts, int) or not req["created"] * 1000 < ts <= req["expires"] * 1000:
+    if not isinstance(ts, int) or not req["created"] * 1000 < ts or not (late or ts <= req["expires"] * 1000):
         return False
     c = ev.get("content")
     if not isinstance(c, dict) or c.get("msgtype") != "m.text" or "m.new_content" in c:
@@ -1330,32 +1334,62 @@ def output_tail(text: str) -> str:
     return ("...\n" if len(tail) < len("\n".join(lines)) else "") + tail
 
 
-def post_result(rt, req: dict, head: str, output: str, failed: bool) -> None:
+def post_result(rt, req: dict, head: str, output: str, failed: bool, event: dict) -> None:
+    """Answer where the owner wrote: in that thread, else in the request's own."""
     owner = rt.cfg["owner"]
+    rel = (event.get("content") or {}).get("m.relates_to") or {}
+    thread = rel.get("event_id") if rel.get("rel_type") == "m.thread" else None
+    thread, reply_to = thread or req["event_id"], event.get("event_id") if thread else req["event_id"]
     head = f"{owner} {head}" if failed else head
     body = head + (f"\n{output}" if output else "")
     content = {"msgtype": "m.notice", "body": body, "format": "org.matrix.custom.html",
                "formatted_body": html.escape(head) + (f"<pre><code>{html.escape(output)}</code></pre>" if output else ""),
                "m.mentions": {"user_ids": [owner]} if failed else {},
-               "m.relates_to": {"rel_type": "m.thread", "event_id": req["event_id"], "is_falling_back": True,
-                                "m.in_reply_to": {"event_id": req["event_id"]}}}
+               "m.relates_to": {"rel_type": "m.thread", "event_id": thread, "is_falling_back": True,
+                                "m.in_reply_to": {"event_id": reply_to}}}
     try:
         rt.matrix().send(rt.cfg["urgent_room"], content)
     except ActError as e:  # it ran, and the journal has the result; only the message is missing
         rt.log(decision=e.decision, action="watch", request=req["id"], reason=str(e)[:500])
 
 
+def answer_late(rt, req: dict, events: list) -> None:
+    """Say why an approval did nothing: its request had run, stopped or expired."""
+    after = max(req.get("answered", 0), int(req.get("used_at", 0) * 1000))
+    late = [ev for ev in events if approval_matches(ev, req, rt.cfg["owner"], rt.cfg["urgent_room"], late=True)
+            and ev["origin_server_ts"] > after and ev.get("event_id") != req.get("approval_event")]
+    if not late:
+        return
+
+    def clock(t):
+        return datetime.fromtimestamp(t, timezone.utc).strftime("%H:%M UTC")
+
+    what = f"argus-act {shlex.join(req['argv'])}"
+    if req.get("used"):
+        status = f" (exit {req['rc']})" if "rc" in req else ""
+        why = f"Already done: {what} ran at {clock(req['used_at'])}{status}. An approval works once, so nothing ran now."
+    elif req.get("stopped"):
+        why = f"Stopped before, and not tried again: {what}: {req['stopped']}."
+    else:
+        why = f"Expired at {clock(req['expires'])}, so nothing ran: {what}."
+    update_request(rt, req["id"], answered=max(ev["origin_server_ts"] for ev in late))
+    post_result(rt, req, why + " To run it again, ping me and ask.", req.get("output", "") if req.get("used") else "", False, late[-1])
+
+
 def watch_pass(rt) -> None:
-    """Run every open request the owner has approved by now, oldest first."""
+    """Run every open request the owner has approved by now, oldest first, and
+    answer an approval of a recent one that is no longer open."""
     now = rt.now()
     with locked(rt):
         reqs = load_state(rt, "requests.json", {})
-    waiting = [r for r in reqs.values() if not r.get("used") and not r.get("stopped") and now <= r["expires"]]
-    if not waiting:
+    recent = sorted((r for r in reqs.values() if now <= max(r["expires"], r["created"] + ANSWER_SECONDS)), key=lambda r: r["created"])
+    if not recent:
         return
-    waiting.sort(key=lambda r: r["created"])
-    events = rt.matrix().messages_since(rt.cfg["urgent_room"], int(waiting[0]["created"] * 1000))
-    for req in waiting:
+    events = rt.matrix().messages_since(rt.cfg["urgent_room"], int(recent[0]["created"] * 1000))
+    for req in recent:
+        if req.get("used") or req.get("stopped") or now > req["expires"]:
+            answer_late(rt, req, events)
+            continue
         ok = approvals_of(rt, req, events)
         if not ok:
             continue
@@ -1369,11 +1403,11 @@ def watch_pass(rt) -> None:
         except Exception as e:
             # Not tried again by itself: the next pass would fail and post the same way.
             why = str(e) if isinstance(e, ActError) else f"internal error ({type(e).__name__})"
-            update_request(rt, req["id"], stopped=why[:500])
+            update_request(rt, req["id"], stopped=why[:500], answered=max(ev["origin_server_ts"] for ev in ok))
             rt.log(decision=getattr(e, "decision", "error"), action="watch", request=req["id"], argv=req["argv"], reason=why[:500])
-            post_result(rt, req, f"Stopped: {what}: {why}", output_tail("".join(sink)), True)
+            post_result(rt, req, f"Stopped: {what}: {why}", output_tail("".join(sink)), True, ok[0])
             continue
-        post_result(rt, req, f"{'Failed' if rc else 'Done'} (exit {rc}): {what}", output_tail("".join(sink)), rc != 0)
+        post_result(rt, req, f"{'Failed' if rc else 'Done'} (exit {rc}): {what}", output_tail("".join(sink)), rc != 0, ok[0])
 
 
 def cmd_watch(rt, args: list, dry: bool) -> int:

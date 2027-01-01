@@ -770,8 +770,41 @@ w = World()
 rid, req = watched(w, "restart", "t7920", "pveproxy")
 w.clock[0] += 3601
 check(not w.act("watch", "--once", caller="root")[1], "an expired request does not run")
-w.matrix.messages_since = lambda *a: check(False, "the watcher reads the room for an expired request") or []
+sent = w.matrix.sent[-1][1]
+check("Expired at" in sent["body"] and "nothing ran" in sent["body"] and not w.requests()[rid]["used"], "the owner is told that it expired: %r" % sent["body"])
+n = len(w.matrix.sent)
 w.act("watch", "--once", caller="root")
+check(len(w.matrix.sent) == n, "and told once")
+w.clock[0] += act_mod.ANSWER_SECONDS
+w.matrix.messages_since = lambda *a: check(False, "the watcher reads the room for an old request") or []
+w.act("watch", "--once", caller="root")
+
+# Approved again after it ran: nothing runs, and the owner is told, where he wrote.
+w = World()
+w.output = "up 9 days\n"
+rid, req = watched(w, "run", "ingress", "uptime")
+w.act("watch", "--once", caller="root")
+w.clock[0] += 600
+late = msg(OWNER, "approve " + rid, int(w.clock[0] * 1000) - 5, rel={"rel_type": "m.thread", "event_id": "$alert"})
+w.matrix.events += [late, msg("@iris:matrix.example.org", "approve " + rid, int(w.clock[0] * 1000) - 4)]
+steps = w.act("watch", "--once", caller="root")[1] + w.act("watch", "--once", caller="root")[1]
+sent = w.matrix.sent[-1][1]
+check(not steps and len(w.matrix.sent) == 3, "a second approval runs nothing and gets one answer: %r" % [c["body"] for _, c in w.matrix.sent])
+check("Already done" in sent["body"] and "(exit 0)" in sent["body"] and "up 9 days" in sent["body"] and sent["m.mentions"] == {}
+      and sent["m.relates_to"]["event_id"] == "$alert" and sent["m.relates_to"]["m.in_reply_to"]["event_id"] == late["event_id"],
+      "the answer says when and how it ran, in the owner's thread: %r" % sent)
+w.matrix.events.append(msg(OWNER, "approve " + rid, int(w.clock[0] * 1000) - 1))
+w.act("watch", "--once", caller="root")
+check(len(w.matrix.sent) == 4 and w.matrix.sent[-1][1]["m.relates_to"]["event_id"] == req["event_id"], "a third one, in the room, is answered in the request's thread")
+
+# Run by hand with `approved`, like a request from before the watcher: no output is known.
+w = World()
+rid, req = watched(w, "restart", "t7920", "pveproxy")
+w.clock[0] += 5
+w.act("approved", rid)
+w.clock[0] += 60
+w.matrix.events.append(msg(OWNER, "approve " + rid, int(w.clock[0] * 1000) - 1))
+check(not w.act("watch", "--once", caller="root")[1] and "Already done" in w.matrix.sent[-1][1]["body"], "one that was run by hand is answered too")
 
 # Two requests, one approved: only that one runs. Refused by now: one message, no retry.
 w = World()

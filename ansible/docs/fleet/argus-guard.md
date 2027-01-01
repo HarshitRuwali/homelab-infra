@@ -165,7 +165,8 @@ A dry run counts nothing. An approved run goes past the limits and is counted.
 2. The owner writes `approve <id>` in Homelab Urgent: as a plain message, a reply,
    or in any thread there. Not answering refuses it.
 3. The service `argus-act-watch` (`argus-act watch`, as root) looks for approvals
-   every 10 seconds while a request is open, and does nothing otherwise. It reads the
+   every 10 seconds while a request is open or less than three hours old, and does
+   nothing otherwise. It reads the
    room's recent messages with the @argus token and accepts only an `m.room.message`
    of type `m.text` whose `sender` is exactly `argus_guard_owner`, sent after the
    request and before it expired, whose text (after a reply's quoted fallback) is
@@ -173,11 +174,12 @@ A dry run counts nothing. An approved run goes past the limits and is counted.
    since the id names the request. Edits, notices, reactions, other rooms and any
    other sender, whatever its display name, do not count. It then marks the request used and runs exactly the recorded argv,
    once. A host that has become forbidden since is still refused.
-4. It answers in the request's thread: `Done (exit 0)` or `Failed (exit N)`, the
+4. It answers in the thread the approval was written in, or in the request's own: `Done (exit 0)` or `Failed (exit N)`, the
    action, and the last 15 lines of output. A failure mentions the owner. Values that
    look like secrets (`token=...`, `password: ...`) are hidden, but that is a safety
    net: do not approve a command that prints a secret, since the room may not be
-   encrypted.
+   encrypted. An `approve <id>` for a request that has run or expired runs nothing and
+   gets an answer that says so.
 
 **An approval starts the command within seconds**, and a command that was stopped or
 failed is not tried again: Argus has to ask anew. Requests run one after the other, so
