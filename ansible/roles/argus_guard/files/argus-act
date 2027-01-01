@@ -4,6 +4,7 @@
     sudo /usr/local/sbin/argus-act [--dry-run] <action> [arguments]
     sudo /usr/local/sbin/argus-act [--dry-run] request [--reason TEXT] <action> [arguments]
     sudo /usr/local/sbin/argus-act [--dry-run] approved <id>
+    sudo /usr/local/sbin/argus-act wait <id>
     sudo /usr/local/sbin/argus-act pending
     /usr/local/sbin/argus-act watch [--once]        (root only: argus-act-watch.service)
 
@@ -60,6 +61,9 @@ are refused even with approval.
 `watch` waits for the owner's approvals: it runs each approved request once, as
 `approved <id>` would, and posts the exit status and the end of the output in the
 request's thread. --once makes one pass and exits.
+
+`wait <id>` waits up to nine minutes for a request to be approved and run, then
+prints the end of its output and exits with its status. It starts nothing.
 
 --dry-run validates, decides and prints the exact argv without running it.
 
@@ -120,6 +124,8 @@ JOIN_KEY_SECONDS = 600
 # `watch`: how often it looks for approvals while a request is open, and how much
 # of a command's output it posts.
 WATCH_SECONDS = 10
+# `wait`: shorter than the ten minutes after which the agent's terminal gives up.
+WAIT_SECONDS = 540
 MAX_RESULT_LINES = 15
 MAX_RESULT_CHARS = 1500
 
@@ -779,7 +785,8 @@ def strip_reply_fallback(body: str) -> str:
 
 def approval_matches(ev: dict, req: dict, owner: str, room_id: str) -> bool:
     """The owner's own `approve <id>` in the urgent room, after the request and
-    within its TTL: a plain message, or a reply or thread reply to the request.
+    within its TTL: a plain message, a reply, or a message in any thread there.
+    The id names the request, so where in the room it is written does not matter.
     Only the sender id counts; display names, edits and notices never do."""
     if not isinstance(ev, dict) or ev.get("type") != "m.room.message":
         return False
@@ -799,14 +806,7 @@ def approval_matches(ev: dict, req: dict, owner: str, room_id: str) -> bool:
     body = c.get("body")
     if not isinstance(body, str):
         return False
-    in_reply_to = rel.get("m.in_reply_to")
-    reply_to = in_reply_to.get("event_id") if isinstance(in_reply_to, dict) else None
-    if rel.get("rel_type") == "m.thread":
-        if rel.get("event_id") != req.get("event_id"):
-            return False
-    elif reply_to is not None:
-        if reply_to != req.get("event_id"):
-            return False
+    if rel.get("m.in_reply_to"):
         body = strip_reply_fallback(body)
     return body.strip().lower() == "approve " + req["id"]
 
@@ -1290,7 +1290,10 @@ def run_approved(rt, a: Action, rid: str, event: dict, sink: list | None = None)
         reqs[rid].update(used=True, used_at=rt.now(), approval_event=event.get("event_id"))
         save_state(rt, "requests.json", reqs)
     rc = execute_action(rt, a, False, approval=req, sink=sink)
-    update_request(rt, rid, rc=rc)
+    done = {"rc": rc}
+    if sink is not None:
+        done["output"] = output_tail("".join(sink))
+    update_request(rt, rid, **done)
     return rc
 
 
@@ -1396,6 +1399,28 @@ def cmd_watch(rt, args: list, dry: bool) -> int:
         time.sleep(WATCH_SECONDS)
 
 
+def cmd_wait(rt, args: list, dry: bool) -> int:
+    """For the agent in a conversation: it asks, waits, and goes on with the result."""
+    if dry or len(args) != 1 or not REQ_ID_RE.fullmatch(args[0]):
+        raise Usage("wait takes one request id (8 hex characters)")
+    rid, until = args[0], rt.now() + WAIT_SECONDS
+    while True:
+        with locked(rt):
+            req = load_state(rt, "requests.json", {}).get(rid)
+        if not req:
+            raise NotApproved(f"no request {rid}")
+        if req.get("stopped"):
+            raise Refused(f"request {rid} was approved but stopped: {req['stopped']}")
+        if "rc" in req:
+            rt.say(f"request {rid} ran (exit {req['rc']})" + (f"\n{req['output']}" if req.get("output") else ""))
+            return req["rc"]
+        if not req.get("used") and rt.now() > req["expires"]:
+            raise NotApproved(f"request {rid} expired without an approval")
+        if rt.now() >= until:
+            raise NotApproved(f"request {rid} is {'still running' if req.get('used') else 'not approved yet'}; wait again later")
+        time.sleep(3)
+
+
 def cmd_pending(rt) -> int:
     reqs = load_state(rt, "requests.json", {})
     now = rt.now()
@@ -1426,6 +1451,8 @@ def dispatch(rt, argv: list) -> int:
         return cmd_request(rt, args[1:], dry)
     if verb == "approved":
         return cmd_approved(rt, args[1:], dry)
+    if verb == "wait":
+        return cmd_wait(rt, args[1:], dry)
     if verb == "pending":
         if len(args) != 1:
             raise Usage("pending takes no arguments")

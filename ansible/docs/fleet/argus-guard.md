@@ -60,6 +60,7 @@ config block of its own).
 | `deploy-check` | `deploy-live check` |
 | `playbook-check <host> <playbook>` | `ansible-playbook playbooks/<playbook> -e @extra-vars/from-bastion.yml --limit <host> --check` from the deploy checkout, for the playbooks in `argus_guard_check_playbooks` and `argus_guard_playbooks`; no `--diff`, so no rendered secret is printed |
 | `pending` | lists the open approval requests |
+| `wait <id>` | waits for a request to be approved and run, then shows its output |
 | `tailnet-devices` | every tailnet device with its addresses, tags and last contact, from the Tailscale API |
 | `tailnet-policy` | the live tailnet policy file as it is stored, comments included |
 | `tailnet-propose` | reads a complete new policy from stdin, has Tailscale validate it (its `tests` included), prints the diff against the live one and keeps both for 24 hours under a proposal id; nothing on the tailnet changes |
@@ -161,16 +162,16 @@ A dry run counts nothing. An approved run goes past the limits and is counted.
    would run on which host, why it needs approval, Argus's note (marked
    unverified, since it may quote alert text) and the reply to send. It prints
    the id.
-2. The owner replies `approve <id>` in Homelab Urgent: as a plain message, a
-   reply to the request or a reply in its thread. Not replying refuses it.
+2. The owner writes `approve <id>` in Homelab Urgent: as a plain message, a reply,
+   or in any thread there. Not answering refuses it.
 3. The service `argus-act-watch` (`argus-act watch`, as root) looks for approvals
    every 10 seconds while a request is open, and does nothing otherwise. It reads the
    room's recent messages with the @argus token and accepts only an `m.room.message`
    of type `m.text` whose `sender` is exactly `argus_guard_owner`, sent after the
    request and before it expired, whose text (after a reply's quoted fallback) is
-   `approve <id>` (the word may be capitalised). Edits, notices, reactions, a
-   reply to another event and any other sender, whatever its display name, do not
-   count. It then marks the request used and runs exactly the recorded argv,
+   `approve <id>` (the word may be capitalised). It may be in any thread of the room,
+   since the id names the request. Edits, notices, reactions, other rooms and any
+   other sender, whatever its display name, do not count. It then marks the request used and runs exactly the recorded argv,
    once. A host that has become forbidden since is still refused.
 4. It answers in the request's thread: `Done (exit 0)` or `Failed (exit N)`, the
    action, and the last 15 lines of output. A failure mentions the owner. Values that
@@ -181,6 +182,10 @@ A dry run counts nothing. An approved run goes past the limits and is counted.
 **An approval starts the command within seconds**, and a command that was stopped or
 failed is not tried again: Argus has to ask anew. Requests run one after the other, so
 one approved during a long playbook waits for it, and expires if that takes too long.
+
+In a conversation Argus sends the request and then runs `sudo argus-act wait <id>`. It
+waits up to nine minutes, prints the end of the output and exits with the command's
+status, so Argus can go on with the result. It starts nothing itself.
 
 `sudo argus-act approved <id>` does the same as step 3 by hand, for when
 `argus_guard_watch` is false or the service is down. Whichever comes first runs it;
