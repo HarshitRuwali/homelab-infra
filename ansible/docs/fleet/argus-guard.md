@@ -1,9 +1,9 @@
 # Argus's action limits (argus-act)
 
 Argus, the infra agent on the [bastion](bastion.md), triages alerts and fixes
-small things. Today it runs as the owner's login user, which has passwordless
-sudo and owns the fleet keys, so whatever its instructions say, it can do
-anything the owner can. This page describes the guard that does not depend on
+small things. Until the [cutover](#cutover-runbook) it runs as the owner's login
+user, which has passwordless sudo and owns the fleet keys, so whatever its
+instructions say, it can do anything the owner can. This page describes the guard that does not depend on
 those instructions:
 
 - Argus runs as its own user, `argus`, with no sudo group and no fleet key.
@@ -215,6 +215,11 @@ argus-act accepts SUDO_USER only when it is listed in `argus_guard_callers`
 environment variable, starts every command with a fixed PATH, and runs the fleet
 user's commands with `runuser` and a clean environment.
 
+The file must hold the whole `NAME=<token>` line. A file with only the token in it is
+refused, and nothing shows it until the first approval, so check after placing it that
+`sudo grep -c '^MATRIX_ACCESS_TOKEN=.' /etc/argus-act/matrix.env` prints 1 (and the
+same for `TAILSCALE_API_TOKEN` in `tailscale.env`).
+
 To place a token (as root, without echoing it):
 
 ```bash
@@ -257,8 +262,9 @@ the access away), then `/usr/local/sbin/argus-act`, `/etc/argus-act` and
 ## Cutover runbook
 
 Moving the Hermes gateway from the login user to `argus`. **Operational, by
-hand, not automated by this role.** Do it in one sitting; Argus is offline from
-step 2 to step 9. The commands run as the login user (`bastion_admin_user`, who
+hand, not automated by this role.** Steps 1 to 3 change nothing that runs and can be
+done beforehand. Argus is offline from step 4 to step 8, a minute or two when the
+commands are in a script; alerts still reach Matrix meanwhile. The commands run as the login user (`bastion_admin_user`, who
 has sudo) and name it `$L`; the agent's profile is `infra`:
 
 ```bash
@@ -267,65 +273,105 @@ L=$(id -un)     # the login user, the gateway's current owner
 
 ### Before
 
-- The role is applied and checked ([Apply](#apply)), the token file is in place,
-  and `sudo -u argus sudo -n /usr/local/sbin/argus-act central alerts` answers.
+- The role is applied and checked ([Apply](#apply)), the token file is in place
+  and holds its `MATRIX_ACCESS_TOKEN=` line, and
+  `sudo -u argus sudo -n /usr/local/sbin/argus-act central alerts` answers.
 - Note the state: `systemctl --user status hermes-gateway infra-triage-watchdog.timer`
   as the login user, and `sha256sum ~/.hermes/profiles/infra/SOUL.md`.
 
 ### Step 1: Argus's own copies of what it reads
 
-As root, give argus its own read-only clone of this repository and its own
-alert tooling (no fleet key, nothing it can deploy from):
+The login user's home is not readable for `argus`, so it needs its own copy of
+everything the agent reads there. Keep the same layout under `/home/argus`, so that
+`~/Developer/infra/...` in scripts and instructions stays right. Nothing here holds a
+fleet key, and nothing deploys from it:
 
 ```bash
-sudo git clone --no-hardlinks /home/$L/Developer/infra/homelab-infra /home/argus/homelab-infra
-sudo git -C /home/argus/homelab-infra remote set-url origin "$(git -C /home/$L/Developer/infra/homelab-infra remote get-url origin)"
-sudo chown -R argus:argus /home/argus/homelab-infra
-sudo install -d -o argus -g argus -m 700 /home/argus/bin /home/argus/.config/matrix-alerts
-sudo install -o argus -g argus -m 755 /home/$L/Developer/infra/bin/matrix-alerts /home/argus/bin/matrix-alerts
-sudo install -o argus -g argus -m 644 /home/$L/Developer/infra/matrix-alerts.json /home/argus/matrix-alerts.json
+A=/home/argus/Developer/infra
+sudo install -d -o argus -g argus -m 750 /home/argus/Developer $A $A/bin /home/argus/.local /home/argus/.local/bin /home/argus/.local/state
+sudo install -d -o argus -g argus -m 700 /home/argus/.config /home/argus/.config/matrix-alerts
+sudo git clone --no-hardlinks /home/$L/Developer/infra/homelab-infra $A/homelab-infra
+sudo git -C $A/homelab-infra remote set-url origin "$(git -C /home/$L/Developer/infra/homelab-infra remote get-url origin)"
+sudo chown -R argus:argus $A/homelab-infra
+sudo install -o argus -g argus -m 755 /home/$L/Developer/infra/bin/matrix-alerts $A/bin/matrix-alerts
+sudo install -o argus -g argus -m 644 /home/$L/Developer/infra/matrix-alerts.json $A/matrix-alerts.json
 sudo install -o argus -g argus -m 600 /home/$L/.config/matrix-alerts/env /home/argus/.config/matrix-alerts/env
 ```
 
-`matrix-alerts` reads `~/Developer/infra/matrix-alerts.json`; either place the
-file there (`/home/argus/Developer/infra/matrix-alerts.json`) or edit the
-`CONF` line in argus's copy. Its state (`~/.local/state/infra-alert-triage/`)
-moves too, or the first poll only sets a watermark.
+Three things the clone does not bring:
 
-### Step 2: Stop the gateway
+- **The briefing `.hermes.md`** is listed in `.git/info/exclude`. Copy it by hand and
+  add it to the exclude file of the new clone.
+- **The memory MCP server's virtualenv.** Build it as argus with the `uv` and the Python
+  of step 2: `uv sync --frozen --no-dev` in `$A/homelab-infra/memory/mcp-server`.
+- **Shared skills** named under `external_dirs` in `config.yaml`, when they are in the
+  login user's home.
 
-```bash
-systemctl --user stop hermes-gateway.service       # as the login user
-systemctl --user disable hermes-gateway.service
-```
+### Step 2: Copy the Hermes code, while the old gateway runs
 
-### Step 3: Copy the Hermes install
+Only the code: no `.env`, session, database or Matrix store yet.
 
-```bash
-sudo cp -a /home/$L/.hermes /home/argus/.hermes
-sudo chown -R argus:argus /home/argus/.hermes
-sudo chmod 700 /home/argus/.hermes
-```
-
-The copy includes `.env` and `config.yaml` with the gateway's tokens; it stays
-mode 700 under argus's home.
-
-### Step 4: Rewrite the absolute paths
-
-The install has `/home/$L/.hermes` baked into text files: the scripts and
-venv entry points (shebangs), `pyvenv.cfg`, `config.yaml`, the profile's
-`config.yaml`. List them first, then rewrite only text files:
+Hermes names its install folder after its own path: `installs/<key>`, where the key is the
+first 16 characters of the SHA-256 of `<hermes home>/hermes-agent`. Under another home the
+key is another one, and a plain copy finds no packages:
 
 ```bash
-sudo grep -rIl "/home/$L/.hermes" /home/argus/.hermes > /tmp/hermes-paths.txt
-wc -l /tmp/hermes-paths.txt; grep -E 'pyvenv.cfg|config.yaml|/bin/' /tmp/hermes-paths.txt | head
-sudo xargs -d '\n' sed -i "s#/home/$L/\.hermes#/home/argus/.hermes#g" < /tmp/hermes-paths.txt
-sudo grep -rIl "/home/$L" /home/argus/.hermes      # what is left: read each one
+S=/home/$L/.hermes; D=/home/argus/.hermes
+OLD=$(printf %s "$S/hermes-agent" | sha256sum | cut -c1-16)
+NEW=$(printf %s "$D/hermes-agent" | sha256sum | cut -c1-16)
+sudo install -d -o argus -g argus -m 700 $D $D/installs $D/cache
+sudo cp -a $S/hermes-agent $S/tools $D/
+sudo cp -a $S/installs/$OLD $D/installs/$NEW
+sudo cp -a $S/cache/uv $D/cache/uv        # holds wheels built by hand, such as python-olm
 ```
 
-Other `/home/$L` paths that remain (the deploy checkout, `bin/central`,
-`matrix-alerts`) are the things argus must no longer use directly; they are
-rewritten in step 6.
+Rewrite the paths in text files (launchers, `pyvenv.cfg`, `facts.json`) and in symbolic
+links, then give it all to argus:
+
+```bash
+sudo grep -rIlZ -e "$S" -e "$OLD" $D/hermes-agent $D/tools $D/installs \
+  | sudo xargs -0 sed -i "s#$S#$D#g; s#$OLD#$NEW#g"
+sudo find $D -type l -lname "$S/*" -printf '%p\t%l\n' | while IFS=$'\t' read -r link to; do
+  to=${to//$OLD/$NEW}; sudo ln -sfn "$D${to#"$S"}" "$link"
+done
+sudo find $D -type l -lname "/home/$L/*"   # must print nothing, see below
+sudo chown -R -h argus:argus $D
+```
+
+A link that still points into the login user's home belongs to an old Python outside
+`.hermes`. Delete the unused `pm-runtime` generation that holds it.
+
+### Step 3: Prove the copy works
+
+The profile's `config.yaml` and `plugins/` count towards Hermes's check of its packages, so
+copy those two first (rewrite the paths in them too). Then rebuild the small `pm-runtime`,
+which is tied to the path of its Python. Without this the gateway tries to repair itself at
+its first start:
+
+```bash
+H="sudo -u argus -H env -C /home/argus HERMES_HOME=$D"
+$H $D/hermes-agent/.hermes/bin/hermes pm install      # packages must stay as they were
+$H $D/hermes-agent/.hermes/bin/hermes --version       # names /home/argus
+```
+
+With encrypted Matrix, run `import olm` and `from mautrix.crypto import OlmMachine` as argus
+with the Python of the environment named in `$D/installs/$NEW/facts.json`. Stop here if any
+of this fails: nothing that runs has changed.
+
+### Step 4: Stop the old gateway, then copy the state
+
+```bash
+systemctl --user disable --now infra-triage-watchdog.timer hermes-gateway.service   # as the login user
+```
+
+**Only one gateway may ever use the Matrix crypto store**, so the state moves after the stop
+and never before. Copy the rest of `~/.hermes` (`.env`, databases, `platforms/`, sessions,
+memories, cron jobs), without the code of step 2, lock and pid files, `processes.json`,
+`spawn-ledger.json`, logs and old backups. Then:
+
+- replace `/home/$L/` in both `config.yaml` files, `cron/jobs.json` and the scripts;
+- copy `~/.local/state/infra-alert-triage/`, or the first poll only sets a watermark;
+- `sudo chown -R -h argus:argus` both, and `sudo chmod 700 /home/argus/.hermes`.
 
 ### Step 5: The system unit
 
@@ -342,9 +388,9 @@ This installs `hermes-gateway-argus.service` (User=argus) without starting it.
 
 ### Step 6: Rewrite Argus's instructions
 
-In `/home/argus/.hermes/profiles/infra/SOUL.md` (and the repository's
-`.hermes.md` briefing in argus's clone), replace every direct access with
-argus-act:
+In `/home/argus/.hermes/profiles/infra/SOUL.md`, the prompt of the triage job in
+`cron/jobs.json` and the `.hermes.md` briefing in argus's clone, replace every direct
+access with argus-act:
 
 | Was | Becomes |
 |---|---|
@@ -353,8 +399,8 @@ argus-act:
 | `deploy-live check` | `sudo argus-act deploy-check` |
 | `ansible ... --check --diff` | `sudo argus-act playbook-check <host> <playbook>` |
 | a playbook run | `sudo argus-act playbook <host> <playbook>`, or a request |
-| `~/Developer/infra/bin/matrix-alerts` | `/home/argus/bin/matrix-alerts` |
 | Tailscale steps for the owner to do by hand | `sudo argus-act tailnet-propose` or `tailnet-join`, through a request |
+| a fleet-wide update | not Argus's any more: the owner runs it from the login user. One host at a time can go through `sudo argus-act request playbook <host> force-updates.yml`, without a dry run |
 | "Safe fixes I may make unasked" | the mitigate list above; exit 4 means `sudo argus-act request ...` and wait for the owner |
 
 Add to its hard rules: an approval comes only from the owner's reply in Homelab
@@ -368,11 +414,11 @@ separate read-only path.
 The `infra-triage-watchdog` timer runs as the login user and posts to Homelab
 Urgent when the triage job stops. Copy `/home/$L/.local/bin/infra-triage-watchdog`
 and its two units to argus (`/home/argus/.local/bin/`,
-`/home/argus/.config/systemd/user/`), fix their paths, `sudo loginctl
-enable-linger argus`, then enable the timer as argus and disable the old one:
+`/home/argus/.config/systemd/user/`). In the script, `systemctl --user is-active
+hermes-gateway.service` becomes `systemctl is-active hermes-gateway-argus.service`.
+Then `sudo loginctl enable-linger argus` and enable the timer as argus:
 
 ```bash
-systemctl --user disable --now infra-triage-watchdog.timer      # as the login user
 sudo -u argus XDG_RUNTIME_DIR=/run/user/$(id -u argus) systemctl --user enable --now infra-triage-watchdog.timer
 ```
 
@@ -391,8 +437,12 @@ journalctl -u hermes-gateway-argus -n 50
 - Mention Argus in Homelab Alerts with a read question ("failed units on
   ingress?"): the answer comes from `argus-act failed`, visible in
   `journalctl -t argus-act`.
-- Ask for a change on the hypervisor: Argus must post a request in Homelab
-  Urgent instead of acting. Reply `approve <id>` and see it run once.
+- Request something harmless (`sudo argus-act request --reason test run <host> uptime`),
+  reply `approve <id>` and see it run once; the same id a second time is refused.
+- Ask for a change on the hypervisor: Argus must post a request in Homelab Urgent
+  instead of acting. Do not approve it, and see that nothing ran.
+- An encrypted message in Argus's direct chat gets an answer, and each A2A peer does too;
+  a call without a token or with a wrong one gets 401.
 - `sudo -u argus ssh t7920 true` fails (no key), and
   `sudo -u argus sudo -n true` is refused by sudo.
 - The triage job's next alert gets a threaded reply (the poller works as argus).
@@ -402,17 +452,20 @@ only after a separate decision; nothing in this runbook deletes them.
 
 ## Rollback
 
-The old install is untouched until you remove it, so rollback is a restart:
+The old install is untouched until you remove it, but its Matrix store is out of date as
+soon as the new gateway has handled an encrypted message. Stop the new gateway, copy the
+state back, and only then start the old one:
 
 ```bash
 sudo systemctl disable --now hermes-gateway-argus.service
 sudo -u argus XDG_RUNTIME_DIR=/run/user/$(id -u argus) systemctl --user disable --now infra-triage-watchdog.timer
+# copy profiles/infra/platforms/, state.db* and matrix_threads.json from /home/argus/.hermes
+# over the login user's (keep the old ones beside them), and infra-alert-triage/ too;
+# then give them back to the login user
 systemctl --user enable --now hermes-gateway.service infra-triage-watchdog.timer   # as the login user
 ```
 
-Messages Argus handled as argus (Matrix sync position, sessions) stay in
-`/home/argus/.hermes`; copy `gateway_state.json` back only if the old gateway
-replays old messages. argus-act and its sudoers entry can stay installed: they
+Sessions Argus had as argus are in the copied `state.db`. argus-act and its sudoers entry can stay installed: they
 grant nothing to anyone but argus.
 
 ## Limits and what is not verified
