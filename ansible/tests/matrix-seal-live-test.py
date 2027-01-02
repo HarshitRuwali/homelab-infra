@@ -191,7 +191,7 @@ async def main():
                 return bool(await until(lambda: read(seal, body)))
 
             # One call for one-time keys fails: a dropped connection.
-            claim, gate_s.client.keys_claim = gate_s.client.keys_claim, None
+            claim, gate_s.client.keys_claim = gate_s.client.keys_claim, None  # raises when it is called
             await api["owner"].call("POST", "/keys/query", {"device_keys": {}})
             gate_s.client.invalidate_outbound_session(room)
             missing, gate_s.client.get_missing_sessions = gate_s.client.get_missing_sessions, lambda *_: {owner: ["X"]}
@@ -253,6 +253,7 @@ async def main():
             dead = gate_s.client.device_store[owner][phone.cred["device_id"]]
             dead.deleted = True
             olm.store.save_device_keys({owner: {dead.id: dead}})
+            gate_s.trust_at = 0
             await gate_s.send(room, {"msgtype": "m.text", "body": "back from the dead"})
             ok("a device that comes back gets keys again", await reads(phone, "back from the dead"))
 
@@ -264,11 +265,9 @@ async def main():
             gate_s.trust_at = 0
             await gate_s.send(room, {"msgtype": "m.text", "body": "to the tablet"})
             await ms.Api(HS, tablet["access_token"]).call("POST", "/logout", {})
-            await until(lambda: asyncio.sleep(0, gate_s.client.should_query_keys), 5)
-            await gate_s.client.keys_query()
-            gate_s.trust_at = time.monotonic()  # the old list, with the tablet
+            await until(lambda: asyncio.sleep(0, owner in gate_s.client.olm.users_for_key_query), 10)
             await gate_s.send(room, {"msgtype": "m.text", "body": "without the tablet"})
-            ok("a device that signed out is not taken back", gate_s.client.device_store[owner][tablet["device_id"]].deleted
+            ok("a device that signed out counts no more at once", gate_s.client.device_store[owner][tablet["device_id"]].deleted
                and tablet["device_id"] not in gate_s.trust[owner])
 
             # A member's unverified device offers a broken key.
@@ -292,8 +291,37 @@ async def main():
                 with contextlib.suppress(ms.SealError):
                     sent.append(await gate_s.send(room, {"msgtype": "m.text", "body": f"vandal{n}"}))
             ok("a member's broken device cannot silence the room", len(sent) == 2 and await reads(phone, "vandal1"), str(sent))
-            session = olm.create_session("AAAA", stored.curve25519)
-            ok("a broken key of a good device stops only that device", session is None)
+            # The same from a signed device, in every form, and a login with a broken device key.
+            vandal2 = config(tmp, "vandal2", argus, trust=trust, must_reach="", rooms=[room])
+            os.link(os.path.join(tmp, "argus", "identity.json"), os.path.join(tmp, "vandal2", "identity.json"))
+            await ms.setup(vandal2, {"password": argus_pw})
+            v2 = json.load(open(ms.credentials_path(vandal2)))["device_id"]
+            login = await ms.Api(HS).call("POST", "/login", {"type": "m.login.password", "password": argus_pw,
+                                                             "identifier": {"type": "m.id.user", "user": argus}})
+            did3 = login["device_id"]
+            await ms.Api(HS, login["access_token"]).call("POST", "/keys/upload", {"device_keys": {
+                "user_id": argus, "device_id": did3, "algorithms": [], "keys": {"ed25519:" + did3: "AAAA", "curve25519:" + did3: "AAAA"},
+                "signatures": {argus: {"ed25519:" + did3: "AAAA"}}}})
+            real_call = gate_s.api.call
+            for what, broken in (("no key", {}), ("a string", {"signed_curve25519:A": "AAAA"}), ("nothing", None),
+                                 ("a key that is no key", {"signed_curve25519:A": {"key": "AAAA", "signatures": {argus: {"ed25519:" + v2: "AAAA"}}}})):
+                async def claims(method, path, body=None, ok=(200,)):
+                    res = await real_call(method, path, body, ok)
+                    if path == "/keys/claim" and argus in res.get("one_time_keys", {}):
+                        res["one_time_keys"][argus][v2] = broken
+                    return res
+                gate_s.api.call, gate_s.trust_at = claims, 0
+                dev2 = gate_s.client.device_store[argus].get(v2)
+                if dev2 is not None:
+                    gate_s.client.olm.wedged_devices.append(dev2)
+                gate_s.client.invalidate_outbound_session(room)
+                try:
+                    res = await gate_s.send(room, {"msgtype": "m.text", "body": "signed vandal: " + what})
+                    ok(f"a signed device that offers {what} stops only itself", res["missed"] == 1 and await reads(phone, "signed vandal: " + what), str(res))
+                except Exception as e:
+                    ok(f"a signed device that offers {what} stops only itself", False, repr(e))
+            gate_s.api.call = real_call
+            ok("the library never hears of a login that nobody signed", did3 not in gate_s.client.device_store[argus])
 
             # Setup asks a homeserver that shows a made-up identity for this account.
             fresh = config(tmp, "fresh", argus, trust=trust, must_reach="", rooms=[room])
@@ -366,6 +394,15 @@ async def main():
             ok("what came while the service was down is read and trusted", e and e["trusted"])
             e = await read(gate_s, "approve 11112222")
             ok("older messages are still readable after a restart", e and e["trusted"])
+
+        # An invitation that came while the room was not in the configuration yet.
+        early = (await api["gate"].call("POST", "/createRoom", {"preset": "private_chat", "invite": [argus]}))["room_id"]
+        cfgs["argus"]["rooms"] = []
+        async with Running(cfgs["argus"]) as argus_s:
+            await until(lambda: asyncio.sleep(0, early in argus_s.client.invited_rooms))
+        cfgs["argus"]["rooms"] = [early]
+        async with Running(cfgs["argus"]) as argus_s:
+            ok("a room that was added after the invitation is joined", bool(await until(lambda: asyncio.sleep(0, early in argus_s.client.rooms))))
 
         # A plain room in the list: never written to.
         plain = (await api["gate"].call("POST", "/createRoom", {"preset": "private_chat", "invite": [owner]}))["room_id"]

@@ -47,6 +47,7 @@ import socket
 import sys
 import time
 import urllib.parse
+from types import SimpleNamespace
 
 UA = "matrix-seal/1.0"
 TRUST_SECONDS = 60  # a device that was signed out or added counts after this long at most
@@ -287,7 +288,7 @@ class Seal:
                                      custom_headers={"User-Agent": UA}, request_timeout=60, max_timeouts=1,
                                      max_limit_exceeded=2))
         self.client.restore_login(cfg["user_id"], cred["device_id"], cred["access_token"])
-        self.harden(self.client.olm)
+        self.harden()
         self.trust: dict = {}  # {user: {device id: (ed25519, curve25519)}}
         self.trust_at = 0.0
         self.shared_to: dict = {}  # {room: the trusted devices its current session went to}
@@ -295,9 +296,9 @@ class Seal:
         self.first_sync = asyncio.Event()
         self.lock = asyncio.Lock()
 
-    @staticmethod
-    def harden(olm) -> None:
+    def harden(self) -> None:
         """What the library does and this service must not."""
+        olm = self.client.olm
         handle = olm.handle_to_device_event
 
         def handle_one(event):
@@ -313,22 +314,24 @@ class Seal:
         # Never hand out a key because somebody asks: the library would trust its own, older
         # idea of which devices of this account are good.
         olm.share_with_ourselves = lambda event: None
-        # Ask for one-time keys only for devices that may get a message key, and let a bad one
-        # stop only its own device. Else a member with a broken device could silence the room.
-        missing, create = olm.get_missing_sessions, olm.create_session
+        # The library takes in the devices and one-time keys of everybody, and one that is broken on
+        # purpose makes it raise, for the whole room. So it gets both only from here: devices that
+        # are trusted already, and one key at a time.
+        self.client.keys_query, self.client.keys_claim = lambda: self.refresh_trust(force=True), self.claim
 
-        def missing_good(users):
-            out = {u: [d for d in ids if not olm.is_device_blacklisted(olm.device_store[u][d])] for u, ids in missing(users).items()}
-            return {u: ids for u, ids in out.items() if ids}
-
-        def create_one(one_time_key, curve_key):
-            try:
-                return create(one_time_key, curve_key)
-            except Exception as e:
-                LOG.warning("a device offers a broken one-time key (%s)", type(e).__name__)
-                return None
-
-        olm.get_missing_sessions, olm.create_session = missing_good, create_one
+    async def claim(self, wanted: dict) -> None:
+        """One-time keys for these devices. A bad one stops only its own device."""
+        olm = self.client.olm
+        answer = await self.api.call("POST", "/keys/claim", {
+            "one_time_keys": {u: {d: "signed_curve25519" for d in ids} for u, ids in wanted.items()}})
+        for user, ids in wanted.items():
+            for did in ids:
+                try:
+                    key = answer["one_time_keys"][user][did]
+                    olm._handle_key_claiming(SimpleNamespace(one_time_keys={user: {did: key}}))
+                except Exception as e:
+                    LOG.warning("no usable one-time key from %s %s (%s)", user, clean(did), type(e).__name__)
+                    olm.wedged_devices[:] = [d for d in olm.wedged_devices if (d.user_id, d.id) != (user, did)]
 
     async def sync_once(self, timeout: int, full: bool = False) -> None:
         from nio import SyncResponse
@@ -343,9 +346,13 @@ class Seal:
         if self.client.should_upload_keys:
             await self.client.keys_upload()
         self.synced_at = time.monotonic()
-        for room in self.client.invited_rooms:
-            if room in self.cfg["rooms"]:
-                await self.api.call("POST", room_path(room) + "/join", {})
+        # Also at the start: an invitation from before the room was in the configuration is not shown again.
+        for room in self.cfg["rooms"]:
+            if room in self.client.invited_rooms or (full and room not in self.client.rooms):
+                try:
+                    await self.api.call("POST", room_path(room) + "/join", {})
+                except SealError as e:
+                    LOG.warning("cannot join %s: %s", room, e)
 
     async def sync_loop(self) -> None:
         full, wait = True, 1
@@ -369,6 +376,15 @@ class Seal:
         for user, devices in new.items():
             if devices != self.trust.get(user):
                 LOG.info("trusted devices of %s: %s", user, ", ".join(sorted(devices)) or "none")
+        olm = self.client.olm
+        olm._handle_key_query(SimpleNamespace(device_keys={
+            u: {d: answer["device_keys"][u][d] for d in devices} for u, devices in new.items()}))
+        for user, devices in new.items():
+            for did in set(devices) - ({self.client.device_id} if user == self.client.user_id else set()):
+                dev = self.client.device_store[user].get(did)
+                if dev is not None and dev.deleted:  # the library does not take back one that was gone
+                    dev.deleted = False
+                    olm.store.save_device_keys({user: {did: dev}})
         self.trust, self.trust_at = new, time.monotonic()
 
     def is_trusted(self, user: str, device) -> bool:
@@ -377,26 +393,9 @@ class Seal:
     async def prepare(self, room: str) -> None:
         """Let the library know which devices of the room may get keys: the trusted ones."""
         c = self.client
-        await self.refresh_trust()
         members = set(c.rooms[room].users)
-
-        def written_off():
-            return [dev for user in members for did, keys in self.trust.get(user, {}).items()
-                    if (dev := c.device_store[user].get(did)) is not None and dev.deleted and (dev.ed25519, dev.curve25519) == keys]
-
-        # The library never takes back a device that one answer of the homeserver left out. Ask
-        # again first: when it is the trust here that is old, the device is really gone.
-        if written_off():
-            await self.refresh_trust(force=True)
-            for dev in written_off():
-                dev.deleted = False
-                c.olm.store.save_device_keys({dev.user_id: {dev.id: dev}})
-        known = {(u, d.id) for u in members for d in c.device_store.active_user_devices(u)}
-        want = {(u, d) for u in members for d in self.trust.get(u, {})} - {(c.user_id, c.device_id)}
-        if want - known:
-            c.olm.users_for_key_query.update(u for u, _ in want - known)
-        if c.should_query_keys:
-            await c.keys_query()
+        # The sync says whose devices changed.
+        await self.refresh_trust(force=bool(set(c.olm.users_for_key_query) & set(self.cfg["trust"])))
         allowed = set()
         for user in members:
             for dev in c.device_store.active_user_devices(user):
