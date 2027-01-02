@@ -324,7 +324,10 @@ async def main():
             ok("the library never hears of a login that nobody signed", did3 not in gate_s.client.device_store[argus])
 
             # A message of a trusted bot that is nested too deep, in the sync and in the history.
-            vroom = argus_s
+            failed_syncs, vroom = [], argus_s
+            watch = ms.logging.Handler()
+            watch.emit = lambda record: failed_syncs.append(record.getMessage()) if "next try" in record.getMessage() else None
+            ms.LOG.addHandler(watch)
             nested = '{"content": {"msgtype": "m.text", "body": "deep", "x": ' + "[" * 20000 + "]" * 20000 + '}, "type": "m.room.message", "room_id": "' + room + '"}'
             await vroom.send(room, {"msgtype": "m.text", "body": "before the nested one"})
             crypted = vroom.client.olm.outbound_group_sessions[room]
@@ -333,8 +336,8 @@ async def main():
             await vroom.api.call("PUT", ms.room_path(room) + "/send/m.room.encrypted/" + secrets.token_hex(4), content)
             await phone.send(room, {"msgtype": "m.text", "body": "approve after nested"})
             ok("a message that cannot be parsed stops nothing", await reads(gate_s, "approve after nested"))
-            await gate_s.sync_once(0)
-            ok("nor the sync", True)
+            await asyncio.sleep(1)
+            ok("nor the sync", not failed_syncs, str(failed_syncs))
 
             # A signed device that publishes the phone's key as its own.
             true_call = gate_s.api.call
