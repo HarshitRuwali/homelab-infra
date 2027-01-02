@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.0](https://github.com/HarshitRuwali/homelab-infra/compare/ansible-v0.4.0...ansible-v0.5.0) (2027-01-02)
+
+
+### Features
+
+* **ansible:** accept approvals in any thread and let Argus wait for them ([#127](https://github.com/HarshitRuwali/homelab-infra/issues/127)) ([b36ee71](https://github.com/HarshitRuwali/homelab-infra/commit/b36ee71d3da054e9dbc5b29b11c6754077b4fdee))
+* **ansible:** encrypt approvals and alerts in Matrix, and accept approvals from verified devices only ([#129](https://github.com/HarshitRuwali/homelab-infra/issues/129)) ([13f0afd](https://github.com/HarshitRuwali/homelab-infra/commit/13f0afd1aa36b31840e16d33140c0e3820047479))
+* **ansible:** run a request when the owner approves it ([#125](https://github.com/HarshitRuwali/homelab-infra/issues/125)) ([6946a43](https://github.com/HarshitRuwali/homelab-infra/commit/6946a437a08d515d48344717e703d782e5bfd445))
+
+
+### Bug Fixes
+
+* **ansible:** install matrix-seal on Python 3.14, and start the test's homeserver ([#130](https://github.com/HarshitRuwali/homelab-infra/issues/130)) ([bc4c154](https://github.com/HarshitRuwali/homelab-infra/commit/bc4c154fc103c63563b6717eca88d1645192f4a1))
+
 ## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/ansible-v0.3.0...ansible-v0.4.0) (2026-12-29)
 
 

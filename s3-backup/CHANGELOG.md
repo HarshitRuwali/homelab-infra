@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/HarshitRuwali/homelab-infra/compare/s3-backup-v0.2.0...s3-backup-v0.2.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **s3-backup:** compare every Immich original in the restore drill ([#128](https://github.com/HarshitRuwali/homelab-infra/issues/128)) ([e2237f9](https://github.com/HarshitRuwali/homelab-infra/commit/e2237f95c69b8d8ff57bc4daa4e9abdab982ba5d))
+
 ## [0.2.0](https://github.com/HarshitRuwali/homelab-infra/compare/s3-backup-v0.1.2...s3-backup-v0.2.0) (2026-12-29)
 
 

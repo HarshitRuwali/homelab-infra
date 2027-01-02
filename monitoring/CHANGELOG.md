@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/HarshitRuwali/homelab-infra/compare/monitoring-v0.4.0...monitoring-v0.5.0) (2027-01-02)
+
+
+### Features
+
+* **ansible:** encrypt approvals and alerts in Matrix, and accept approvals from verified devices only ([#129](https://github.com/HarshitRuwali/homelab-infra/issues/129)) ([13f0afd](https://github.com/HarshitRuwali/homelab-infra/commit/13f0afd1aa36b31840e16d33140c0e3820047479))
+
+
+### Bug Fixes
+
+* **monitoring:** bump grafana/grafana from 13.4.0 to 13.4.1 in /monitoring ([#124](https://github.com/HarshitRuwali/homelab-infra/issues/124)) ([e27bf3e](https://github.com/HarshitRuwali/homelab-infra/commit/e27bf3e7b53fcc14d899658e8922941bdd8b396e))
+
 ## [0.4.0](https://github.com/HarshitRuwali/homelab-infra/compare/monitoring-v0.3.0...monitoring-v0.4.0) (2026-12-29)
 
 
