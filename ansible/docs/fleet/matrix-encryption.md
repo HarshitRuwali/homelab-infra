@@ -38,8 +38,7 @@ taken from the homeserver once, so compare the owner's as in step 3.
 
 ## Set up an instance
 
-The homeserver account exists first. Steps 2 and 4 are done by hand, because they use a
-password. The files are in `/etc/matrix-seal/<name>.json` (no secrets) and
+The homeserver account exists first. Steps 2, 3 and 5 are done by hand. The files are in `/etc/matrix-seal/<name>.json` (no secrets) and
 `/var/lib/matrix-seal/<name>/` (login and keys, 0700).
 
 1. In `hosts.local.yml`, put the host in `matrix_seal_hosts` and set
@@ -77,15 +76,24 @@ password. The files are in `/etc/matrix-seal/<name>.json` (no secrets) and
     For the accounts of step 2, `setup` has checked the identity against their own secret and
     printed it: pin that value. Devices that say `NOT SIGNED` are not verified and get nothing.
 
-4. Make an encrypted room if there is none yet. Everybody in `matrix_seal_trust` is invited,
+    `NOT CONFIRMED` can also be harmless: the homeserver shows others only the signature that went up
+    together with the identity, so nothing is left when that first device is signed out. Then reset
+    the identity in Element on a device you hold (Settings, Encryption), verify the other devices
+    again, and run the command again: the device now confirms the new one.
+
+4. Put the identities into `matrix_seal_trust` and run the playbook again. It now starts the
+   instances.
+
+5. Make an encrypted room if there is none yet. Everybody in `matrix_seal_trust` is invited,
    only the owner and the instance's account can change it, and its history is for members only:
 
     ```bash
     sudo -u matrix-seal-gate matrix-seal create-room /etc/matrix-seal/gate.json "Homelab Urgent"
     ```
 
-5. Put the room and the identities into the inventory and run the playbook again. It starts the
-   instance and fails unless it syncs and its rooms are encrypted. At any time:
+6. Put the room's id into `rooms` of each instance that uses it and run the playbook again. It fails
+   unless every instance syncs and its rooms are encrypted. An instance joins its rooms when it is
+   invited. At any time:
 
     ```bash
     sudo matrix-seal status /etc/matrix-seal/gate.json

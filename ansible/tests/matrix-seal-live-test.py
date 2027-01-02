@@ -256,6 +256,71 @@ async def main():
             await gate_s.send(room, {"msgtype": "m.text", "body": "back from the dead"})
             ok("a device that comes back gets keys again", await reads(phone, "back from the dead"))
 
+            # The last device of the owner signs out, and the trust here is a little old.
+            extra = config(tmp, "tablet", owner, trust=trust, must_reach="", rooms=[room])
+            os.link(os.path.join(tmp, "owner", "identity.json"), os.path.join(tmp, "tablet", "identity.json"))
+            await ms.setup(extra, {"password": owner_pw})
+            tablet = json.load(open(ms.credentials_path(extra)))
+            gate_s.trust_at = 0
+            await gate_s.send(room, {"msgtype": "m.text", "body": "to the tablet"})
+            await ms.Api(HS, tablet["access_token"]).call("POST", "/logout", {})
+            await until(lambda: asyncio.sleep(0, gate_s.client.should_query_keys), 5)
+            await gate_s.client.keys_query()
+            gate_s.trust_at = time.monotonic()  # the old list, with the tablet
+            await gate_s.send(room, {"msgtype": "m.text", "body": "without the tablet"})
+            ok("a device that signed out is not taken back", gate_s.client.device_store[owner][tablet["device_id"]].deleted
+               and tablet["device_id"] not in gate_s.trust[owner])
+
+            # A member's unverified device offers a broken key.
+            vandal = config(tmp, "vandal", argus, trust=trust, must_reach="", rooms=[room])
+            sign, ms.sign_own_device = ms.sign_own_device, (lambda *a: asyncio.sleep(0))
+            await ms.setup(vandal, {"password": argus_pw})
+            ms.sign_own_device = sign
+            v = ms.Seal(vandal)
+            bad_key = {"key": "AAAA", "fallback": True}
+            bad_key["signatures"] = {argus: {"ed25519:" + v.cred["device_id"]: v.client.olm.sign_json(dict(bad_key))}}
+            await v.api.call("POST", "/keys/claim", {"one_time_keys": {argus: {v.cred["device_id"]: "signed_curve25519"}}})
+            await v.api.call("POST", "/keys/upload", {"fallback_keys": {"signed_curve25519:AAAA": bad_key}})
+            for _ in range(60):  # use up its good keys
+                left = await v.api.call("POST", "/keys/claim", {"one_time_keys": {argus: {v.cred["device_id"]: "signed_curve25519"}}})
+                if "AAAA" in json.dumps(left):
+                    break
+            await v.client.close()
+            sent = []
+            for n in range(2):
+                gate_s.client.invalidate_outbound_session(room)
+                with contextlib.suppress(ms.SealError):
+                    sent.append(await gate_s.send(room, {"msgtype": "m.text", "body": f"vandal{n}"}))
+            ok("a member's broken device cannot silence the room", len(sent) == 2 and await reads(phone, "vandal1"), str(sent))
+            session = olm.create_session("AAAA", stored.curve25519)
+            ok("a broken key of a good device stops only that device", session is None)
+
+            # Setup asks a homeserver that shows a made-up identity for this account.
+            fresh = config(tmp, "fresh", argus, trust=trust, must_reach="", rooms=[room])
+            call = ms.Api.call
+            top2, ssk2 = ms.SigningKey(secrets.token_bytes(32)), ms.SigningKey(secrets.token_bytes(32))
+
+            async def made_up(self, method, path, body=None, ok=(200,)):
+                r = await call(self, method, path, body, ok)
+                if path == "/keys/query" and argus in r.get("device_keys", {}):
+                    m = {"user_id": argus, "usage": ["master"], "keys": {"ed25519:" + top2.public: top2.public}}
+                    sub = {"user_id": argus, "usage": ["self_signing"], "keys": {"ed25519:" + ssk2.public: ssk2.public}}
+                    top2.sign(sub, argus)
+                    for d in r["device_keys"][argus].values():
+                        ssk2.sign(d, argus)
+                    r.setdefault("master_keys", {})[argus], r.setdefault("self_signing_keys", {})[argus] = m, sub
+                return r
+            ms.Api.call = made_up
+            for how, given in (("without a secret to check it", {"password": argus_pw}), ("against the stored secret", {})):
+                if not given:
+                    os.link(os.path.join(tmp, "argus", "identity.json"), os.path.join(tmp, "fresh", "identity.json"))
+                try:
+                    await ms.setup(fresh, given)
+                    ok("setup refuses a made-up identity " + how, False)
+                except ms.SealError as e:
+                    ok("setup refuses a made-up identity " + how, "recovery_key" in str(e) or "another identity" in str(e), str(e))
+            ms.Api.call = call
+
             # While the identities are collected, the homeserver makes one up and signs the real phone with it.
             answer = await api["gate"].call("POST", "/keys/query", {"device_keys": {owner: []}})
             did = phone.cred["device_id"]

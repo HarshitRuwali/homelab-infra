@@ -210,10 +210,14 @@ for bad in (raw + bytes([parity ^ 1]), b"\x8c" + raw[1:] + bytes([parity ^ 7]), 
         check(False, "a damaged recovery key is refused")
 check(seal_mod.canonical({"b": "é", "a": {"d": 1, "c": 2}, "signatures": {"x": 1}, "unsigned": {}}) == '{"a":{"c":2,"d":1},"b":"é"}'.encode(),
       "a signature covers the canonical JSON without signatures and unsigned")
-key = {"user_id": "@u:x", "usage": ["master"], "keys": {"ed25519:AAA": "AAA"}}
-check(seal_mod.only_key(key, "@u:x", "master") == "AAA", "a master key is read")
-for what, change in (("another user", {"user_id": "@v:x"}), ("another usage", {"usage": ["self_signing"]}), ("two keys", {"keys": {"ed25519:AAA": "AAA", "ed25519:B": "B"}}),
-                     ("a key under another name", {"keys": {"ed25519:AAA": "B"}})):
+K = "A" * 43
+key = {"user_id": "@u:x", "usage": ["master"], "keys": {"ed25519:" + K: K}}
+check(seal_mod.only_key(key, "@u:x", "master") == K, "a master key is read")
+drawn = seal_mod.clean("Mac\n\x1b[2A\r confirmed: \u202e\u009b" + "x" * 99)
+check(re.fullmatch(r"[A-Za-z0-9 ._()?-]{40}", drawn), "a device's name cannot draw on the terminal: %r" % drawn)
+for what, change in (("another user", {"user_id": "@v:x"}), ("another usage", {"usage": ["self_signing"]}), ("two keys", {"keys": {"ed25519:" + K: K, "ed25519:B": "B"}}),
+                     ("a key under another name", {"keys": {"ed25519:" + K: "B" * 43}}),
+                     ("a key with a line break", {"keys": {"ed25519:" + K + "\n": K + "\n"}})):
     check(seal_mod.only_key({**key, **change}, "@u:x", "master") is None, "a master key with %s is refused" % what)
 with tempfile.TemporaryDirectory() as tmp:
     good = {"homeserver": "https://m", "user_id": "@u:x", "state_dir": tmp, "socket": tmp + "/s", "rooms": ["!a"], "trust": {"@o:x": "A" * 43}, "must_reach": "@o:x"}

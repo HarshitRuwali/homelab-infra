@@ -144,6 +144,19 @@
     - not ansible_check_mode
     - matrix_seal_ready[item.name]
 
+- name: Stop an instance that has no login or nobody to trust
+  ansible.builtin.systemd:
+    name: "matrix-seal@{{ item.name }}.service"
+    enabled: false
+    state: stopped
+    daemon_reload: true
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - not ansible_check_mode
+    - not matrix_seal_ready[item.name]
+
 - name: Apply the changes now
   ansible.builtin.meta: flush_handlers
 

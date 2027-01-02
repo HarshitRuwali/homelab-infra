@@ -41,6 +41,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import sys
@@ -53,6 +54,7 @@ SYNC_MS = 30000
 STALE_SECONDS = 180  # no answer from the homeserver for this long: not healthy
 MAX_BODY = 256 * 1024
 PAGES = 20  # of 100 events
+KEY_RE = re.compile(r"[A-Za-z0-9+/]{43}")
 LOG = logging.getLogger("matrix-seal")
 
 
@@ -135,7 +137,7 @@ def only_key(obj, user: str, usage: str) -> str | None:
     if not isinstance(obj, dict) or obj.get("user_id") != user or usage not in (obj.get("usage") or []):
         return None
     keys = list((obj.get("keys") or {}).items())
-    if len(keys) != 1 or keys[0][0] != "ed25519:" + str(keys[0][1]):
+    if len(keys) != 1 or keys[0][0] != "ed25519:" + str(keys[0][1]) or not KEY_RE.fullmatch(str(keys[0][1])):
         return None
     return keys[0][1]
 
@@ -173,7 +175,7 @@ def vouching_devices(answer: dict, user: str) -> dict:
     for did, dev in ((answer.get("device_keys") or {}).get(user) or {}).items():
         ed = (dev.get("keys") or {}).get("ed25519:" + did)
         own = {"signatures": {user: {"ed25519:" + did: ((master.get("signatures") or {}).get(user) or {}).get("ed25519:" + did)}}}
-        if ed and own["signatures"][user]["ed25519:" + did] and signature_ok({**master, **own}, user, ed):
+        if ed and KEY_RE.fullmatch(str(ed)) and own["signatures"][user]["ed25519:" + did] and signature_ok({**master, **own}, user, ed):
             out[did] = ed
     return out
 
@@ -295,7 +297,7 @@ class Seal:
 
     @staticmethod
     def harden(olm) -> None:
-        """Two things that the library does and this service must not."""
+        """What the library does and this service must not."""
         handle = olm.handle_to_device_event
 
         def handle_one(event):
@@ -311,6 +313,22 @@ class Seal:
         # Never hand out a key because somebody asks: the library would trust its own, older
         # idea of which devices of this account are good.
         olm.share_with_ourselves = lambda event: None
+        # Ask for one-time keys only for devices that may get a message key, and let a bad one
+        # stop only its own device. Else a member with a broken device could silence the room.
+        missing, create = olm.get_missing_sessions, olm.create_session
+
+        def missing_good(users):
+            out = {u: [d for d in ids if not olm.is_device_blacklisted(olm.device_store[u][d])] for u, ids in missing(users).items()}
+            return {u: ids for u, ids in out.items() if ids}
+
+        def create_one(one_time_key, curve_key):
+            try:
+                return create(one_time_key, curve_key)
+            except Exception as e:
+                LOG.warning("a device offers a broken one-time key (%s)", type(e).__name__)
+                return None
+
+        olm.get_missing_sessions, olm.create_session = missing_good, create_one
 
     async def sync_once(self, timeout: int, full: bool = False) -> None:
         from nio import SyncResponse
@@ -361,13 +379,18 @@ class Seal:
         c = self.client
         await self.refresh_trust()
         members = set(c.rooms[room].users)
-        # The library never takes back a device that one answer of the homeserver left out.
-        for user in members:
-            for did, keys in self.trust.get(user, {}).items():
-                dev = c.device_store[user].get(did)
-                if dev is not None and dev.deleted and (dev.ed25519, dev.curve25519) == keys:
-                    dev.deleted = False
-                    c.olm.store.save_device_keys({user: {did: dev}})
+
+        def written_off():
+            return [dev for user in members for did, keys in self.trust.get(user, {}).items()
+                    if (dev := c.device_store[user].get(did)) is not None and dev.deleted and (dev.ed25519, dev.curve25519) == keys]
+
+        # The library never takes back a device that one answer of the homeserver left out. Ask
+        # again first: when it is the trust here that is old, the device is really gone.
+        if written_off():
+            await self.refresh_trust(force=True)
+            for dev in written_off():
+                dev.deleted = False
+                c.olm.store.save_device_keys({dev.user_id: {dev.id: dev}})
         known = {(u, d.id) for u in members for d in c.device_store.active_user_devices(u)}
         want = {(u, d) for u in members for d in self.trust.get(u, {})} - {(c.user_id, c.device_id)}
         if want - known:
@@ -585,32 +608,47 @@ async def sign_own_device(cfg: dict, seal: Seal, password, recovery) -> None:
     if not device or device["keys"].get("ed25519:" + did) != mine["ed25519"]:
         raise SealError("the homeserver does not have this device's keys")
     master = only_key(answer.get("master_keys", {}).get(user), user, "master")
-    keys_file = os.path.join(cfg["state_dir"], "identity.json")
-    if master and did in trusted_devices(answer, user, master):
-        print(f"{user} device {did} is signed already\nidentity: {master}")
-        return
-    if master:
-        if os.path.exists(keys_file):
-            with open(keys_file) as f:
-                own = json.load(f)
-            top, signing = (SigningKey(unb64(own[k])) for k in ("master", "self_signing"))
-        elif recovery:
-            base = f"/user/{urllib.parse.quote(user)}/account_data/"
+    keys_file, known_file = (os.path.join(cfg["state_dir"], f) for f in ("identity.json", "identity-public.json"))
+    # Whose identity the homeserver shows is not for the homeserver to say. It must be the one
+    # that this account's own secret makes, or that an earlier setup checked that way.
+    top = signing = None
+    known = ""
+    if os.path.exists(keys_file):
+        with open(keys_file) as f:
+            own = json.load(f)
+        top, signing = (SigningKey(unb64(own[k])) for k in ("master", "self_signing"))
+        known = top.public
+    elif recovery:
+        base = f"/user/{urllib.parse.quote(user)}/account_data/"
+        try:
             key_id = (await api.call("GET", base + "m.secret_storage.default_key"))["key"]
 
             async def secret(name: str) -> SigningKey:
                 sealed = (await api.call("GET", base + name))["encrypted"][key_id]
                 return SigningKey(unb64(open_secret(recovery_key_bytes(recovery), name, sealed).decode()))
             top, signing = await secret("m.cross_signing.master"), await secret("m.cross_signing.self_signing")
-        else:
-            raise SealError("this account has an identity already: give its recovery_key on stdin")
-        if top.public != master:
-            raise SealError("the homeserver shows another identity than the account's own: do not trust it")
+        except (KeyError, TypeError, ValueError):
+            raise SealError("this account's stored keys do not have the expected form") from None
+        known = top.public
+    elif os.path.exists(known_file):
+        with open(known_file) as f:
+            known = json.load(f)["identity"]
+    if master and not known:
+        raise SealError("this account has an identity already: give its recovery_key on stdin")
+    if master and known != master:
+        raise SealError("the homeserver shows another identity than the account's own: do not trust it")
+    if master and did in trusted_devices(answer, user, master):
+        print(f"{user} device {did} is signed already\nidentity: {master}")
+        return
+    if master:
+        if signing is None:
+            raise SealError("signing this device needs the account's recovery_key on stdin")
         if signing.public != only_key(answer.get("self_signing_keys", {}).get(user), user, "self_signing"):
             raise SealError("the stored signing key is not the account's current one")
     else:
+        if known:
+            raise SealError("the homeserver does not show this account's identity, which exists")
         top, signing, users = (SigningKey(secrets.token_bytes(32)) for _ in range(3))
-        write_private(keys_file, {"master": b64(top.seed), "self_signing": b64(signing.seed), "user_signing": b64(users.seed)})
         body = {}
         for name, key in (("master", top), ("self_signing", signing), ("user_signing", users)):
             obj = {"user_id": user, "usage": [name], "keys": {"ed25519:" + key.public: key.public}}
@@ -620,6 +658,8 @@ async def sign_own_device(cfg: dict, seal: Seal, password, recovery) -> None:
                 top.sign(obj, user)
             body[name + "_key"] = obj
         await api.with_password("/keys/device_signing/upload", body, user, password)
+        # Only once the account has it: a file without that would block the next try.
+        write_private(keys_file, {"master": b64(top.seed), "self_signing": b64(signing.seed), "user_signing": b64(users.seed)})
         master = top.public
     signed = {k: v for k, v in device.items() if k != "unsigned"}
     signing.sign(signed, user)
@@ -629,7 +669,13 @@ async def sign_own_device(cfg: dict, seal: Seal, password, recovery) -> None:
     answer = await api.call("POST", "/keys/query", {"device_keys": {user: []}})
     if did not in trusted_devices(answer, user, master):
         raise SealError("the device is still not signed")
+    write_private(known_file, {"identity": master})
     print(f"{user} device {did} is signed\nidentity: {master}")
+
+
+def clean(text) -> str:
+    """Text of the homeserver on a terminal that somebody decides by: no escapes, no lines of its own."""
+    return re.sub(r"[^A-Za-z0-9 ._()-]", "?", str(text))[:40]
 
 
 async def identities(cfg: dict, users: list) -> None:
@@ -642,12 +688,12 @@ async def identities(cfg: dict, users: list) -> None:
         sure = vouching_devices(answer, user)
         print(f"{user}: {pin or 'no identity'}")
         for did, key in sorted(sure.items()):
-            print(f"    confirmed by device {did}: pin it only if Element shows this session key for that device:\n        {key}")
+            print(f"    confirmed by device {clean(did)}: pin it only if Element shows this session key for that device:\n        {key}")
         if pin and not sure:
             print("    NOT CONFIRMED by any device: the homeserver could have made this up")
         for did, dev in sorted((answer.get("device_keys", {}).get(user) or {}).items()):
             name = (dev.get("unsigned") or {}).get("device_display_name", "")
-            print(f"    {did}  {'signed' if did in good else 'NOT SIGNED'}  {name}")
+            print(f"    device {clean(did)}, {'signed' if did in good else 'NOT SIGNED'}, calls itself: {clean(name)}")
 
 
 async def create_room(cfg: dict, name: str) -> None:
