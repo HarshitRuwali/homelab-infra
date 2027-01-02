@@ -457,12 +457,12 @@ def with_docker():
     image = os.environ.get("SYNAPSE_IMAGE", "matrixdotorg/synapse:latest")
     name, port = "matrix-seal-test-" + RUN, 18000 + secrets.randbelow(900)
     SECRET = secrets.token_hex(16)
-    extra = f"registration_shared_secret: {SECRET}\n" + "".join(
+    extra = f"registration_shared_secret: '{SECRET}'\n" + "".join(
         f"{k}: {{per_second: 1000, burst_count: 1000}}\n" for k in ("rc_message", "rc_registration")) + \
         "rc_login: {address: {per_second: 1000, burst_count: 1000}, account: {per_second: 1000, burst_count: 1000}}\n"
     script = ("python -m synapse.app.homeserver --server-name test.local --config-path /tmp/h.yaml --generate-config --report-stats=no "
-              "--data-directory /tmp/hs >/dev/null && sed -i '/^registration_shared_secret/d;/bind_addresses/,+2d' /tmp/h.yaml && "
-              'printf "%s" "$EXTRA" >>/tmp/h.yaml && exec python -m synapse.app.homeserver --config-path /tmp/h.yaml')
+              "--data-directory /tmp/hs >/dev/null && sed -i -e '/^registration_shared_secret/d' -e '/bind_addresses:/{s/$/ [0.0.0.0]/;n;N;d}' /tmp/h.yaml && "
+              'printf "\\n%s" "$EXTRA" >>/tmp/h.yaml && exec python -m synapse.app.homeserver --config-path /tmp/h.yaml')
     subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:8008", "-e", "EXTRA=" + extra, "-w", "/tmp",
                     "--entrypoint", "bash", image, "-c", script], check=True, stdout=subprocess.DEVNULL)
     HS = f"http://127.0.0.1:{port}"
@@ -490,6 +490,8 @@ if __name__ == "__main__":
                 break
             except OSError:
                 time.sleep(1)
+        else:
+            sys.exit(f"no homeserver at {HS}")
         asyncio.run(asyncio.wait_for(main(), 240))
     finally:
         if container:
