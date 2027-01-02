@@ -165,6 +165,29 @@ def trusted_devices(answer: dict, user: str, pin: str) -> dict:
     return out
 
 
+def without_twins(trust: dict, first: str, own: tuple) -> dict:
+    """Two devices with one curve25519 key: at most one is telling the truth, and the library keeps
+    its sessions by that key alone, so a false one could take the place of a real one. The
+    devices of `first` and this service's own (`own`: its curve25519 key and its name) win."""
+    owners: dict = {}
+    for user, devices in trust.items():
+        for did, (_, curve) in devices.items():
+            owners.setdefault(curve, []).append((user, did))
+    drop = set()
+    for curve, names in owners.items():
+        keep = [n for n in names if n == own[1]] if curve == own[0] else [n for n in names if n[0] == first]
+        if curve == own[0] or len(names) > 1:
+            drop.update(n for n in names if not (len(keep) == 1 and n in keep))
+    return {user: {did: keys for did, keys in devices.items() if (user, did) not in drop} for user, devices in trust.items()}
+
+
+def sane(value, depth: int = 32) -> bool:
+    """Not nested so deep that reading or writing it as JSON fails, here or in the caller."""
+    if isinstance(value, (dict, list)):
+        return depth > 0 and all(sane(v, depth - 1) for v in (value.values() if isinstance(value, dict) else value))
+    return True
+
+
 def vouching_devices(answer: dict, user: str) -> dict:
     """{device id: session key} of the devices that signed the user's master key themselves.
     The identity signing a device proves nothing about the identity: anybody can make one and
@@ -311,6 +334,9 @@ class Seal:
                 return None
 
         olm.handle_to_device_event = handle_one
+        # The library also decrypts what the sync shows of a room. Nothing here uses that (see
+        # open_event), and a message that is made to fail would stop the sync.
+        olm._decrypt_megolm_no_error = lambda *_args, **_kw: None
         # Never hand out a key because somebody asks: the library would trust its own, older
         # idea of which devices of this account are good.
         olm.share_with_ourselves = lambda event: None
@@ -372,7 +398,8 @@ class Seal:
         if not force and self.trust_at and time.monotonic() - self.trust_at < TRUST_SECONDS:
             return
         answer = await self.api.call("POST", "/keys/query", {"device_keys": {u: [] for u in self.cfg["trust"]}})
-        new = {u: trusted_devices(answer, u, pin) for u, pin in self.cfg["trust"].items()}
+        new = without_twins({u: trusted_devices(answer, u, pin) for u, pin in self.cfg["trust"].items()}, self.cfg["must_reach"],
+                            (self.client.olm.account.identity_keys["curve25519"], (self.client.user_id, self.client.device_id)))
         for user, devices in new.items():
             if devices != self.trust.get(user):
                 LOG.info("trusted devices of %s: %s", user, ", ".join(sorted(devices)) or "none")
@@ -469,6 +496,8 @@ class Seal:
             if session is None:
                 return {**out, "unreadable": "no key"}
             clear = self.client.olm.decrypt_megolm_event(ev, room).source
+            if not sane(clear):
+                return {**out, "unreadable": "nested too deep"}
         except Exception as e:
             return {**out, "unreadable": type(e).__name__}
         # Who wrote it: the device that handed over the session key, over its own Olm channel.

@@ -323,6 +323,40 @@ async def main():
             gate_s.api.call = real_call
             ok("the library never hears of a login that nobody signed", did3 not in gate_s.client.device_store[argus])
 
+            # A message of a trusted bot that is nested too deep, in the sync and in the history.
+            vroom = argus_s
+            nested = '{"content": {"msgtype": "m.text", "body": "deep", "x": ' + "[" * 20000 + "]" * 20000 + '}, "type": "m.room.message", "room_id": "' + room + '"}'
+            await vroom.send(room, {"msgtype": "m.text", "body": "before the nested one"})
+            crypted = vroom.client.olm.outbound_group_sessions[room]
+            content = {"algorithm": "m.megolm.v1.aes-sha2", "sender_key": vroom.client.olm.account.identity_keys["curve25519"],
+                       "session_id": crypted.id, "device_id": vroom.cred["device_id"], "ciphertext": crypted.encrypt(nested)}
+            await vroom.api.call("PUT", ms.room_path(room) + "/send/m.room.encrypted/" + secrets.token_hex(4), content)
+            await phone.send(room, {"msgtype": "m.text", "body": "approve after nested"})
+            ok("a message that cannot be parsed stops nothing", await reads(gate_s, "approve after nested"))
+            await gate_s.sync_once(0)
+            ok("nor the sync", True)
+
+            # A signed device that publishes the phone's key as its own.
+            true_call = gate_s.api.call
+
+            async def borrowed(method, path, body=None, ok=(200,)):
+                res = await true_call(method, path, body, ok)
+                if path == "/keys/query":
+                    thief, sk = res["device_keys"][argus][v2], ms.SigningKey(ms.unb64(json.load(open(os.path.join(tmp, "argus", "identity.json")))["self_signing"]))
+                    thief.pop("signatures")
+                    thief["keys"]["curve25519:" + v2] = phone.client.olm.account.identity_keys["curve25519"]
+                    vs = ms.Seal(vandal2)
+                    thief["signatures"] = {argus: {"ed25519:" + v2: vs.client.olm.sign_json({k: v for k, v in thief.items() if k not in ("signatures", "unsigned")})}}
+                    await vs.client.close()
+                    sk.sign(thief, argus)
+                    assert v2 in ms.trusted_devices(res, argus, pins[argus])
+                return res
+            gate_s.api.call = borrowed
+            await gate_s.refresh_trust(force=True)
+            ok("a device with the phone's key is dropped, and the phone stays", v2 not in gate_s.trust[argus] and phone.cred["device_id"] in gate_s.trust[owner])
+            gate_s.api.call = true_call
+            await gate_s.refresh_trust(force=True)
+
             # Setup asks a homeserver that shows a made-up identity for this account.
             fresh = config(tmp, "fresh", argus, trust=trust, must_reach="", rooms=[room])
             call = ms.Api.call

@@ -219,6 +219,16 @@ for what, change in (("another user", {"user_id": "@v:x"}), ("another usage", {"
                      ("a key under another name", {"keys": {"ed25519:" + K: "B" * 43}}),
                      ("a key with a line break", {"keys": {"ed25519:" + K + "\n": K + "\n"}})):
     check(seal_mod.only_key({**key, **change}, "@u:x", "master") is None, "a master key with %s is refused" % what)
+O, A, ME = "@o:x", "@a:x", ("mine", ("@a:x", "ME"))
+twins = {O: {"PHONE": ("e1", "c1"), "MAC": ("e2", "c2")}, A: {"BAD": ("e3", "c1"), "OK": ("e4", "c4"), "ME": ("e5", "mine"), "BAD2": ("e6", "mine")}}
+check(seal_mod.without_twins(twins, O, ME) == {O: twins[O], A: {"OK": ("e4", "c4"), "ME": ("e5", "mine")}},
+      "a device that borrows the key of the owner's or of the service itself is dropped, and the real one stays")
+check(seal_mod.without_twins({O: {"X": ("e1", "c"), "Y": ("e2", "c")}, A: {"P": ("e3", "d"), "Q": ("e4", "d")}}, O, ME) == {O: {}, A: {}},
+      "when nothing says which of two is real, neither counts")
+deep = []
+for _ in range(50000):
+    deep = [deep]
+check(not seal_mod.sane({"content": deep}) and seal_mod.sane({"content": {"m.relates_to": {"m.in_reply_to": {"event_id": "$x"}}}}), "deep nesting is refused without failing")
 with tempfile.TemporaryDirectory() as tmp:
     good = {"homeserver": "https://m", "user_id": "@u:x", "state_dir": tmp, "socket": tmp + "/s", "rooms": ["!a"], "trust": {"@o:x": "A" * 43}, "must_reach": "@o:x"}
     path = pathlib.Path(tmp, "c.json")
