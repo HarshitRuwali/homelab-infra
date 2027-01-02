@@ -726,8 +726,8 @@ What they do and the steps by hand are in
 |---|---|---|
 | `matrix_seal_instances` | `[]` | one entry per Matrix account on the host: `name`, `user_id`, `rooms` (internal ids), `socket_group` (who may use the socket besides root) |
 | `matrix_seal_homeserver` | empty, required | `https://` URL of the homeserver |
-| `matrix_seal_trust` | `{}`, required | user id to master cross-signing key; nobody else gets message keys |
-| `matrix_seal_must_reach` | empty, required | the user of `matrix_seal_trust` who must be able to read every message |
+| `matrix_seal_trust` | `{}` | user id to master cross-signing key; nobody else gets message keys, and nothing starts while it is empty |
+| `matrix_seal_must_reach` | empty, required with `matrix_seal_trust` | the user of `matrix_seal_trust` who must be able to read every message |
 | `matrix_seal_home` | `/opt/matrix-seal` | the program and its venv |
 | `matrix_seal_config_dir` | `/etc/matrix-seal` | `<name>.json`, no secrets |
 | `matrix_seal_state_dir` | `/var/lib/matrix-seal` | `<name>/`, 0700: login and keys |

@@ -187,6 +187,89 @@ async def main():
                 ok("another room is refused", False)
             ok("another room is refused", True)
 
+            async def reads(seal, body):
+                return bool(await until(lambda: read(seal, body)))
+
+            # One call for one-time keys fails: a dropped connection.
+            claim, gate_s.client.keys_claim = gate_s.client.keys_claim, None
+            await api["owner"].call("POST", "/keys/query", {"device_keys": {}})
+            gate_s.client.invalidate_outbound_session(room)
+            missing, gate_s.client.get_missing_sessions = gate_s.client.get_missing_sessions, lambda *_: {owner: ["X"]}
+            try:
+                await gate_s.send(room, {"msgtype": "m.text", "body": "claim fails"})
+                ok("a failed key claim is an error", False)
+            except ms.SealError as e:
+                ok("a failed key claim is an error", "could not share" in str(e), str(e))
+            gate_s.client.keys_claim, gate_s.client.get_missing_sessions = claim, missing
+            await gate_s.send(room, {"msgtype": "m.text", "body": "after the failed claim"})
+            ok("and the next message goes out", await reads(phone, "after the failed claim"))
+
+            # Somebody outside the room sends the service garbage, in the same sync as the phone's key.
+            bad = {"algorithm": "m.olm.v1.curve25519-aes-sha2", "sender_key": gate_s.client.olm.account.identity_keys["curve25519"],
+                   "ciphertext": {gate_s.client.olm.account.identity_keys["curve25519"]: {"type": 0, "body": "AAAA"}}}
+            for n in range(3):
+                await api["mallory"].call("PUT", "/sendToDevice/m.room.encrypted/" + secrets.token_hex(4),
+                                          {"messages": {gate: {gate_s.cred["device_id"]: bad}}})
+                phone.client.invalidate_outbound_session(room)
+                await phone.send(room, {"msgtype": "m.text", "body": f"approve garbage{n}"})
+            got = [await reads(gate_s, f"approve garbage{n}") for n in range(3)]
+            ok("garbage from a stranger loses no key", all(got), str(got))
+
+            # Another device of the service's own account asks for keys.
+            from nio import RoomKeyRequest
+            second = config(tmp, "second", gate, trust=trust, must_reach="", rooms=[room])
+            os.makedirs(second["state_dir"], exist_ok=True)
+            os.link(os.path.join(tmp, "gate", "identity.json"), os.path.join(tmp, "second", "identity.json"))
+            await ms.setup(second, {"password": gate_pw})
+            gate_s.trust_at = 0
+            await gate_s.send(room, {"msgtype": "m.text", "body": "second device"})
+            olm, dev = gate_s.client.olm, json.load(open(ms.credentials_path(second)))["device_id"]
+            session = next(iter(olm.inbound_group_store[room].values()))
+            session = next(iter(session.values())) if isinstance(session, dict) else session
+            stored = gate_s.client.device_store[gate][dev]
+            key = olm.account.identity_keys["curve25519"]
+            sid = olm.outbound_group_sessions[room].id
+            before = len(olm.outgoing_to_device_messages)
+            olm.handle_to_device_event(RoomKeyRequest({}, gate, dev, "r1", olm._megolm_algorithm, room, key, sid))
+            olm.collect_key_requests()
+            ok("a key request is never answered", stored.verified and len(olm.outgoing_to_device_messages) == before)
+
+            # One device gets no key: the next message must try again.
+            share = gate_s.client.share_group_session
+
+            async def without_phone(*a, **k):
+                r = await share(*a, **k)
+                olm.outbound_group_sessions[room].users_shared_with.discard((owner, phone.cred["device_id"]))
+                return r
+            gate_s.client.share_group_session = without_phone
+            gate_s.client.invalidate_outbound_session(room)
+            gate_s.cfg["must_reach"] = ""
+            r = await gate_s.send(room, {"msgtype": "m.text", "body": "one missed"})
+            gate_s.client.share_group_session, gate_s.cfg["must_reach"] = share, owner
+            ok("a device that got no key is counted", r["missed"] == 1, str(r))
+            ok("and the next message makes a new session", olm.should_share_group_session(room))
+
+            # The homeserver left the phone out of one answer, so the library wrote it off.
+            dead = gate_s.client.device_store[owner][phone.cred["device_id"]]
+            dead.deleted = True
+            olm.store.save_device_keys({owner: {dead.id: dead}})
+            await gate_s.send(room, {"msgtype": "m.text", "body": "back from the dead"})
+            ok("a device that comes back gets keys again", await reads(phone, "back from the dead"))
+
+            # While the identities are collected, the homeserver makes one up and signs the real phone with it.
+            answer = await api["gate"].call("POST", "/keys/query", {"device_keys": {owner: []}})
+            did = phone.cred["device_id"]
+            ok("the phone vouches for the real identity", ms.vouching_devices(answer, owner).get(did) == phone.client.olm.account.identity_keys["ed25519"])
+            top, ssk = ms.SigningKey(secrets.token_bytes(32)), ms.SigningKey(secrets.token_bytes(32))
+            old = answer["master_keys"][owner]["signatures"]
+            fake = {"user_id": owner, "usage": ["master"], "keys": {"ed25519:" + top.public: top.public}, "signatures": old}
+            sub = {"user_id": owner, "usage": ["self_signing"], "keys": {"ed25519:" + ssk.public: ssk.public}}
+            top.sign(sub, owner)
+            ssk.sign(answer["device_keys"][owner][did], owner)
+            answer["master_keys"][owner], answer["self_signing_keys"][owner] = fake, sub
+            ok("a made-up identity can sign the real phone", did in ms.trusted_devices(answer, owner, top.public))
+            ok("but the phone does not vouch for it", ms.vouching_devices(answer, owner) == {})
+
             # The homeserver swaps the owner's identity: an account reset, or an attack.
             real = gate_s.api.call
 

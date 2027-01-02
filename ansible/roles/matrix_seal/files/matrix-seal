@@ -19,7 +19,8 @@ it fails is the caller's decision.
 
 The socket speaks HTTP:
 
-    POST /send      {"room", "content"}   -> {"event_id", "devices"}
+    POST /send      {"room", "content"}   -> {"event_id", "devices", "missed"}: how many devices
+                    got the key, and how many trusted ones did not
     POST /messages  {"room", "since_ms"}  -> {"events": [...]}, oldest first. Each has sender,
                     event_id, origin_server_ts, type, content, encrypted and trusted;
                     one that cannot be decrypted has `unreadable` and no content
@@ -60,7 +61,8 @@ class SealError(Exception):
 
 
 # --- config -----------------------------------------------------------------------------
-def load_config(path: str) -> dict:
+def load_config(path: str, serving: bool = True) -> dict:
+    """Setup and `identities` run before there is anything to trust; the service does not."""
     with open(path) as f:
         cfg = json.load(f)
     for k in ("homeserver", "user_id", "state_dir", "socket", "rooms", "trust", "must_reach"):
@@ -73,7 +75,9 @@ def load_config(path: str) -> dict:
     for user, key in cfg["trust"].items():
         if not user.startswith("@") or len(unb64(str(key))) != 32:
             raise SealError(f"trust: {user} needs its master key (matrix-seal identities)")
-    if cfg["must_reach"] and cfg["must_reach"] not in cfg["trust"]:
+    if serving and not cfg["trust"]:
+        raise SealError("trust is empty: nobody could read anything (matrix-seal identities)")
+    if serving and cfg["must_reach"] and cfg["must_reach"] not in cfg["trust"]:
         raise SealError("must_reach is not in trust")
     return cfg
 
@@ -155,6 +159,22 @@ def trusted_devices(answer: dict, user: str, pin: str) -> dict:
             continue
         if signature_ok(dev, user, ed) and signature_ok(dev, user, ssk):
             out[did] = (ed, curve)
+    return out
+
+
+def vouching_devices(answer: dict, user: str) -> dict:
+    """{device id: session key} of the devices that signed the user's master key themselves.
+    The identity signing a device proves nothing about the identity: anybody can make one and
+    sign a real device with it. Only this direction needs the device's own secret."""
+    master = (answer.get("master_keys") or {}).get(user)
+    if not only_key(master, user, "master"):
+        return {}
+    out = {}
+    for did, dev in ((answer.get("device_keys") or {}).get(user) or {}).items():
+        ed = (dev.get("keys") or {}).get("ed25519:" + did)
+        own = {"signatures": {user: {"ed25519:" + did: ((master.get("signatures") or {}).get(user) or {}).get("ed25519:" + did)}}}
+        if ed and own["signatures"][user]["ed25519:" + did] and signature_ok({**master, **own}, user, ed):
+            out[did] = ed
     return out
 
 
@@ -265,12 +285,32 @@ class Seal:
                                      custom_headers={"User-Agent": UA}, request_timeout=60, max_timeouts=1,
                                      max_limit_exceeded=2))
         self.client.restore_login(cfg["user_id"], cred["device_id"], cred["access_token"])
+        self.harden(self.client.olm)
         self.trust: dict = {}  # {user: {device id: (ed25519, curve25519)}}
         self.trust_at = 0.0
         self.shared_to: dict = {}  # {room: the trusted devices its current session went to}
         self.synced_at = 0.0
         self.first_sync = asyncio.Event()
         self.lock = asyncio.Lock()
+
+    @staticmethod
+    def harden(olm) -> None:
+        """Two things that the library does and this service must not."""
+        handle = olm.handle_to_device_event
+
+        def handle_one(event):
+            # Any account can send a message that the crypto library refuses with an error. The
+            # sync is marked as read by then, so the error would lose the keys that came with it.
+            try:
+                return handle(event)
+            except Exception as e:
+                LOG.warning("dropped a broken message to this device (%s)", type(e).__name__)
+                return None
+
+        olm.handle_to_device_event = handle_one
+        # Never hand out a key because somebody asks: the library would trust its own, older
+        # idea of which devices of this account are good.
+        olm.share_with_ourselves = lambda event: None
 
     async def sync_once(self, timeout: int, full: bool = False) -> None:
         from nio import SyncResponse
@@ -321,6 +361,13 @@ class Seal:
         c = self.client
         await self.refresh_trust()
         members = set(c.rooms[room].users)
+        # The library never takes back a device that one answer of the homeserver left out.
+        for user in members:
+            for did, keys in self.trust.get(user, {}).items():
+                dev = c.device_store[user].get(did)
+                if dev is not None and dev.deleted and (dev.ed25519, dev.curve25519) == keys:
+                    dev.deleted = False
+                    c.olm.store.save_device_keys({user: {did: dev}})
         known = {(u, d.id) for u in members for d in c.device_store.active_user_devices(u)}
         want = {(u, d) for u in members for d in self.trust.get(u, {})} - {(c.user_id, c.device_id)}
         if want - known:
@@ -363,8 +410,14 @@ class Seal:
                 await self.client.joined_members(room)
             await self.prepare(room)
             if self.client.olm.should_share_group_session(room):
-                await self.client.share_group_session(room)
-            got = self.client.olm.outbound_group_sessions[room].users_shared_with
+                try:
+                    await self.client.share_group_session(room)
+                except Exception as e:
+                    # The library would think forever that this is still going on.
+                    self.client.sharing_session.pop(room, None)
+                    self.client.invalidate_outbound_session(room)
+                    raise SealError(f"could not share the key ({type(e).__name__})") from None
+            got = set(self.client.olm.outbound_group_sessions[room].users_shared_with)
             reach = self.cfg["must_reach"]
             if reach and not any(user == reach for user, _ in got):
                 self.client.invalidate_outbound_session(room)
@@ -372,7 +425,11 @@ class Seal:
             sent = await self.client.room_send(room, "m.room.message", content)
             if not isinstance(sent, RoomSendResponse):
                 raise SealError(f"send failed: {getattr(sent, 'status_code', '') or type(sent).__name__}")
-            return {"event_id": sent.event_id, "devices": len(got)}
+            missed = self.shared_to[room] - got
+            if missed:  # a new session for the next message, so that they get another chance
+                LOG.warning("no key went to %s", ", ".join(sorted(f"{u} {d}" for u, d in missed)))
+                self.client.invalidate_outbound_session(room)
+            return {"event_id": sent.event_id, "devices": len(got), "missed": len(missed)}
 
     def open_event(self, room: str, raw: dict) -> dict:
         from nio import Event, MegolmEvent
@@ -535,15 +592,20 @@ async def sign_own_device(cfg: dict, seal: Seal, password, recovery) -> None:
     if master:
         if os.path.exists(keys_file):
             with open(keys_file) as f:
-                signing = SigningKey(unb64(json.load(f)["self_signing"]))
+                own = json.load(f)
+            top, signing = (SigningKey(unb64(own[k])) for k in ("master", "self_signing"))
         elif recovery:
-            name = "m.cross_signing.self_signing"
             base = f"/user/{urllib.parse.quote(user)}/account_data/"
-            sealed = (await api.call("GET", base + name))["encrypted"]
             key_id = (await api.call("GET", base + "m.secret_storage.default_key"))["key"]
-            signing = SigningKey(unb64(open_secret(recovery_key_bytes(recovery), name, sealed[key_id]).decode()))
+
+            async def secret(name: str) -> SigningKey:
+                sealed = (await api.call("GET", base + name))["encrypted"][key_id]
+                return SigningKey(unb64(open_secret(recovery_key_bytes(recovery), name, sealed).decode()))
+            top, signing = await secret("m.cross_signing.master"), await secret("m.cross_signing.self_signing")
         else:
             raise SealError("this account has an identity already: give its recovery_key on stdin")
+        if top.public != master:
+            raise SealError("the homeserver shows another identity than the account's own: do not trust it")
         if signing.public != only_key(answer.get("self_signing_keys", {}).get(user), user, "self_signing"):
             raise SealError("the stored signing key is not the account's current one")
     else:
@@ -552,7 +614,9 @@ async def sign_own_device(cfg: dict, seal: Seal, password, recovery) -> None:
         body = {}
         for name, key in (("master", top), ("self_signing", signing), ("user_signing", users)):
             obj = {"user_id": user, "usage": [name], "keys": {"ed25519:" + key.public: key.public}}
-            if name != "master":
+            if name == "master":  # the device vouches for the identity, see vouching_devices
+                obj["signatures"] = {user: {"ed25519:" + did: seal.client.olm.sign_json(dict(obj))}}
+            else:
                 top.sign(obj, user)
             body[name + "_key"] = obj
         await api.with_password("/keys/device_signing/upload", body, user, password)
@@ -575,10 +639,15 @@ async def identities(cfg: dict, users: list) -> None:
     for user in users:
         pin = only_key(answer.get("master_keys", {}).get(user), user, "master")
         good = trusted_devices(answer, user, pin) if pin else {}
+        sure = vouching_devices(answer, user)
         print(f"{user}: {pin or 'no identity'}")
+        for did, key in sorted(sure.items()):
+            print(f"    confirmed by device {did}: pin it only if Element shows this session key for that device:\n        {key}")
+        if pin and not sure:
+            print("    NOT CONFIRMED by any device: the homeserver could have made this up")
         for did, dev in sorted((answer.get("device_keys", {}).get(user) or {}).items()):
             name = (dev.get("unsigned") or {}).get("device_display_name", "")
-            print(f"    {did}  {'signed' if did in good else 'NOT SIGNED'}  {name}  session key {dev['keys'].get('ed25519:' + did)}")
+            print(f"    {did}  {'signed' if did in good else 'NOT SIGNED'}  {name}")
 
 
 async def create_room(cfg: dict, name: str) -> None:
@@ -636,7 +705,7 @@ def main(argv: list) -> int:
         print(__doc__)
         return 0 if argv[:1] in (["-h"], ["--help"]) else 2
     try:
-        cfg = load_config(argv[1])
+        cfg = load_config(argv[1], serving=argv[0] not in ("setup", "identities"))
         if argv[0] == "serve":
             asyncio.run(serve(cfg))
         elif argv[0] == "setup":

@@ -1446,8 +1446,9 @@ def answer_unverified(rt, req: dict, events: list) -> None:
                 and since < ev["origin_server_ts"] < (rt.now() - UNREADABLE_SECONDS) * 1000]
         if lost:
             update_request(rt, req["id"], answered=max(ev["origin_server_ts"] for ev in lost))
-            post_result(rt, req, f"Nothing ran: a message of yours could not be decrypted here. If it was the approval of {req['id']}, "
-                                 "send it again.", "", True, lost[-1])
+            post_result(rt, req, f"Nothing ran: a message of yours could not be decrypted here. If it was the approval of {req['id']}, send it from "
+                                 "another verified device, or type /discardsession in Element on a computer and then send it again.",
+                        "", True, lost[-1])
         return
     how = "from a device that is not verified" if bad[-1].get("encrypted") else "sent without encryption"
     rt.log(decision="not_approved", action="watch", request=req["id"], argv=req["argv"], reason=f"approval {how}")

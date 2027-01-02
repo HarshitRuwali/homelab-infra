@@ -32,8 +32,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UA = "matrix-relay/1.0"
 MAX_BODY = 1024 * 1024
-# A Matrix event holds 64 KB, and the encrypted form is a third longer.
+# A Matrix event holds 64 KB, and the encrypted form is a third longer. The text is in it twice.
 MAX_TEXT = 14000
+MAX_CONTENT = 44000
 # Grafana gives a webhook 30 seconds. Both ways have to fit.
 SEAL_SECONDS = 15
 PLAIN_SECONDS = 6
@@ -83,8 +84,10 @@ def parse(query: dict, data: dict, api_key: str) -> tuple:
     formatted = str(data["formatted_body"]) if data.get("formatted_body") else None
     if len(body) > MAX_TEXT or len(formatted or "") > MAX_TEXT:
         body, formatted = body[:MAX_TEXT] + "\n\n(cut: the message was too long)", None
-    return str(room), {"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html",
-                       "formatted_body": formatted or to_html(body)}
+    content = {"msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": formatted or to_html(body)}
+    if len(json.dumps(content)) > MAX_CONTENT:  # many signs that take several bytes, such as emoji or <
+        content = {"msgtype": "m.text", "body": body[:3000] + "\n\n(cut: the message was too long)"}
+    return str(room), content
 
 
 def bare_line(data: dict, grafana_url: str) -> str:

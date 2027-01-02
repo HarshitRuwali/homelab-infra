@@ -160,6 +160,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(w.got) == n and not w.plain, "a refused request posts nothing")
     w.post("/?room_id=" + ROOM, {"key": KEY, "body": "y" * 60000})
     check(len(w.got[-1]["content"]["body"]) < 15000 and "cut" in w.got[-1]["content"]["body"], "a long message is cut")
+    for sign in ("\U0001f525", "<", "&", '"'):
+        w.post("/?room_id=" + ROOM, {"key": KEY, "body": sign * 13000})
+        size = len(json.dumps(w.got[-1]["content"]))
+        check(size < 45000 and w.got[-1]["content"]["body"].startswith(sign), "a message of %r fits in an event: %d" % (sign, size))
     c = http.client.HTTPConnection("127.0.0.1", w.http.server_port)
     c.request("GET", "/health")
     check(c.getresponse().status == 200, "/health answers")
@@ -216,7 +220,9 @@ with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp, "c.json")
     path.write_text(json.dumps(good))
     check(seal_mod.load_config(str(path)) == good, "a good configuration loads")
-    for change in ({"homeserver": "http://m"}, {"rooms": ["#alias"]}, {"trust": {"@o:x": "short"}}, {"must_reach": "@other:x"}):
+    path.write_text(json.dumps({**good, "trust": {}}))
+    check(seal_mod.load_config(str(path), serving=False)["trust"] == {}, "setup works before there is anything to trust")
+    for change in ({"trust": {}}, {"homeserver": "http://m"}, {"rooms": ["#alias"]}, {"trust": {"@o:x": "short"}}, {"must_reach": "@other:x"}):
         path.write_text(json.dumps({**good, **change}))
         try:
             seal_mod.load_config(str(path))

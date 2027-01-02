@@ -34,7 +34,7 @@ neither post as argus-act nor sign it out.
 
 What it does not hide: who is in a room, when messages are sent, their size, and which message
 another one answers. It does not help when a verified phone is stolen unlocked. And the pins are
-taken from the homeserver once, so check them as in step 3.
+taken from the homeserver once, so compare the owner's as in step 3.
 
 ## Set up an instance
 
@@ -44,7 +44,7 @@ password. The files are in `/etc/matrix-seal/<name>.json` (no secrets) and
 
 1. In `hosts.local.yml`, put the host in `matrix_seal_hosts` and set
    [the variables](../reference/variables.md#matrix-seal). A `socket_group` must exist already.
-   Run the playbook. It installs everything and starts nothing that has no login:
+   Leave `matrix_seal_trust` empty for now. Run the playbook. It installs everything and starts nothing:
 
     ```bash
     ansible-playbook playbooks/matrix-seal.yml -e @extra-vars/from-bastion.yml --check --diff
@@ -70,9 +70,12 @@ password. The files are in `/etc/matrix-seal/<name>.json` (no secrets) and
     sudo -u matrix-seal-gate matrix-seal identities /etc/matrix-seal/gate.json @owner:matrix.example.org
     ```
 
-    It also lists the owner's devices with their session keys. Compare one with what Element
-    shows for that session (Settings, Sessions). Devices that say `NOT SIGNED` are not verified and get
-    nothing.
+    The homeserver gives this answer and could make up an identity, so **compare the owner's**. The
+    command says which device confirmed it, with that device's session key. Look up the session key of
+    that device in Element on the device itself, and pin the identity only if both are the same. When
+    it says `NOT CONFIRMED`, do not pin it. That a device is `signed` proves nothing about the identity.
+    For the accounts of step 2, `setup` has checked the identity against their own secret and
+    printed it: pin that value. Devices that say `NOT SIGNED` are not verified and get nothing.
 
 4. Make an encrypted room if there is none yet. Everybody in `matrix_seal_trust` is invited,
    only the owner and the instance's account can change it, and its history is for members only:
@@ -99,7 +102,8 @@ The socket is `/run/matrix-seal-<name>/seal.sock`.
 | `FIRING: ... It could not be encrypted` in an alert room | `journalctl -u matrix-seal@<name>` and `matrix-seal status` on the monitoring host |
 | `no verified device of @owner could get the key` | the owner's devices are not verified, or the owner reset their identity. After a reset, check the new key (step 3) and change the pin |
 | `Nothing ran: the approval ... not verified` | verify that device in Element and approve again. If it was not you, change the account's password and sign the device out |
-| `Nothing ran: a message of yours could not be decrypted` | send it again |
+| `Nothing ran: a message of yours could not be decrypted` | its key never came here. Send the approval from another verified device, or type `/discardsession` in the room in Element on a computer, and send it again |
+| `no key went to ...` in the journal | that device could not read that one message. The next message tries again. If it stays, sign the device out when it is not in use |
 | Messages on the phone say that they cannot be decrypted | verify the phone. What was sent before that stays unreadable on it |
 
 **Never copy a state directory or run two instances from one.** Two programs with the same keys

@@ -3,17 +3,16 @@
   ansible.builtin.assert:
     that:
       - matrix_seal_homeserver is match('^https://')
-      - matrix_seal_trust | length > 0
       - matrix_seal_trust.keys() | reject('match', '^@[a-z0-9._=/+-]+:[A-Za-z0-9.:-]+$') | list | length == 0
       - matrix_seal_trust.values() | reject('match', '^[A-Za-z0-9+/]{43}$') | list | length == 0
-      - matrix_seal_must_reach in matrix_seal_trust
+      - matrix_seal_trust | length == 0 or matrix_seal_must_reach in matrix_seal_trust
       - matrix_seal_instances | map(attribute='name') | reject('match', '^[a-z][a-z0-9-]{0,15}$') | list | length == 0
       - matrix_seal_instances | map(attribute='name') | unique | length == matrix_seal_instances | length
       - matrix_seal_instances | map(attribute='user_id') | unique | length == matrix_seal_instances | length
       - matrix_seal_instances | map(attribute='rooms') | flatten | reject('match', '^!') | list | length == 0
     fail_msg: >-
       Set matrix_seal_homeserver (https URL), matrix_seal_trust (user id to master key, see
-      `matrix-seal identities`), matrix_seal_must_reach (a user of matrix_seal_trust) and
+      `matrix-seal identities`; empty until the first logins exist), matrix_seal_must_reach (a user of it) and
       matrix_seal_instances (unique name and user_id, rooms as internal ids) in hosts.local.yml.
     quiet: true
 
@@ -130,7 +129,7 @@
 
 - name: Note which instances are set up
   ansible.builtin.set_fact:
-    matrix_seal_ready: "{{ dict(matrix_seal_logins.results | map(attribute='item.name') | zip(matrix_seal_logins.results | map(attribute='stat.exists'))) }}"
+    matrix_seal_ready: "{{ dict(matrix_seal_logins.results | map(attribute='item.name') | zip(matrix_seal_logins.results | map(attribute='stat.exists') | map('ternary', matrix_seal_trust | length > 0, false))) }}"
 
 - name: Run the instances that are set up
   ansible.builtin.systemd:
@@ -165,7 +164,9 @@
 
 - name: Say what is still to do by hand
   ansible.builtin.debug:
-    msg: "{{ item.name }} has no login yet: run `matrix-seal setup` (docs/fleet/matrix-encryption.md), then this playbook again."
+    msg: >-
+      {{ item.name }} does not run yet. It needs a login (`matrix-seal setup`) and the identities in
+      matrix_seal_trust (docs/fleet/matrix-encryption.md). Then run this playbook again.
   loop: "{{ matrix_seal_instances }}"
   loop_control:
     label: "{{ item.name }}"
