@@ -14,7 +14,9 @@ those instructions:
   the owner.
 - An ask-first action runs only after the owner's own Matrix account replies
   `approve <id>` in Homelab Urgent. The sender id is checked in code, so Iris,
-  A2A peers, alert text and Argus itself can never approve.
+  A2A peers, alert text and Argus itself can never approve. With
+  [encryption](matrix-encryption.md) the reply must also come from a device that the
+  owner has verified, so the homeserver cannot approve either.
 
 The role is [`argus_guard`](https://github.com/HarshitRuwali/homelab-infra/blob/master/ansible/roles/argus_guard/README.md),
 applied by `playbooks/argus-guard.yml` to the `bastions` group. Applying it
@@ -167,18 +169,21 @@ A dry run counts nothing. An approved run goes past the limits and is counted.
 3. The service `argus-act-watch` (`argus-act watch`, as root) looks for approvals
    every 10 seconds while a request is open or less than three hours old, and does
    nothing otherwise. It reads the
-   room's recent messages with the @argus token and accepts only an `m.room.message`
+   room's recent messages (through [matrix-seal](matrix-encryption.md), or with the @argus
+   token when `argus_guard_seal_socket` is empty) and accepts only an `m.room.message`
    of type `m.text` whose `sender` is exactly `argus_guard_owner`, sent after the
    request and before it expired, whose text (after a reply's quoted fallback) is
    `approve <id>` (the word may be capitalised). It may be in any thread of the room,
    since the id names the request. Edits, notices, reactions, other rooms and any
-   other sender, whatever its display name, do not count. It then marks the request used and runs exactly the recorded argv,
+   other sender, whatever its display name, do not count. With encryption, neither does an
+   approval that is not encrypted or comes from a device that the owner has not verified:
+   it runs nothing, and the answer in the thread says why. It then marks the request used and runs exactly the recorded argv,
    once. A host that has become forbidden since is still refused.
 4. It answers in the thread the approval was written in, or in the request's own: `Done (exit 0)` or `Failed (exit N)`, the
    action, and the last 15 lines of output. A failure mentions the owner. Values that
    look like secrets (`token=...`, `password: ...`) are hidden, but that is a safety
-   net: do not approve a command that prints a secret, since the room may not be
-   encrypted. An `approve <id>` for a request that has run or expired runs nothing and
+   net: do not approve a command that prints a secret, since everybody in the room can
+   read it. An `approve <id>` for a request that has run or expired runs nothing and
    gets an answer that says so.
 
 **An approval starts the command within seconds**, and a command that was stopped or
@@ -199,7 +204,7 @@ would run, without using it. `sudo argus-act pending` lists open requests.
 Exit status: the action's own when it ran; 2 bad usage; 3 refused; 4 needs
 approval; 5 not approved (no such request, used, expired, or no valid reply yet);
 1 internal error (Matrix or Tailscale unreachable or answering with an error,
-unreadable config).
+matrix-seal not running, unreadable config).
 
 ## Logging
 
@@ -223,11 +228,11 @@ and in Loki, `{host="bastion"} |= "argus-act"`.
 | `/usr/local/sbin/argus-act` | root:root 0755 | the program, from `roles/argus_guard/files/argus-act` (Python 3, standard library only) |
 | `/etc/argus-act/` | root 0700 | |
 | `/etc/argus-act/config.json` | root 0600 | the policy, rendered from the role's variables; argus-act refuses it unless it is root's and not writable by others |
-| `/etc/argus-act/matrix.env` | root 0600 | `MATRIX_ACCESS_TOKEN=<token>`, a copy of @argus's access token, **placed by hand**; the role never writes it and only fixes its owner and mode when it exists. Without it `request` and `approved` fail; every other action works |
+| `/etc/argus-act/matrix.env` | root 0600 | `MATRIX_ACCESS_TOKEN=<token>`, a copy of @argus's access token, **placed by hand**; the role never writes it and only fixes its owner and mode when it exists. Not used when `argus_guard_seal_socket` is set. Otherwise `request` and `approved` fail without it; every other action works |
 | `/etc/argus-act/tailscale.env` | root 0600 | `TAILSCALE_API_TOKEN=<token>`, a Tailscale API access token, **placed by hand** in the same way. It expires (90 days at most); without a valid one the `tailnet-*` actions fail and every other action works |
 | `/var/lib/argus-act/` | root 0700 | `history.json` (rate-limit counts), `requests.json` (approval requests), `proposal-<id>.json` (proposed tailnet policies), `tailnet-policy-<time>.json` (replaced ones), `lock` |
 | `/etc/sudoers.d/argus-act` | root 0440 | `argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act` and nothing else, installed with `visudo -cf` |
-| `/etc/systemd/system/argus-act-watch.service` | root 0644 | runs approved requests; enabled when `argus_guard_watch` is true and the Matrix token file exists |
+| `/etc/systemd/system/argus-act-watch.service` | root 0644 | runs approved requests; enabled when `argus_guard_watch` is true and `argus_guard_seal_socket` is set or the Matrix token file exists |
 | `/home/argus` | argus 0750 | the agent's home; `argus` is a system user with no supplementary group (a sudo or adm membership fails the run) |
 | `/etc/systemd/system/hermes-gateway-argus.service` | root 0644 | only when `argus_guard_gateway_unit` is true; never enabled or started by the role |
 

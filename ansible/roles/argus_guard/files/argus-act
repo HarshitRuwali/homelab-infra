@@ -58,6 +58,10 @@ Ask first (only through `request` and the owner's `approve <id>` in Homelab Urge
 Forbidden hosts (OPNsense, the work VMs, anything not in the configured classes)
 are refused even with approval.
 
+With `seal_socket` in the configuration, requests and results go to Matrix through the
+matrix-seal service, encrypted, and an approval counts only when a verified device of
+the owner wrote it. Without it they go in the clear, and the sender's id decides.
+
 `watch` waits for the owner's approvals: it runs each approved request once, as
 `approved <id>` would, and posts the exit status and the end of the output in the
 request's thread. --once makes one pass and exits.
@@ -88,6 +92,7 @@ import pwd
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import syslog
@@ -129,6 +134,8 @@ WATCH_SECONDS = 10
 ANSWER_SECONDS = 3 * 3600
 # `wait`: shorter than the ten minutes after which the agent's terminal gives up.
 WAIT_SECONDS = 540
+# A message whose key has not come after this long gets an answer that says so.
+UNREADABLE_SECONDS = 60
 MAX_RESULT_LINES = 15
 MAX_RESULT_CHARS = 1500
 
@@ -200,7 +207,7 @@ CONFIG_KEYS = ("callers", "fleet_user", "ssh_config", "deploy_repo", "deploy_bra
                "token_file", "state_dir", "local_host", "hypervisor", "monitor_ct", "hosts", "guests",
                "protected_guests", "unit_denylist", "playbooks", "check_playbooks", "limits",
                "approval_ttl_minutes", "silence_max_hours", "silence_host_label", "journal_vacuum_size",
-               "tailscale_token_file", "tailnet_guests")
+               "tailscale_token_file", "tailnet_guests", "seal_socket")
 
 # Runs inside the monitoring container (pct exec), like the central script: the
 # Grafana admin credentials are read there and never leave it.
@@ -305,6 +312,8 @@ def load_config(path: str, strict: bool = True) -> dict:
         raise ActError(f"{path}: urgent_room is not a room id")
     if not str(cfg["homeserver"]).startswith("https://"):
         raise ActError(f"{path}: homeserver must be an https URL")
+    if cfg["seal_socket"] and not str(cfg["seal_socket"]).startswith("/"):
+        raise ActError(f"{path}: seal_socket must be an absolute path, or empty")
     hosts = cfg["hosts"]
     for k in ("mutate", "read_only", "forbidden"):
         if not isinstance(hosts.get(k), list):
@@ -760,6 +769,47 @@ class Matrix:
         return list(reversed(out))
 
 
+class SealConnection(http.client.HTTPConnection):
+    def __init__(self, path: str):
+        super().__init__("localhost", timeout=90)
+        self.path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+class Seal:
+    """The same two calls through the matrix-seal service (role matrix_seal), which encrypts
+    and holds the keys. There is no unencrypted way around it: when it fails, nothing is
+    asked and nothing is approved. Each message says if a verified device wrote it."""
+
+    def __init__(self, path: str):
+        self.path = path
+
+    def call(self, what: str, body: dict) -> dict:
+        try:
+            c = SealConnection(self.path)
+            try:
+                c.request("POST", what, json.dumps(body), {"Content-Type": "application/json"})
+                r = c.getresponse()
+                status, data = r.status, json.loads(r.read() or b"{}")
+            finally:
+                c.close()
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise Unreachable(f"matrix-seal does not answer ({type(e).__name__})") from None
+        if status != 200:
+            raise Unreachable(f"matrix-seal: {str(data.get('error', status))[:200]}")
+        return data
+
+    def send(self, room_id: str, content: dict) -> str:
+        return self.call("/send", {"room": room_id, "content": content}).get("event_id", "")
+
+    def messages_since(self, room_id: str, since_ms: int) -> list:
+        return self.call("/messages", {"room": room_id, "since_ms": since_ms}).get("events", [])
+
+
 def load_token(path: str, strict: bool = True, name: str = "MATRIX_ACCESS_TOKEN", what: str = "Matrix") -> str:
     try:
         if strict:
@@ -786,17 +836,21 @@ def strip_reply_fallback(body: str) -> str:
     return "\n".join(lines[i:])
 
 
-def approval_matches(ev: dict, req: dict, owner: str, room_id: str, late: bool = False) -> bool:
+def approval_matches(ev: dict, req: dict, owner: str, room_id: str, late: bool = False, sealed: bool = False) -> bool:
     """The owner's own `approve <id>` in the urgent room, after the request and
     within its TTL: a plain message, a reply, or a message in any thread there.
     The id names the request, so where in the room it is written does not matter.
     Only the sender id counts; display names, edits and notices never do.
-    `late` also accepts one after the TTL: good for an answer, never for a run."""
+    `late` also accepts one after the TTL: good for an answer, never for a run.
+    `sealed` accepts only what a verified device of the owner encrypted: the
+    homeserver, and whoever controls it, can write any sender but not that."""
     if not isinstance(ev, dict) or ev.get("type") != "m.room.message":
         return False
     if ev.get("sender") != owner:
         return False
     if ev.get("room_id") not in (None, room_id):
+        return False
+    if sealed and ev.get("trusted") is not True:
         return False
     ts = ev.get("origin_server_ts")
     if not isinstance(ts, int) or not req["created"] * 1000 < ts or not (late or ts <= req["expires"] * 1000):
@@ -1074,6 +1128,7 @@ class Runtime:
                  tailnet=None, stdin=None):
         self.cfg, self.caller, self.strict = cfg, caller, strict
         self.state_dir = cfg["state_dir"]
+        self.sealed = bool(cfg["seal_socket"])
         self.ssh = ssh if ssh is not None else parse_ssh_config(cfg["ssh_config"])
         self.execute = execute or real_execute
         self._matrix, self._tailnet = matrix, tailnet
@@ -1090,7 +1145,8 @@ class Runtime:
 
     def matrix(self):
         if self._matrix is None:
-            self._matrix = Matrix(self.cfg["homeserver"], load_token(self.cfg["token_file"], self.strict))
+            self._matrix = Seal(self.cfg["seal_socket"]) if self.sealed else \
+                Matrix(self.cfg["homeserver"], load_token(self.cfg["token_file"], self.strict))
         return self._matrix
 
     def tailnet(self):
@@ -1301,8 +1357,8 @@ def run_approved(rt, a: Action, rid: str, event: dict, sink: list | None = None)
     return rc
 
 
-def approvals_of(rt, req: dict, events: list) -> list:
-    return [ev for ev in events if approval_matches(ev, req, rt.cfg["owner"], rt.cfg["urgent_room"])]
+def approvals_of(rt, req: dict, events: list, late: bool = False) -> list:
+    return [ev for ev in events if approval_matches(ev, req, rt.cfg["owner"], rt.cfg["urgent_room"], late, rt.sealed)]
 
 
 def cmd_approved(rt, args: list, dry: bool) -> int:
@@ -1356,8 +1412,8 @@ def post_result(rt, req: dict, head: str, output: str, failed: bool, event: dict
 def answer_late(rt, req: dict, events: list) -> None:
     """Say why an approval did nothing: its request had run, stopped or expired."""
     after = max(req.get("answered", 0), int(req.get("used_at", 0) * 1000))
-    late = [ev for ev in events if approval_matches(ev, req, rt.cfg["owner"], rt.cfg["urgent_room"], late=True)
-            and ev["origin_server_ts"] > after and ev.get("event_id") != req.get("approval_event")]
+    late = [ev for ev in approvals_of(rt, req, events, late=True)
+            if ev["origin_server_ts"] > after and ev.get("event_id") != req.get("approval_event")]
     if not late:
         return
 
@@ -1376,6 +1432,31 @@ def answer_late(rt, req: dict, events: list) -> None:
     post_result(rt, req, why + " To run it again, ping me and ask.", req.get("output", "") if req.get("used") else "", False, late[-1])
 
 
+def answer_unverified(rt, req: dict, events: list) -> None:
+    """Say why an approval under the owner's name did not count: it was not encrypted, or a
+    device wrote it that the owner has not verified. Either a new login, or somebody else."""
+    if not rt.sealed:
+        return
+    since = max(req.get("answered", 0), int(req["created"] * 1000))
+    bad = [ev for ev in events if approval_matches(ev, req, rt.cfg["owner"], rt.cfg["urgent_room"])
+           and ev.get("trusted") is not True and ev["origin_server_ts"] > since]
+    if not bad:
+        # Its key can come a little later than the message. After a minute it is missing.
+        lost = [ev for ev in events if ev.get("unreadable") and ev.get("sender") == rt.cfg["owner"]
+                and since < ev["origin_server_ts"] < (rt.now() - UNREADABLE_SECONDS) * 1000]
+        if lost:
+            update_request(rt, req["id"], answered=max(ev["origin_server_ts"] for ev in lost))
+            post_result(rt, req, f"Nothing ran: a message of yours could not be decrypted here. If it was the approval of {req['id']}, send it from "
+                                 "another verified device, or type /discardsession in Element on a computer and then send it again.",
+                        "", True, lost[-1])
+        return
+    how = "from a device that is not verified" if bad[-1].get("encrypted") else "sent without encryption"
+    rt.log(decision="not_approved", action="watch", request=req["id"], argv=req["argv"], reason=f"approval {how}")
+    update_request(rt, req["id"], answered=max(ev["origin_server_ts"] for ev in bad))
+    post_result(rt, req, f"Nothing ran: the approval of {req['id']} was {how}. If it was you, verify that device in Element "
+                         "and approve again. If it was not you, somebody is using your account.", "", True, bad[-1])
+
+
 def watch_pass(rt) -> None:
     """Run every open request the owner has approved by now, oldest first, and
     answer an approval of a recent one that is no longer open."""
@@ -1392,6 +1473,7 @@ def watch_pass(rt) -> None:
             continue
         ok = approvals_of(rt, req, events)
         if not ok:
+            answer_unverified(rt, req, events)
             continue
         what, sink = f"argus-act {shlex.join(req['argv'])}", []
         try:

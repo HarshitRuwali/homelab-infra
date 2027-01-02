@@ -6,7 +6,9 @@ fleet only through `/usr/local/sbin/argus-act` (`files/argus-act`), the one
 command its sudoers entry allows. argus-act holds the access, checks every
 action against a root-only policy (`/etc/argus-act/config.json`, rendered from
 this role's variables), logs it to the journal, and runs an ask-first action
-only after the owner's own `approve <id>` in Homelab Urgent.
+only after the owner's own `approve <id>` in Homelab Urgent. With
+`argus_guard_seal_socket` both are encrypted, and the approval must come from a device that
+the owner has verified ([Encrypted Matrix](../../docs/fleet/matrix-encryption.md)).
 
 What argus-act allows, the approval flow, the files and modes, how to apply it
 and the cutover runbook for moving the Hermes gateway to `argus` are in
@@ -21,7 +23,7 @@ from `site.yml`.
 | `user` | the system user `argus` with its own home (0750) and no supplementary group; a sudo or adm membership fails the run |
 | `program` | `/usr/local/sbin/argus-act` (root:root 0755), `/etc/argus-act/config.json` (root 0600, checked as JSON), the config and state directories (root 0700), and owner and mode of the hand-placed Matrix and Tailscale token files when they exist |
 | `sudoers` | `/etc/sudoers.d/argus-act`: `argus ALL=(root) NOPASSWD: /usr/local/sbin/argus-act`, checked with `visudo -cf` |
-| `watch` | the service `argus-act-watch.service`, which runs a request once the owner approves it; enabled and started when `argus_guard_watch` is true (default) and the Matrix token file exists |
+| `watch` | the service `argus-act-watch.service`, which runs a request once the owner approves it; enabled and started when `argus_guard_watch` is true (default) and `argus_guard_seal_socket` is set or the Matrix token file exists |
 | `gateway` | the system unit `hermes-gateway-argus.service`, only when `argus_guard_gateway_unit` is true; never enabled or started |
 
 A preflight (tag `always`) stops on a missing or malformed owner, room or

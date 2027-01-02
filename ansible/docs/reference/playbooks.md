@@ -29,6 +29,7 @@ A reference list. For what a playbook or a role *is*, see
 | `tailscale-node.yml` | `tailscale_nodes` | nothing: `tailscaled` is never restarted by this role unless `tailscale_node_manage_upgrades` is true | a host on the tailnet under a tag, with services published by `tailscale serve`; not part of `site.yml` |
 | `image-registry.yml` | `image_registries` | the registry container, only when its configuration changed; during a garbage collection | the private container image registry; not part of `site.yml` |
 | `bastion.yml` | `bastions` | nothing on a rerun; a firewall change is loaded with a timed auto-revert, and `netplan apply` on a route change | the admin jump host, step by step in [the bastion guide](../fleet/bastion.md); not part of `site.yml` |
+| `matrix-seal.yml` | `matrix_seal_hosts` | nothing | one `matrix-seal` service per Matrix account, its pinned packages and its configuration; starts only what has a login, which is made by hand; see [Encrypted Matrix](../fleet/matrix-encryption.md); not part of `site.yml` |
 | `argus-guard.yml` | `bastions` | nothing | the `argus` user, `/usr/local/sbin/argus-act` and its policy, the sudoers entry for it; the gateway unit only when asked for, never started; see [Argus's action limits](../fleet/argus-guard.md); not part of `site.yml` |
 | `lease-netlog.yml` | `bastions` | `lease-netlog-collector`, if its script, settings or unit changed | the network connection records of the leased VMs, fetched over SSH; inert unless `lease_netlog_targets` is set; not part of `site.yml` |
 | `ssh-hardening.yml` | `ssh_hardened`, one host at a time | `sshd` (reload, only after `sshd -t` and `sshd -T` pass) | keys only, no passwords, no agent forwarding; not fleet-wide, not part of `site.yml` |
@@ -605,7 +606,15 @@ result.
 ### `matrix_webhook`
 
 The Grafana-to-Matrix relay: a system user, a venv, a systemd unit and a smoke
-test. Refuses to deploy with placeholder credentials.
+test. Refuses to deploy with placeholder credentials. With
+`matrix_webhook_seal_socket` it sends encrypted, through [`matrix_seal`](#matrix_seal).
+
+### `matrix_seal`
+
+`playbooks/matrix-seal.yml`, group `matrix_seal_hosts`, not in `site.yml`. End-to-end
+encryption for programs that talk to Matrix: a service per account, reached through a
+Unix socket. Its logins are made by hand:
+[Encrypted Matrix](../fleet/matrix-encryption.md).
 
 ### `desk_appliance`
 

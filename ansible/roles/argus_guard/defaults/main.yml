@@ -56,6 +56,10 @@ argus_guard_extra_vars: extra-vars/from-bastion.yml
 argus_guard_owner: ""
 argus_guard_urgent_room: ""
 argus_guard_homeserver: ""
+# The socket of a matrix-seal instance (role matrix_seal) whose account only argus-act uses.
+# Set: requests are encrypted and only the owner's verified devices can approve; the Matrix
+# token file is not used. Empty: no encryption, and the sender's id alone decides.
+argus_guard_seal_socket: ""
 # How long a request can be approved, in minutes.
 argus_guard_approval_ttl_minutes: 60
 

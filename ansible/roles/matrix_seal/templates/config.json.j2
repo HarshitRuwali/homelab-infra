@@ -1,0 +1,11 @@
+{#- No secrets: the login and the keys are in the instance's state directory. -#}
+{{ {
+  "homeserver": matrix_seal_homeserver,
+  "user_id": item.user_id,
+  "state_dir": matrix_seal_state_dir ~ "/" ~ item.name,
+  "socket": "/run/matrix-seal-" ~ item.name ~ "/seal.sock",
+  "socket_group": item.socket_group | default(""),
+  "rooms": item.rooms,
+  "trust": matrix_seal_trust,
+  "must_reach": matrix_seal_must_reach
+} | to_nice_json(indent=2, sort_keys=true) }}

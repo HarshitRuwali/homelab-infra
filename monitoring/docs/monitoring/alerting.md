@@ -424,9 +424,12 @@ interval, so a burst becomes one follow-up, not a stream.
 
 ### Setting up the room
 
-1. Create a private room. Leave encryption off: the relay posts through the
-   plain API, and an encrypted room can show its messages as undecryptable.
-2. Invite `@grafana-alerts:<homeserver>`. The relay joins on its first post.
+1. Create a private room. With
+   [encryption](https://harshitruwali.github.io/homelab-infra/ansible/fleet/matrix-encryption/),
+   turn it on for the room too. Without it, leave it off: matrix-webhook posts through
+   the plain API, and an encrypted room then only looks private.
+2. Invite `@grafana-alerts:<homeserver>`. matrix-webhook joins on its first post;
+   matrix-seal joins the rooms in its configuration when it is invited.
 3. Copy the internal ID (Room settings, Advanced; it starts with `!`) into
    the vault as `vault_matrix_security_room_id`, quoted, since a bare `!` is
    a YAML tag.

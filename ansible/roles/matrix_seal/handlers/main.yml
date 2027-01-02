@@ -1,0 +1,12 @@
+---
+- name: Restart matrix-seal
+  ansible.builtin.systemd:
+    name: "matrix-seal@{{ item.name }}.service"
+    state: restarted
+    daemon_reload: true
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - not ansible_check_mode
+    - matrix_seal_ready[item.name] | default(false)

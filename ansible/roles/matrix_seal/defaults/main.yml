@@ -1,0 +1,24 @@
+---
+# End-to-end encryption for programs that talk to Matrix: one service per Matrix account,
+# reached through a Unix socket. What it is for and the order of the steps:
+# docs/fleet/matrix-encryption.md. Set the site values in hosts.local.yml.
+
+# One entry per account on this host:
+#   - name: gate                       # the instance, matrix-seal@gate.service
+#     user_id: "@gate:matrix.example.org"
+#     rooms: ["!roomid"]               # the only rooms it reads and writes
+#     socket_group: ""                 # who may use the socket besides root; empty: nobody
+# An instance that is removed here is stopped. Its state directory stays: it holds keys.
+matrix_seal_instances: []
+
+matrix_seal_homeserver: ""
+# Who may read what is sent, and whose messages count as verified: user id to master
+# cross-signing key (`matrix-seal identities`). Any other member of a room gets no keys.
+matrix_seal_trust: {}
+# A send fails unless at least one verified device of this user got the key.
+matrix_seal_must_reach: ""
+
+matrix_seal_home: /opt/matrix-seal
+matrix_seal_config_dir: /etc/matrix-seal
+matrix_seal_state_dir: /var/lib/matrix-seal
+matrix_seal_memory_max: 256M

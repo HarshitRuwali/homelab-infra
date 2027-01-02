@@ -1,0 +1,37 @@
+# Managed by Ansible: role matrix_seal.
+[Unit]
+Description=matrix-seal: Matrix encryption for %i
+Documentation=https://github.com/HarshitRuwali/homelab-infra/blob/master/ansible/docs/fleet/matrix-encryption.md
+After=network-online.target
+Wants=network-online.target
+# Written once by `matrix-seal setup`.
+ConditionPathExists={{ matrix_seal_state_dir }}/%i/credentials.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=matrix-seal-%i
+ExecStart={{ matrix_seal_home }}/venv/bin/python -I {{ matrix_seal_home }}/matrix-seal serve {{ matrix_seal_config_dir }}/%i.json
+Restart=always
+RestartSec=10
+RuntimeDirectory=matrix-seal-%i
+RuntimeDirectoryMode=0755
+ReadWritePaths={{ matrix_seal_state_dir }}/%i
+MemoryMax={{ matrix_seal_memory_max }}
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
