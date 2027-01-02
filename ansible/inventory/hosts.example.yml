@@ -385,6 +385,26 @@ all:
         argus_guard_owner: "@owner:matrix.example.org"
         argus_guard_urgent_room: "!urgentroomid:matrix.example.org"
         argus_guard_homeserver: https://matrix.example.org
+        # Encrypt them (docs/fleet/matrix-encryption.md):
+        # argus_guard_seal_socket: /run/matrix-seal-gate/seal.sock
+
+    # ---------------------------------------------------------------------
+    # Encrypted Matrix (matrix-seal): see docs/fleet/matrix-encryption.md
+    # ---------------------------------------------------------------------
+    # Set matrix_seal_instances on each host (host_vars or a host entry), for example:
+    #   matrix_seal_instances:
+    #     - name: gate
+    #       user_id: "@gate:matrix.example.org"
+    #       rooms: ["!urgentroomid"]
+    matrix_seal_hosts:
+      hosts: {}
+        # bastion:
+        # monitor-lxc:
+      vars:
+        matrix_seal_homeserver: https://matrix.example.org
+        matrix_seal_must_reach: "@owner:matrix.example.org"
+        matrix_seal_trust: {}
+        #   "@owner:matrix.example.org": "<43 characters, from matrix-seal identities>"
 
     # Hosts that get the sshd hardening drop-in (keys only, no passwords, no
     # agent forwarding, verbose logging). NOT fleet-wide: add a host when you

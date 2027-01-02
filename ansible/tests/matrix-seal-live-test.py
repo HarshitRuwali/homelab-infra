@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""matrix-seal against a real Synapse: two services, the owner's phone, and a homeserver that lies.
+
+    SEAL_HOMESERVER=http://localhost:18008 SEAL_SHARED_SECRET=... <venv>/bin/python matrix-seal-live-test.py
+
+Needs a throwaway Synapse: it registers users there. Without SEAL_HOMESERVER it starts one
+in docker (image in SYNAPSE_IMAGE) and removes it after. Without matrix-nio it installs the
+role's own package list in a temporary venv, which tests that list too.
+"""
+import asyncio
+import contextlib
+import hashlib
+import hmac
+import importlib.machinery
+import importlib.util
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROGRAM = os.path.join(HERE, "../roles/matrix_seal/files/matrix-seal")
+loader = importlib.machinery.SourceFileLoader("matrix_seal", PROGRAM)
+sys.dont_write_bytecode = True
+ms = importlib.util.module_from_spec(importlib.util.spec_from_loader("matrix_seal", loader))
+loader.exec_module(ms)
+
+HS = os.environ.get("SEAL_HOMESERVER", "")
+SECRET = os.environ.get("SEAL_SHARED_SECRET", "")
+RUN = secrets.token_hex(3)
+done = []
+
+
+def ok(name, cond, detail=""):
+    done.append(bool(cond))
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""), flush=True)
+
+
+def register(name):
+    url = HS + "/_synapse/admin/v1/register"
+    nonce = json.load(urllib.request.urlopen(url))["nonce"]
+    user, password = f"{name}-{RUN}", secrets.token_hex(8)
+    mac = hmac.new(SECRET.encode(), f"{nonce}\0{user}\0{password}\0notadmin".encode(), hashlib.sha1).hexdigest()
+    body = json.dumps({"nonce": nonce, "username": user, "password": password, "admin": False, "mac": mac}).encode()
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, body, {"Content-Type": "application/json"})))["user_id"], password
+
+
+def config(tmp, name, user, **more):
+    state = os.path.join(tmp, name)
+    os.makedirs(state, exist_ok=True)
+    return {"homeserver": HS, "insecure_homeserver": True, "user_id": user, "state_dir": state,
+            "socket": os.path.join(tmp, name + ".sock"), "rooms": [], "trust": {}, "must_reach": "", **more}
+
+
+class Running:
+    """One Seal with its sync loop, as `serve` runs it, without the socket."""
+
+    def __init__(self, cfg):
+        self.seal = ms.Seal(cfg)
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self.seal.sync_loop())
+        await asyncio.wait_for(self.seal.first_sync.wait(), 30)
+        return self.seal
+
+    async def __aexit__(self, *_):
+        self.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self.task
+        await self.seal.client.close()
+
+
+async def until(check, seconds=15):
+    end = time.monotonic() + seconds
+    while True:
+        value = await check()
+        if value or time.monotonic() > end:
+            return value
+        await asyncio.sleep(0.5)
+
+
+async def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        owner, owner_pw = register("owner")
+        gate, gate_pw = register("gate")
+        argus, argus_pw = register("argus")
+        mallory, mallory_pw = register("mallory")
+        who = {"owner": (owner, owner_pw), "gate": (gate, gate_pw), "argus": (argus, argus_pw), "mallory": (mallory, mallory_pw)}
+        cfgs, pins = {}, {}
+        for name, (user, pw) in who.items():
+            cfgs[name] = config(tmp, name, user)
+            await ms.setup(cfgs[name], {"password": pw})
+            pins[user] = ms.SigningKey(ms.unb64(json.load(open(os.path.join(tmp, name, "identity.json")))["master"])).public
+        mode = os.stat(os.path.join(tmp, "gate/credentials.json")).st_mode & 0o777
+        ok("credentials are private", mode == 0o600, oct(mode))
+        await ms.setup(cfgs["gate"], {})
+        ok("setup can run again without a password", True)
+
+        trust = {u: pins[u] for u in (owner, gate, argus)}
+        for c in cfgs.values():
+            c.update(trust=trust, must_reach=owner)
+        cfgs["owner"]["must_reach"] = ""  # the phone itself
+        out = []
+        ms.print = lambda *a, **k: out.append(a[0])
+        await ms.create_room(cfgs["gate"], "Urgent")
+        room = out[-1]
+        del ms.print
+        for c in cfgs.values():
+            c["rooms"] = [room]
+        api = {n: ms.Api(HS, json.load(open(ms.credentials_path(c)))["access_token"]) for n, c in cfgs.items()}
+        for n in ("owner", "argus"):
+            await api[n].call("POST", ms.room_path(room) + "/join", {})
+        try:
+            await api["argus"].call("POST", ms.room_path(room) + "/invite", {"user_id": mallory})
+            ok("a bot cannot invite", False)
+        except ms.SealError as e:
+            ok("a bot cannot invite", "403" in str(e), str(e))
+
+        async with Running(cfgs["owner"]) as phone, Running(cfgs["gate"]) as gate_s, Running(cfgs["argus"]) as argus_s:
+            since = int(time.time() * 1000) - 60000
+            sent = await gate_s.send(room, {"msgtype": "m.text", "body": "approve? 11112222"})
+            raw = await api["owner"].call("GET", ms.room_path(room) + "/event/" + ms.urllib.parse.quote(sent["event_id"]))
+            ok("the homeserver only has ciphertext", raw["type"] == "m.room.encrypted" and "11112222" not in json.dumps(raw))
+
+            async def read(seal, body):
+                for e in await seal.messages(room, since):
+                    if (e.get("content") or {}).get("body") == body:
+                        return e
+            e = await until(lambda: read(phone, "approve? 11112222"))
+            ok("the phone reads it, and it is from the gate's device", e and e["trusted"] and e["sender"] == gate)
+            e = await until(lambda: read(argus_s, "approve? 11112222"))
+            ok("the agent's device reads it", bool(e))
+
+            await phone.send(room, {"msgtype": "m.text", "body": "approve 11112222"})
+            e = await until(lambda: read(gate_s, "approve 11112222"))
+            ok("the gate trusts the phone's approval", e and e["trusted"] and e["encrypted"] and e["sender"] == owner)
+            ok("reading the same message twice works", bool(await read(gate_s, "approve 11112222")))
+
+            # In the clear, from the owner's account: what somebody with the homeserver can write.
+            await api["owner"].call("PUT", ms.room_path(room) + "/send/m.room.message/" + secrets.token_hex(4),
+                                    {"msgtype": "m.text", "body": "approve plain"})
+            e = await until(lambda: read(gate_s, "approve plain"))
+            ok("an unencrypted message of the owner is not trusted", e and not e["trusted"] and not e["encrypted"])
+
+            # A new login of the owner's account that no verified device signed.
+            rogue = config(tmp, "rogue", owner, trust=trust, must_reach="", rooms=[room])
+            sign, ms.sign_own_device = ms.sign_own_device, (lambda *a: asyncio.sleep(0))
+            await ms.setup(rogue, {"password": owner_pw})
+            ms.sign_own_device = sign
+            async with Running(rogue) as rogue_s:
+                await rogue_s.send(room, {"msgtype": "m.text", "body": "approve rogue"})
+                e = await until(lambda: read(gate_s, "approve rogue"))
+                ok("a message from an unverified login of the owner is not trusted", e and e["encrypted"] and not e["trusted"])
+                gate_s.trust_at = 0
+                s2 = await gate_s.send(room, {"msgtype": "m.text", "body": "after rogue"})
+                await until(lambda: read(phone, "after rogue"))
+                ok("the phone still reads", bool(await read(phone, "after rogue")))
+                await asyncio.sleep(2)
+                seen = [x for x in await rogue_s.messages(room, since) if x["event_id"] == s2["event_id"]]
+                ok("the unverified login gets no key", seen and seen[0].get("unreadable") == "no key", str(seen))
+
+                # The owner verifies it: nothing has to change here.
+                cfg_rogue_keys = os.path.join(tmp, "rogue", "identity.json")
+                os.link(os.path.join(tmp, "owner", "identity.json"), cfg_rogue_keys)
+                await ms.setup(rogue, {})
+                gate_s.trust_at = 0
+                await gate_s.send(room, {"msgtype": "m.text", "body": "to the new phone"})
+                ok("a verified new phone reads without a config change", bool(await until(lambda: read(rogue_s, "to the new phone"))))
+
+            # Somebody gets into the room, with the homeserver's help.
+            await api["gate"].call("POST", ms.room_path(room) + "/invite", {"user_id": mallory})
+            await api["mallory"].call("POST", ms.room_path(room) + "/join", {})
+            async with Running(cfgs["mallory"]) as mal_s:
+                await until(lambda: asyncio.sleep(0, mallory in gate_s.client.rooms[room].users))
+                s3 = await gate_s.send(room, {"msgtype": "m.text", "body": "secret from mallory"})
+                await until(lambda: read(phone, "secret from mallory"))
+                await asyncio.sleep(2)
+                seen = [x for x in await mal_s.messages(room, since) if x["event_id"] == s3["event_id"]]
+                ok("a member who is not in the configuration gets no key", seen and "unreadable" in seen[0], str(seen))
+
+            with contextlib.suppress(ms.SealError):
+                await gate_s.send("!other:test", {"msgtype": "m.text", "body": "x"})
+                ok("another room is refused", False)
+            ok("another room is refused", True)
+
+            # The homeserver swaps the owner's identity: an account reset, or an attack.
+            real = gate_s.api.call
+
+            async def lying(method, path, body=None, ok=(200,)):
+                r = await real(method, path, body, ok)
+                if path == "/keys/query":
+                    fake = ms.SigningKey(secrets.token_bytes(32))
+                    r["master_keys"][owner] = {"user_id": owner, "usage": ["master"], "keys": {"ed25519:" + fake.public: fake.public}}
+                return r
+            gate_s.api.call = lying
+            gate_s.trust_at = 0
+            try:
+                await gate_s.send(room, {"msgtype": "m.text", "body": "to the impostor"})
+                ok("a replaced identity stops sending", False)
+            except ms.SealError as e:
+                ok("a replaced identity stops sending", "no verified device" in str(e), str(e))
+            e = [x for x in await gate_s.messages(room, since) if (x.get("content") or {}).get("body") == "approve 11112222"]
+            ok("and its approvals stop counting", e and not e[0]["trusted"])
+            gate_s.api.call = real
+            gate_s.trust_at = 0
+            await gate_s.send(room, {"msgtype": "m.text", "body": "back"})
+            ok("the real identity works again", bool(await until(lambda: read(phone, "back"))))
+
+        # A restart, and messages that came meanwhile.
+        async with Running(cfgs["owner"]) as phone:
+            await phone.send(room, {"msgtype": "m.text", "body": "approve offline"})
+        async with Running(cfgs["gate"]) as gate_s:
+            e = await until(lambda: read(gate_s, "approve offline"))
+            ok("what came while the service was down is read and trusted", e and e["trusted"])
+            e = await read(gate_s, "approve 11112222")
+            ok("older messages are still readable after a restart", e and e["trusted"])
+
+        # A plain room in the list: never written to.
+        plain = (await api["gate"].call("POST", "/createRoom", {"preset": "private_chat", "invite": [owner]}))["room_id"]
+        cfgs["gate"]["rooms"] = [plain]
+        async with Running(cfgs["gate"]) as gate_s:
+            try:
+                await gate_s.send(plain, {"msgtype": "m.text", "body": "x"})
+                ok("a room without encryption is refused", False)
+            except ms.SealError as e:
+                ok("a room without encryption is refused", "not encrypted" in str(e), str(e))
+
+
+def with_docker():
+    global HS, SECRET
+    image = os.environ.get("SYNAPSE_IMAGE", "matrixdotorg/synapse:latest")
+    name, port = "matrix-seal-test-" + RUN, 18000 + secrets.randbelow(900)
+    SECRET = secrets.token_hex(16)
+    extra = f"registration_shared_secret: {SECRET}\n" + "".join(
+        f"{k}: {{per_second: 1000, burst_count: 1000}}\n" for k in ("rc_message", "rc_registration")) + \
+        "rc_login: {address: {per_second: 1000, burst_count: 1000}, account: {per_second: 1000, burst_count: 1000}}\n"
+    script = ("python -m synapse.app.homeserver --server-name test.local --config-path /tmp/h.yaml --generate-config --report-stats=no "
+              "--data-directory /tmp/hs >/dev/null && sed -i '/^registration_shared_secret/d;/bind_addresses/,+2d' /tmp/h.yaml && "
+              'printf "%s" "$EXTRA" >>/tmp/h.yaml && exec python -m synapse.app.homeserver --config-path /tmp/h.yaml')
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:8008", "-e", "EXTRA=" + extra, "-w", "/tmp",
+                    "--entrypoint", "bash", image, "-c", script], check=True, stdout=subprocess.DEVNULL)
+    HS = f"http://127.0.0.1:{port}"
+    return name
+
+
+def in_venv():
+    """Run this file again in a venv with the role's packages."""
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run([sys.executable, "-m", "venv", tmp], check=True)
+        for f in ("requirements-build.txt", "requirements.txt"):
+            subprocess.run([tmp + "/bin/pip", "install", "-q", "--require-hashes", "--no-deps", "--no-build-isolation",
+                            "-r", os.path.join(os.path.dirname(PROGRAM), f)], check=True)
+        return subprocess.run([tmp + "/bin/python", os.path.abspath(__file__)]).returncode
+
+
+if __name__ == "__main__":
+    if not importlib.util.find_spec("nio"):
+        sys.exit(in_venv())
+    container = None if HS else with_docker()
+    try:
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(HS + "/_matrix/client/versions", timeout=2)
+                break
+            except OSError:
+                time.sleep(1)
+        asyncio.run(asyncio.wait_for(main(), 240))
+    finally:
+        if container:
+            subprocess.run(["docker", "stop", "-t", "2", container], stdout=subprocess.DEVNULL)
+    print(f"{sum(done)} of {len(done)} passed")
+    sys.exit(0 if done and all(done) else 1)

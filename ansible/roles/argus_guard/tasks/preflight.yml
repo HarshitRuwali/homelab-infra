@@ -17,10 +17,12 @@
       - argus_guard_owner is match(argus_guard_mxid_regex)
       - argus_guard_urgent_room is match('^!')
       - argus_guard_homeserver is match('^https://')
+      - argus_guard_seal_socket is match('^(/[A-Za-z0-9._/-]+)?$')
     fail_msg: >-
       Set argus_guard_owner (the owner's Matrix user id, the only sender that can
       approve), argus_guard_urgent_room (the Homelab Urgent room id) and
-      argus_guard_homeserver (https URL) in hosts.local.yml, group `bastions`.
+      argus_guard_homeserver (https URL) in hosts.local.yml, group `bastions`;
+      argus_guard_seal_socket is an absolute path or empty.
       The role has no site defaults.
     quiet: true
 

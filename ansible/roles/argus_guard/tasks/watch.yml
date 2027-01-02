@@ -1,6 +1,6 @@
 ---
-# The service that runs approved requests. It needs the hand-placed Matrix token,
-# so it is installed only once that file exists.
+# The service that runs approved requests. It needs a way to Matrix: the matrix-seal
+# socket or the hand-placed token, so it is installed only once one of them is there.
 
 - name: Look for the Matrix token the watcher needs
   ansible.builtin.stat:
@@ -17,7 +17,7 @@
   notify: Restart the approval watcher
   when:
     - argus_guard_watch | bool
-    - argus_guard_watch_token.stat.exists
+    - argus_guard_seal_socket | length > 0 or argus_guard_watch_token.stat.exists
 
 - name: Run the approval watcher
   ansible.builtin.systemd:
@@ -27,7 +27,7 @@
     state: started
   when:
     - argus_guard_watch | bool
-    - argus_guard_watch_token.stat.exists
+    - argus_guard_seal_socket | length > 0 or argus_guard_watch_token.stat.exists
     - not ansible_check_mode
 
 - name: Look for an installed approval watcher

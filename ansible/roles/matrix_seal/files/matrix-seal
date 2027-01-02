@@ -1,0 +1,661 @@
+"""matrix-seal: end-to-end encryption for programs that talk to Matrix.
+
+    matrix-seal serve CONFIG                 the service (matrix-seal@<name>.service)
+    matrix-seal setup CONFIG                 once, as the service's user: this account's device and its signature
+    matrix-seal identities CONFIG USER...    the identity key of each user, to pin in `trust`
+    matrix-seal create-room CONFIG NAME      a private, encrypted room; prints its id
+    matrix-seal status CONFIG                ask the running service how it is
+
+A program sends and reads through a Unix socket and never sees a key. The service
+trusts a device only when all of this holds, checked here and not by the homeserver:
+
+- the user is in `trust`, and the user's master key is the one pinned there
+- the master key signed the self-signing key, and that one signed the device
+
+Every other device, whoever adds it, gets no message key, and a message from it has
+`trusted: false`. A room without encryption is refused, so the homeserver cannot
+switch encryption off. The service has no way to send unencrypted: what to do when
+it fails is the caller's decision.
+
+The socket speaks HTTP:
+
+    POST /send      {"room", "content"}   -> {"event_id", "devices"}
+    POST /messages  {"room", "since_ms"}  -> {"events": [...]}, oldest first. Each has sender,
+                    event_id, origin_server_ts, type, content, encrypted and trusted;
+                    one that cannot be decrypted has `unreadable` and no content
+    GET  /health                          -> {"ok", "synced_seconds_ago", "devices"}
+
+Setup reads secrets from stdin as JSON and prints none: {"access_token"} of an existing
+login or {"password"} for a new one, and {"recovery_key"} when the account already has an
+identity of its own.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import grp
+import hashlib
+import hmac
+import http.client
+import json
+import logging
+import os
+import secrets
+import socket
+import sys
+import time
+import urllib.parse
+
+UA = "matrix-seal/1.0"
+TRUST_SECONDS = 60  # a device that was signed out or added counts after this long at most
+SYNC_MS = 30000
+STALE_SECONDS = 180  # no answer from the homeserver for this long: not healthy
+MAX_BODY = 256 * 1024
+PAGES = 20  # of 100 events
+LOG = logging.getLogger("matrix-seal")
+
+
+class SealError(Exception):
+    """Nothing was sent, or nothing could be read. The text is safe to log."""
+
+
+# --- config -----------------------------------------------------------------------------
+def load_config(path: str) -> dict:
+    with open(path) as f:
+        cfg = json.load(f)
+    for k in ("homeserver", "user_id", "state_dir", "socket", "rooms", "trust", "must_reach"):
+        if k not in cfg:
+            raise SealError(f"{path} lacks {k}")
+    if not str(cfg["homeserver"]).startswith("https://") and not cfg.get("insecure_homeserver"):
+        raise SealError("homeserver must be an https URL")
+    if not isinstance(cfg["rooms"], list) or not all(str(r).startswith("!") for r in cfg["rooms"]):
+        raise SealError("rooms must be a list of room ids")
+    for user, key in cfg["trust"].items():
+        if not user.startswith("@") or len(unb64(str(key))) != 32:
+            raise SealError(f"trust: {user} needs its master key (matrix-seal identities)")
+    if cfg["must_reach"] and cfg["must_reach"] not in cfg["trust"]:
+        raise SealError("must_reach is not in trust")
+    return cfg
+
+
+def credentials_path(cfg: dict) -> str:
+    return os.path.join(cfg["state_dir"], "credentials.json")
+
+
+def write_private(path: str, data: dict) -> None:
+    tmp = path + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+# --- keys and signatures ------------------------------------------------------------------
+def b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode().rstrip("=")
+
+
+def unb64(text: str) -> bytes:
+    try:
+        return base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+    except ValueError:
+        return b""
+
+
+def canonical(obj: dict) -> bytes:
+    """What a signature covers: the object without its signatures and unsigned part."""
+    body = {k: v for k, v in obj.items() if k not in ("signatures", "unsigned")}
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
+
+
+def signature_ok(obj: dict, user: str, key: str) -> bool:
+    """`key` (ed25519, base64) is the key that signed, not only the key named in the signature."""
+    import vodozemac
+
+    sig = ((obj.get("signatures") or {}).get(user) or {})
+    for name, value in sig.items():
+        if not name.startswith("ed25519:"):
+            continue
+        try:
+            vodozemac.Ed25519PublicKey.from_base64(key).verify_signature(
+                canonical(obj), vodozemac.Ed25519Signature.from_base64(value))
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def only_key(obj, user: str, usage: str) -> str | None:
+    """The one public key of a cross-signing key object."""
+    if not isinstance(obj, dict) or obj.get("user_id") != user or usage not in (obj.get("usage") or []):
+        return None
+    keys = list((obj.get("keys") or {}).items())
+    if len(keys) != 1 or keys[0][0] != "ed25519:" + str(keys[0][1]):
+        return None
+    return keys[0][1]
+
+
+def trusted_devices(answer: dict, user: str, pin: str) -> dict:
+    """{device id: (ed25519, curve25519)} of the devices that the pinned identity signed,
+    from a /keys/query answer. The homeserver writes that answer, so nothing in it counts
+    without a signature that leads to the pin."""
+    master = (answer.get("master_keys") or {}).get(user)
+    if only_key(master, user, "master") != pin:
+        return {}
+    signing = (answer.get("self_signing_keys") or {}).get(user)
+    ssk = only_key(signing, user, "self_signing")
+    if not ssk or not signature_ok(signing, user, pin):
+        return {}
+    out = {}
+    for did, dev in ((answer.get("device_keys") or {}).get(user) or {}).items():
+        keys = dev.get("keys") or {} if isinstance(dev, dict) else {}
+        ed, curve = keys.get("ed25519:" + did), keys.get("curve25519:" + did)
+        if not ed or not curve or dev.get("user_id") != user or dev.get("device_id") != did:
+            continue
+        if signature_ok(dev, user, ed) and signature_ok(dev, user, ssk):
+            out[did] = (ed, curve)
+    return out
+
+
+class SigningKey:
+    def __init__(self, seed: bytes):
+        from Crypto.PublicKey import ECC
+
+        self.seed, self.key = seed, ECC.construct(curve="Ed25519", seed=seed)
+        self.public = b64(self.key.public_key().export_key(format="raw"))
+
+    def sign(self, obj: dict, user: str) -> None:
+        from Crypto.Signature import eddsa
+
+        sig = b64(eddsa.new(self.key, "rfc8032").sign(canonical(obj)))
+        obj.setdefault("signatures", {}).setdefault(user, {})["ed25519:" + self.public] = sig
+
+
+def recovery_key_bytes(text: str) -> bytes:
+    """The 32 bytes of a Matrix recovery key (base58, prefix 8B 01, parity byte)."""
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    n = 0
+    for c in "".join(text.split()):
+        if c not in alphabet:
+            raise SealError("the recovery key has a character that does not belong there")
+        n = n * 58 + alphabet.index(c)
+    raw = n.to_bytes(35, "big") if n < 1 << 280 else b""
+    parity = 0
+    for byte in raw:
+        parity ^= byte
+    if len(raw) != 35 or raw[:2] != b"\x8b\x01" or parity:
+        raise SealError("that is not a Matrix recovery key")
+    return raw[2:34]
+
+
+def open_secret(key: bytes, name: str, sealed: dict) -> bytes:
+    """One secret of m.secret_storage.v1.aes-hmac-sha2."""
+    from Crypto.Cipher import AES
+    from Crypto.Util import Counter
+
+    prk = hmac.new(b"\0" * 32, key, hashlib.sha256).digest()
+    t1 = hmac.new(prk, name.encode() + b"\1", hashlib.sha256).digest()
+    t2 = hmac.new(prk, t1 + name.encode() + b"\2", hashlib.sha256).digest()
+    data = unb64(sealed["ciphertext"])
+    if not hmac.compare_digest(hmac.new(t2, data, hashlib.sha256).digest(), unb64(sealed["mac"])):
+        raise SealError("the recovery key does not open this account's keys")
+    start = int.from_bytes(unb64(sealed["iv"]), "big")
+    return AES.new(t1, AES.MODE_CTR, counter=Counter.new(128, initial_value=start)).decrypt(data)
+
+
+# --- the homeserver ------------------------------------------------------------------------
+class Api:
+    """The few calls that the crypto library does not make, or whose answer it hides."""
+
+    def __init__(self, homeserver: str, token: str = ""):
+        self.base, self.token = homeserver.rstrip("/"), token
+
+    async def call(self, method: str, path: str, body=None, ok=(200,)) -> dict:
+        import aiohttp
+
+        headers = {"User-Agent": UA}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as s:
+                async with s.request(method, self.base + "/_matrix/client/v3" + path, json=body, headers=headers) as r:
+                    try:
+                        data = await r.json(content_type=None)
+                    except ValueError:
+                        data = {}
+                    if r.status not in ok:
+                        code = data.get("errcode", "") if isinstance(data, dict) else ""
+                        raise SealError(f"{method} {path.split('?')[0]} -> HTTP {r.status} {code}".rstrip())
+                    return data if isinstance(data, dict) else {}
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            raise SealError(f"homeserver unreachable ({type(e).__name__})") from None
+
+    async def with_password(self, path: str, body: dict, user: str, password: str | None) -> dict:
+        """A call that may ask for the password again (user-interactive authentication)."""
+        r = await self.call("POST", path, body, ok=(200, 401))
+        if "flows" not in r:
+            return r
+        if not password:
+            raise SealError(f"{path} asks for the account's password")
+        auth = {"type": "m.login.password", "identifier": {"type": "m.id.user", "user": user},
+                "password": password, "session": r.get("session")}
+        return await self.call("POST", path, {**body, "auth": auth})
+
+
+def room_path(room: str) -> str:
+    return "/rooms/" + urllib.parse.quote(room, safe="")
+
+
+# --- the service ---------------------------------------------------------------------------
+class Seal:
+    def __init__(self, cfg: dict):
+        from nio import AsyncClient, AsyncClientConfig
+
+        try:
+            with open(credentials_path(cfg)) as f:
+                cred = json.load(f)
+        except OSError:
+            raise SealError("no credentials yet: run matrix-seal setup") from None
+        self.cfg, self.cred = cfg, cred
+        self.api = Api(cfg["homeserver"], cred["access_token"])
+        self.client = AsyncClient(
+            cfg["homeserver"], cfg["user_id"], device_id=cred["device_id"], store_path=cfg["state_dir"],
+            config=AsyncClientConfig(encryption_enabled=True, store_sync_tokens=True, pickle_key=cred["pickle_key"],
+                                     custom_headers={"User-Agent": UA}, request_timeout=60, max_timeouts=1,
+                                     max_limit_exceeded=2))
+        self.client.restore_login(cfg["user_id"], cred["device_id"], cred["access_token"])
+        self.trust: dict = {}  # {user: {device id: (ed25519, curve25519)}}
+        self.trust_at = 0.0
+        self.shared_to: dict = {}  # {room: the trusted devices its current session went to}
+        self.synced_at = 0.0
+        self.first_sync = asyncio.Event()
+        self.lock = asyncio.Lock()
+
+    async def sync_once(self, timeout: int, full: bool = False) -> None:
+        from nio import SyncResponse
+
+        filt = {"presence": {"types": []}, "account_data": {"types": []},
+                "room": {"timeline": {"limit": 1}, "ephemeral": {"types": []}, "account_data": {"types": []}}}
+        r = await self.client.sync(timeout=timeout, sync_filter=filt, full_state=full, set_presence="offline")
+        if not isinstance(r, SyncResponse):
+            raise SealError(f"sync failed: {getattr(r, 'status_code', '') or type(r).__name__}")
+        # The library queued what follows from the sync: answers to other devices, new one-time keys.
+        await self.client.send_to_device_messages()
+        if self.client.should_upload_keys:
+            await self.client.keys_upload()
+        self.synced_at = time.monotonic()
+        for room in self.client.invited_rooms:
+            if room in self.cfg["rooms"]:
+                await self.api.call("POST", room_path(room) + "/join", {})
+
+    async def sync_loop(self) -> None:
+        full, wait = True, 1
+        while True:
+            try:
+                await self.sync_once(0 if full else SYNC_MS, full)
+                full, wait = False, 1
+                self.first_sync.set()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                LOG.warning("%s; next try in %d s", e if isinstance(e, SealError) else type(e).__name__, wait)
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 60)
+
+    async def refresh_trust(self, force: bool = False) -> None:
+        if not force and self.trust_at and time.monotonic() - self.trust_at < TRUST_SECONDS:
+            return
+        answer = await self.api.call("POST", "/keys/query", {"device_keys": {u: [] for u in self.cfg["trust"]}})
+        new = {u: trusted_devices(answer, u, pin) for u, pin in self.cfg["trust"].items()}
+        for user, devices in new.items():
+            if devices != self.trust.get(user):
+                LOG.info("trusted devices of %s: %s", user, ", ".join(sorted(devices)) or "none")
+        self.trust, self.trust_at = new, time.monotonic()
+
+    def is_trusted(self, user: str, device) -> bool:
+        return self.trust.get(user, {}).get(device.id) == (device.ed25519, device.curve25519)
+
+    async def prepare(self, room: str) -> None:
+        """Let the library know which devices of the room may get keys: the trusted ones."""
+        c = self.client
+        await self.refresh_trust()
+        members = set(c.rooms[room].users)
+        known = {(u, d.id) for u in members for d in c.device_store.active_user_devices(u)}
+        want = {(u, d) for u in members for d in self.trust.get(u, {})} - {(c.user_id, c.device_id)}
+        if want - known:
+            c.olm.users_for_key_query.update(u for u, _ in want - known)
+        if c.should_query_keys:
+            await c.keys_query()
+        allowed = set()
+        for user in members:
+            for dev in c.device_store.active_user_devices(user):
+                if dev.id == c.device_id and user == c.user_id:
+                    continue
+                if self.is_trusted(user, dev):
+                    allowed.add((user, dev.id))
+                    if not c.olm.is_device_verified(dev):
+                        c.verify_device(dev)
+                elif not c.olm.is_device_blacklisted(dev):
+                    c.blacklist_device(dev)
+        # A device that left, or one that came: a new session, which only the devices of now get.
+        if self.shared_to.get(room) != allowed:
+            c.invalidate_outbound_session(room)
+            self.shared_to[room] = allowed
+
+    def check_room(self, room) -> str:
+        if room not in self.cfg["rooms"]:
+            raise SealError("this room is not in the configuration")
+        return room
+
+    async def send(self, room: str, content: dict) -> dict:
+        from nio import RoomSendResponse
+
+        async with self.lock:
+            if not self.first_sync.is_set():
+                raise SealError("not synced with the homeserver yet")
+            r = self.client.rooms.get(self.check_room(room))
+            if r is None:
+                raise SealError("this account is not in the room")
+            if not r.encrypted:
+                raise SealError("the room is not encrypted")
+            if not r.members_synced:
+                await self.client.joined_members(room)
+            await self.prepare(room)
+            if self.client.olm.should_share_group_session(room):
+                await self.client.share_group_session(room)
+            got = self.client.olm.outbound_group_sessions[room].users_shared_with
+            reach = self.cfg["must_reach"]
+            if reach and not any(user == reach for user, _ in got):
+                self.client.invalidate_outbound_session(room)
+                raise SealError(f"no verified device of {reach} could get the key")
+            sent = await self.client.room_send(room, "m.room.message", content)
+            if not isinstance(sent, RoomSendResponse):
+                raise SealError(f"send failed: {getattr(sent, 'status_code', '') or type(sent).__name__}")
+            return {"event_id": sent.event_id, "devices": len(got)}
+
+    def open_event(self, room: str, raw: dict) -> dict:
+        from nio import Event, MegolmEvent
+
+        out = {k: raw.get(k) for k in ("event_id", "sender", "origin_server_ts")}
+        out.update(room_id=room, encrypted=raw.get("type") == "m.room.encrypted", trusted=False)
+        if not out["encrypted"]:
+            return {**out, "type": raw.get("type"), "content": raw.get("content")}
+        try:
+            ev = Event.parse_event(raw)
+            if not isinstance(ev, MegolmEvent):
+                return {**out, "unreadable": "not a room message"}
+            ev.room_id = room
+            session = self.client.olm.inbound_group_store.get(room, ev.sender_key, ev.session_id)
+            if session is None:
+                return {**out, "unreadable": "no key"}
+            clear = self.client.olm.decrypt_megolm_event(ev, room).source
+        except Exception as e:
+            return {**out, "unreadable": type(e).__name__}
+        # Who wrote it: the device that handed over the session key, over its own Olm channel.
+        # The key must come from that device itself, never forwarded by another one.
+        out["trusted"] = not session.forwarding_chain and \
+            (session.ed25519, ev.sender_key) in self.trust.get(out["sender"], {}).values()
+        return {**out, "type": clear.get("type"), "content": clear.get("content")}
+
+    async def messages(self, room: str, since_ms: int) -> list:
+        self.check_room(room)
+        if not self.first_sync.is_set():
+            raise SealError("not synced with the homeserver yet")
+        await self.refresh_trust()
+        out, frm = [], None
+        for _ in range(PAGES):
+            q = {"dir": "b", "limit": "100", "filter": json.dumps({"types": ["m.room.message", "m.room.encrypted"]})}
+            if frm:
+                q["from"] = frm
+            page = await self.api.call("GET", room_path(room) + "/messages?" + urllib.parse.urlencode(q))
+            chunk = page.get("chunk") or []
+            for raw in chunk:
+                if raw.get("origin_server_ts", 0) <= since_ms:
+                    return out[::-1]
+                out.append(self.open_event(room, raw))
+            frm = page.get("end")
+            if not chunk or not frm:
+                break
+        return out[::-1]
+
+    def health(self) -> dict:
+        ago = time.monotonic() - self.synced_at if self.synced_at else None
+        return {"ok": ago is not None and ago < STALE_SECONDS, "user_id": self.cfg["user_id"],
+                "device_id": self.cred["device_id"], "synced_seconds_ago": None if ago is None else round(ago),
+                "devices": {u: sorted(d) for u, d in self.trust.items()},
+                "rooms": {r: bool(self.client.rooms.get(r) and self.client.rooms[r].encrypted) for r in self.cfg["rooms"]}}
+
+
+async def serve(cfg: dict) -> None:
+    from aiohttp import web
+
+    seal = Seal(cfg)
+
+    def answer(handler):
+        async def run(request):
+            try:
+                body = await request.json() if request.method == "POST" else {}
+                if not isinstance(body, dict):
+                    raise ValueError
+                return web.json_response(await handler(body))
+            except SealError as e:
+                LOG.warning("%s: %s", request.path, e)
+                return web.json_response({"error": str(e)}, status=503)
+            except (ValueError, KeyError, TypeError):
+                return web.json_response({"error": "bad request"}, status=400)
+            except Exception as e:
+                LOG.error("%s: internal error (%s)", request.path, type(e).__name__)
+                return web.json_response({"error": f"internal error ({type(e).__name__})"}, status=500)
+        return run
+
+    async def send(body):
+        content = body["content"]
+        if not isinstance(content, dict) or not isinstance(content.get("body"), str) or not isinstance(body["room"], str):
+            raise ValueError
+        # The caller may give up, and then post in another way. Finish anyway: a message that is
+        # half sent must not leave the session in an unknown state.
+        return await asyncio.shield(seal.send(body["room"], content))
+
+    async def messages(body):
+        return {"events": await seal.messages(str(body["room"]), int(body["since_ms"]))}
+
+    async def health(_body):
+        return seal.health()
+
+    app = web.Application(client_max_size=MAX_BODY)
+    app.add_routes([web.post("/send", answer(send)), web.post("/messages", answer(messages)), web.get("/health", answer(health))])
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    path = cfg["socket"]
+    if os.path.exists(path):
+        os.unlink(path)
+    os.umask(0o177)  # nobody else, until the group is set
+    await web.UnixSite(runner, path).start()
+    if cfg.get("socket_group"):
+        os.chown(path, -1, grp.getgrnam(cfg["socket_group"]).gr_gid)
+        os.chmod(path, 0o660)
+    os.umask(0o077)
+    LOG.info("serving %s as %s", path, cfg["user_id"])
+    try:
+        await seal.sync_loop()
+    finally:
+        await runner.cleanup()
+        await seal.client.close()
+
+
+# --- setup ------------------------------------------------------------------------------------
+async def setup(cfg: dict, given: dict) -> None:
+    """Safe to run again: what exists is kept."""
+    user, path = cfg["user_id"], credentials_path(cfg)
+    password, token = given.get("password"), given.get("access_token")
+    if os.path.exists(path):
+        with open(path) as f:
+            cred = json.load(f)
+    else:
+        api = Api(cfg["homeserver"], token or "")
+        if token:
+            me = await api.call("GET", "/account/whoami")
+            if me.get("user_id") != user or not me.get("device_id"):
+                raise SealError("the token belongs to another account, or to no device")
+            device = me["device_id"]
+        elif password:
+            r = await api.call("POST", "/login", {
+                "type": "m.login.password", "identifier": {"type": "m.id.user", "user": user}, "password": password,
+                "device_id": "SEAL" + secrets.token_hex(4).upper(), "initial_device_display_name": "matrix-seal"})
+            token, device = r["access_token"], r["device_id"]
+        else:
+            raise SealError("give a password or an access token on stdin")
+        known = await Api(cfg["homeserver"], token).call("POST", "/keys/query", {"device_keys": {user: [device]}})
+        if (known.get("device_keys", {}).get(user) or {}).get(device):
+            raise SealError("that login already has encryption keys: another program uses it")
+        cred = {"device_id": device, "access_token": token, "pickle_key": secrets.token_hex(32)}
+        write_private(path, cred)
+    seal = Seal(cfg)
+    try:
+        if seal.client.should_upload_keys:
+            await seal.client.keys_upload()
+        await sign_own_device(cfg, seal, password, given.get("recovery_key"))
+    finally:
+        await seal.client.close()
+
+
+async def sign_own_device(cfg: dict, seal: Seal, password, recovery) -> None:
+    user, did, api = cfg["user_id"], seal.cred["device_id"], seal.api
+    answer = await api.call("POST", "/keys/query", {"device_keys": {user: []}})
+    device = (answer.get("device_keys", {}).get(user) or {}).get(did)
+    mine = seal.client.olm.account.identity_keys
+    if not device or device["keys"].get("ed25519:" + did) != mine["ed25519"]:
+        raise SealError("the homeserver does not have this device's keys")
+    master = only_key(answer.get("master_keys", {}).get(user), user, "master")
+    keys_file = os.path.join(cfg["state_dir"], "identity.json")
+    if master and did in trusted_devices(answer, user, master):
+        print(f"{user} device {did} is signed already\nidentity: {master}")
+        return
+    if master:
+        if os.path.exists(keys_file):
+            with open(keys_file) as f:
+                signing = SigningKey(unb64(json.load(f)["self_signing"]))
+        elif recovery:
+            name = "m.cross_signing.self_signing"
+            base = f"/user/{urllib.parse.quote(user)}/account_data/"
+            sealed = (await api.call("GET", base + name))["encrypted"]
+            key_id = (await api.call("GET", base + "m.secret_storage.default_key"))["key"]
+            signing = SigningKey(unb64(open_secret(recovery_key_bytes(recovery), name, sealed[key_id]).decode()))
+        else:
+            raise SealError("this account has an identity already: give its recovery_key on stdin")
+        if signing.public != only_key(answer.get("self_signing_keys", {}).get(user), user, "self_signing"):
+            raise SealError("the stored signing key is not the account's current one")
+    else:
+        top, signing, users = (SigningKey(secrets.token_bytes(32)) for _ in range(3))
+        write_private(keys_file, {"master": b64(top.seed), "self_signing": b64(signing.seed), "user_signing": b64(users.seed)})
+        body = {}
+        for name, key in (("master", top), ("self_signing", signing), ("user_signing", users)):
+            obj = {"user_id": user, "usage": [name], "keys": {"ed25519:" + key.public: key.public}}
+            if name != "master":
+                top.sign(obj, user)
+            body[name + "_key"] = obj
+        await api.with_password("/keys/device_signing/upload", body, user, password)
+        master = top.public
+    signed = {k: v for k, v in device.items() if k != "unsigned"}
+    signing.sign(signed, user)
+    r = await api.call("POST", "/keys/signatures/upload", {user: {did: signed}})
+    if r.get("failures"):
+        raise SealError("the homeserver refused the device's signature")
+    answer = await api.call("POST", "/keys/query", {"device_keys": {user: []}})
+    if did not in trusted_devices(answer, user, master):
+        raise SealError("the device is still not signed")
+    print(f"{user} device {did} is signed\nidentity: {master}")
+
+
+async def identities(cfg: dict, users: list) -> None:
+    with open(credentials_path(cfg)) as f:
+        api = Api(cfg["homeserver"], json.load(f)["access_token"])
+    answer = await api.call("POST", "/keys/query", {"device_keys": {u: [] for u in users}})
+    for user in users:
+        pin = only_key(answer.get("master_keys", {}).get(user), user, "master")
+        good = trusted_devices(answer, user, pin) if pin else {}
+        print(f"{user}: {pin or 'no identity'}")
+        for did, dev in sorted((answer.get("device_keys", {}).get(user) or {}).items()):
+            name = (dev.get("unsigned") or {}).get("device_display_name", "")
+            print(f"    {did}  {'signed' if did in good else 'NOT SIGNED'}  {name}  session key {dev['keys'].get('ed25519:' + did)}")
+
+
+async def create_room(cfg: dict, name: str) -> None:
+    """Only members read it, only the owner and this account change it, and nobody can join unasked."""
+    with open(credentials_path(cfg)) as f:
+        api = Api(cfg["homeserver"], json.load(f)["access_token"])
+    others = [u for u in cfg["trust"] if u != cfg["user_id"]]
+    caps = await api.call("GET", "/capabilities")
+    version = str(caps.get("capabilities", {}).get("m.room_versions", {}).get("default", ""))
+    body = {"name": name, "preset": "private_chat", "visibility": "private", "invite": others,
+            "initial_state": [
+                {"type": "m.room.encryption", "state_key": "", "content": {"algorithm": "m.megolm.v1.aes-sha2"}},
+                {"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "joined"}},
+                {"type": "m.room.guest_access", "state_key": "", "content": {"guest_access": "forbidden"}}],
+            "power_level_content_override": {"invite": 100, "kick": 100, "ban": 100, "redact": 100, "state_default": 100}}
+    levels = body["power_level_content_override"]
+    if version.isdigit() and int(version) >= 12:  # creators stand above every level there
+        body["creation_content"] = {"m.federate": False, "additional_creators": [cfg["must_reach"]]}
+    else:
+        body["creation_content"] = {"m.federate": False}
+        levels["users"] = {cfg["user_id"]: 100, cfg["must_reach"]: 100}
+    print((await api.call("POST", "/createRoom", body))["room_id"])
+
+
+# --- a caller's side ------------------------------------------------------------------------------
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def status(cfg: dict) -> int:
+    try:
+        c = UnixConnection(cfg["socket"], 10)
+        c.request("GET", "/health")
+        health = json.loads(c.getresponse().read())
+    except OSError as e:
+        print(f"not running: {e.strerror or type(e).__name__}")
+        return 1
+    print(json.dumps(health, indent=2))
+    return 0 if health.get("ok") and all(health["rooms"].values()) else 1
+
+
+def main(argv: list) -> int:
+    logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
+    LOG.setLevel(logging.INFO)
+    logging.getLogger("nio").setLevel(logging.CRITICAL)  # it logs event contents on errors
+    os.umask(0o077)
+    if len(argv) < 2 or argv[0] not in ("serve", "setup", "identities", "create-room", "status"):
+        print(__doc__)
+        return 0 if argv[:1] in (["-h"], ["--help"]) else 2
+    try:
+        cfg = load_config(argv[1])
+        if argv[0] == "serve":
+            asyncio.run(serve(cfg))
+        elif argv[0] == "setup":
+            asyncio.run(setup(cfg, json.loads(sys.stdin.read() or "{}")))
+        elif argv[0] == "identities":
+            asyncio.run(identities(cfg, argv[2:] or list(cfg["trust"])))
+        elif argv[0] == "create-room":
+            if len(argv) != 3:
+                raise SealError("create-room takes a name")
+            asyncio.run(create_room(cfg, argv[2]))
+        else:
+            return status(cfg)
+    except (SealError, OSError) as e:
+        print(f"matrix-seal: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,190 @@
+---
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - matrix_seal_homeserver is match('^https://')
+      - matrix_seal_trust | length > 0
+      - matrix_seal_trust.keys() | reject('match', '^@[a-z0-9._=/+-]+:[A-Za-z0-9.:-]+$') | list | length == 0
+      - matrix_seal_trust.values() | reject('match', '^[A-Za-z0-9+/]{43}$') | list | length == 0
+      - matrix_seal_must_reach in matrix_seal_trust
+      - matrix_seal_instances | map(attribute='name') | reject('match', '^[a-z][a-z0-9-]{0,15}$') | list | length == 0
+      - matrix_seal_instances | map(attribute='name') | unique | length == matrix_seal_instances | length
+      - matrix_seal_instances | map(attribute='user_id') | unique | length == matrix_seal_instances | length
+      - matrix_seal_instances | map(attribute='rooms') | flatten | reject('match', '^!') | list | length == 0
+    fail_msg: >-
+      Set matrix_seal_homeserver (https URL), matrix_seal_trust (user id to master key, see
+      `matrix-seal identities`), matrix_seal_must_reach (a user of matrix_seal_trust) and
+      matrix_seal_instances (unique name and user_id, rooms as internal ids) in hosts.local.yml.
+    quiet: true
+
+- name: Install the Python venv tooling
+  ansible.builtin.apt:
+    name: [python3-venv, python3-pip]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create a system user per instance
+  ansible.builtin.user:
+    name: "matrix-seal-{{ item.name }}"
+    system: true
+    home: "{{ matrix_seal_state_dir }}/{{ item.name }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+    # In the group of its callers, only to give that group the socket.
+    groups: "{{ item.socket_group | default('') }}"
+    append: false
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart matrix-seal
+
+- name: Create the program and configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: ["{{ matrix_seal_home }}", "{{ matrix_seal_config_dir }}", "{{ matrix_seal_state_dir }}"]
+
+- name: Create the state directories
+  ansible.builtin.file:
+    path: "{{ matrix_seal_state_dir }}/{{ item.name }}"
+    state: directory
+    owner: "matrix-seal-{{ item.name }}"
+    mode: "0700"
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  # The users do not exist yet in the first dry run.
+  when: not ansible_check_mode
+
+- name: Copy the lists of packages
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ matrix_seal_home }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [requirements-build.txt, requirements.txt]
+  notify: Restart matrix-seal
+
+# Two steps: pip would fetch a build tool by itself, and without a hash.
+- name: Install the packages, each checked against its hash
+  ansible.builtin.pip:
+    requirements: "{{ matrix_seal_home }}/{{ item }}"
+    virtualenv: "{{ matrix_seal_home }}/venv"
+    virtualenv_command: python3 -m venv
+    extra_args: --require-hashes --no-deps --no-build-isolation
+  loop: [requirements-build.txt, requirements.txt]
+  when: not ansible_check_mode
+  notify: Restart matrix-seal
+
+- name: Install matrix-seal
+  ansible.builtin.copy:
+    src: matrix-seal
+    dest: "{{ matrix_seal_home }}/matrix-seal"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart matrix-seal
+
+- name: Install the command
+  ansible.builtin.template:
+    src: matrix-seal.sh.j2
+    dest: /usr/local/sbin/matrix-seal
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the configuration
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ matrix_seal_config_dir }}/{{ item.name }}.json"
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/bin/python3 -I -m json.tool %s
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart matrix-seal
+
+- name: Install the unit
+  ansible.builtin.template:
+    src: matrix-seal@.service.j2
+    dest: /etc/systemd/system/matrix-seal@.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart matrix-seal
+
+- name: Look for the login of each instance
+  ansible.builtin.stat:
+    path: "{{ matrix_seal_state_dir }}/{{ item.name }}/credentials.json"
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: matrix_seal_logins
+
+- name: Note which instances are set up
+  ansible.builtin.set_fact:
+    matrix_seal_ready: "{{ dict(matrix_seal_logins.results | map(attribute='item.name') | zip(matrix_seal_logins.results | map(attribute='stat.exists'))) }}"
+
+- name: Run the instances that are set up
+  ansible.builtin.systemd:
+    name: "matrix-seal@{{ item.name }}.service"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when:
+    - not ansible_check_mode
+    - matrix_seal_ready[item.name]
+
+- name: Apply the changes now
+  ansible.builtin.meta: flush_handlers
+
+- name: Prove that each one syncs and that its rooms are encrypted
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/matrix-seal, status, "{{ matrix_seal_config_dir }}/{{ item.name }}.json"]
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: matrix_seal_status
+  changed_when: false
+  retries: 10
+  delay: 3
+  until: matrix_seal_status is succeeded
+  when:
+    - not ansible_check_mode
+    - matrix_seal_ready[item.name]
+
+- name: Say what is still to do by hand
+  ansible.builtin.debug:
+    msg: "{{ item.name }} has no login yet: run `matrix-seal setup` (docs/fleet/matrix-encryption.md), then this playbook again."
+  loop: "{{ matrix_seal_instances }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not matrix_seal_ready[item.name]
+
+- name: Find instances that are no longer listed
+  ansible.builtin.find:
+    paths: "{{ matrix_seal_config_dir }}"
+    patterns: "*.json"
+  register: matrix_seal_configs
+
+- name: Stop them
+  ansible.builtin.systemd:
+    name: "matrix-seal@{{ item.path | basename | splitext | first }}.service"
+    enabled: false
+    state: stopped
+  loop: "{{ matrix_seal_configs.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when:
+    - not ansible_check_mode
+    - item.path | basename | splitext | first not in matrix_seal_instances | map(attribute='name')

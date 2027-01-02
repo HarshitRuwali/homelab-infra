@@ -30,6 +30,10 @@ Checks:
   * `watch` runs a request once when the owner approved it, posts the end of the
     output in its thread without secrets, and runs nothing for anyone else, for an
     expired request, twice, or while the homeserver is down
+  * with the matrix-seal socket, only an approval that a verified device of the owner
+    encrypted runs anything; one in the clear, from an unverified device or that cannot
+    be read gets an answer and runs nothing, once; and when the service is down nothing
+    is posted in the clear, recorded or run
   * rate limits: the same action on the same host twice an hour, ten mutating
     actions an hour, six requests an hour; a dry run counts nothing
   * approval: forged senders (@iris, @argus, the bot, the owner's name on
@@ -124,7 +128,7 @@ def base_config(tmp):
         "ansible_playbook": "/usr/local/bin/ansible-playbook",
         "extra_vars": "extra-vars/from-bastion.yml",
         "owner": OWNER, "urgent_room": ROOM, "homeserver": "https://matrix.example.org",
-        "token_file": str(tmp / "matrix.env"), "state_dir": str(tmp / "state"),
+        "token_file": str(tmp / "matrix.env"), "seal_socket": "", "state_dir": str(tmp / "state"),
         "local_host": "bastion", "hypervisor": "t7920", "monitor_ct": 103,
         "hosts": {"mutate": ["ingress", "rpi5", "monitor-lxc", "matrix", "ghost"],
                   "read_only": ["t7920", "bastion"],
@@ -754,6 +758,56 @@ check("Failed (exit 3)" in body["body"] and body["m.mentions"] == {"user_ids": [
       and "line24" not in body["body"] and len(body["body"]) < 2000, "a failure pings the owner and shows only the end of the output")
 steps = w.act("watch", "--once", caller="root")[1]
 check(not steps, "a failed command is not tried again")
+
+# --- encrypted: the matrix-seal service says who really wrote a message --------------------------
+def sealed(cfg):
+    cfg["seal_socket"] = "/nonexistent/seal.sock"
+
+
+def sealed_world(**flags):
+    w = World(sealed)
+    w.output = "up\n"
+    rid, req = watched(w, "run", "ingress", "uptime")
+    w.matrix.events[-1].update(flags)
+    return w, rid, req
+
+
+w, rid, req = sealed_world(trusted=True, encrypted=True)
+check([s.argv for s in w.act("watch", "--once", caller="root")[1]] == [ssh_argv(w, "ingress", "sudo -n uptime")],
+      "an approval from the owner's verified device runs the request")
+for what, flags, says in (("in the clear", {"trusted": False, "encrypted": False}, "sent without encryption"),
+                          ("from an unverified device", {"trusted": False, "encrypted": True}, "not verified"),
+                          ("without a verdict", {}, "without encryption"),
+                          ("with a verdict that is not true", {"trusted": "yes", "encrypted": True}, "not verified")):
+    w, rid, req = sealed_world(**flags)
+    steps = w.act("watch", "--once", caller="root")[1]
+    room, content = w.matrix.sent[-1]
+    check(not steps and not w.requests()[rid]["used"], "an approval %s runs nothing" % what)
+    check(says in content["body"] and content["m.mentions"] == {"user_ids": [OWNER]}, "an approval %s pings the owner with the reason: %r" % (what, content["body"]))
+    n = len(w.matrix.sent)
+    w.act("watch", "--once", caller="root")
+    check(len(w.matrix.sent) == n, "an approval %s is answered once" % what)
+    check(w.act("approved", rid) == (5, []), "`approved` refuses an approval %s too" % what)
+    w.matrix.events.append(dict(msg(OWNER, "approve " + rid, int(req["created"] * 1000) + 9000), trusted=True, encrypted=True))
+    check(len(w.act("watch", "--once", caller="root")[1]) == 1, "a good approval after one %s still counts" % what)
+w, rid, req = sealed_world(trusted=True, encrypted=True)
+w.matrix.events[-1]["sender"] = "@argus:matrix.example.org"
+check(not w.act("watch", "--once", caller="root")[1], "a verified device of another account approves nothing")
+w, rid, req = sealed_world(trusted=False, encrypted=True, unreadable="no key")
+del w.matrix.events[-1]["content"]
+n = len(w.matrix.sent)
+check(not w.act("watch", "--once", caller="root")[1] and len(w.matrix.sent) == n, "a message whose key may still come gets no answer yet")
+w.clock[0] += 120
+check(not w.act("watch", "--once", caller="root")[1] and "could not be decrypted" in w.matrix.sent[-1][1]["body"], "one that stays unreadable gets an answer")
+w = World(sealed)
+w.matrix = None  # the real client, and no service behind its socket
+rc, steps = w.act("request", "restart", "t7920", "pveproxy")
+check(rc == 1 and not steps and not w.requests() and "matrix-seal does not answer" in w.last_err, "without the service a request fails and is not recorded: %s %r" % (rc, w.last_err))
+try:
+    World(lambda c: c.update(seal_socket="run/seal.sock"))
+    check(False, "a relative socket path is refused")
+except act_mod.ActError:
+    check(True, "")
 
 for what, kw in {"another sender": {"by": "@iris:matrix.example.org"}, "Argus": {"by": "@argus:matrix.example.org"},
                  "other words": {"text": "yes"}, "an earlier message": {"after": -1000}}.items():

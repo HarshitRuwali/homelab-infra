@@ -49,6 +49,16 @@
     mode: "0750"
     recurse: false
 
+- name: Install matrix-relay, which sends through matrix-seal
+  ansible.builtin.copy:
+    src: matrix-relay
+    dest: "{{ matrix_webhook_home }}/matrix-relay"
+    owner: root
+    group: "{{ matrix_webhook_user }}"
+    mode: "0640"
+  when: matrix_webhook_seal_socket | length > 0
+  notify: Restart matrix-webhook
+
 - name: Ensure the environment directory exists
   ansible.builtin.file:
     path: "{{ matrix_webhook_env_dir }}"

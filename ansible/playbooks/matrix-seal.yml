@@ -1,0 +1,17 @@
+---
+# Encrypted Matrix for the programs on a host: one matrix-seal service per Matrix account
+# (roles/matrix_seal). The guide, with the steps done by hand: docs/fleet/matrix-encryption.md.
+#
+#   ansible-playbook playbooks/matrix-seal.yml -e @extra-vars/from-bastion.yml --check --diff
+#   ansible-playbook playbooks/matrix-seal.yml -e @extra-vars/from-bastion.yml
+#
+# SCOPE is the `matrix_seal_hosts` group. NOT in site.yml: an instance needs a login that is
+# made by hand, and a restart drops messages in flight. Run it before argus-guard.yml and
+# central-alerting.yml when those use its sockets.
+
+- name: Encrypt what programs send to Matrix
+  hosts: matrix_seal_hosts
+  become: true
+  gather_facts: false
+  roles:
+    - matrix_seal

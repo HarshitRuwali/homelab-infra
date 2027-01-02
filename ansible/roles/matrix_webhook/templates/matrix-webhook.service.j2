@@ -1,6 +1,10 @@
 [Unit]
-Description=matrix-webhook relay for Grafana unified alerting
+Description=Matrix relay for Grafana unified alerting
+{% if matrix_webhook_seal_socket %}
+Documentation=https://github.com/HarshitRuwali/homelab-infra/blob/master/ansible/docs/fleet/matrix-encryption.md
+{% else %}
 Documentation=https://github.com/nim65s/matrix-webhook
+{% endif %}
 After=network-online.target
 Wants=network-online.target
 
@@ -9,7 +13,11 @@ Type=simple
 User={{ matrix_webhook_user }}
 Group={{ matrix_webhook_user }}
 EnvironmentFile={{ matrix_webhook_env_dir }}/matrix-webhook.env
+{% if matrix_webhook_seal_socket %}
+ExecStart={{ matrix_webhook_seal_python }} -I {{ matrix_webhook_home }}/matrix-relay
+{% else %}
 ExecStart={{ matrix_webhook_venv }}/bin/matrix-webhook
+{% endif %}
 Restart=on-failure
 RestartSec=5s
 

@@ -18,3 +18,12 @@ matrix_webhook_url: "{{ vault_matrix_homeserver_url }}"
 matrix_webhook_id: "{{ vault_matrix_bot_mxid }}"
 matrix_webhook_pw: "{{ vault_matrix_bot_password }}"
 matrix_webhook_api_key: "{{ vault_matrix_webhook_api_key }}"
+
+# The socket of a matrix-seal instance (role matrix_seal) on this host, with this role's user as
+# its socket_group. Set: files/matrix-relay takes the place of matrix-webhook on the same address
+# and sends encrypted; when that fails it posts one line without details. Empty: matrix-webhook,
+# which encrypts nothing.
+matrix_webhook_seal_socket: ""
+matrix_webhook_seal_python: /opt/matrix-seal/venv/bin/python
+# Named in the line without details.
+matrix_webhook_grafana_url: ""

@@ -97,3 +97,5 @@ tests/test_security_automation.py	repo	fast	none	python3 -m unittest discover -s
 tests/docs-landing-test.py	repo	fast	none	python3 -I tests/docs-landing-test.py
 security/tests/config-test.py	security	fast	none	python3 -I security/tests/config-test.py
 security/tests/properties-test.py	security	fast	none	python3 security/tests/properties-test.py
+ansible/tests/matrix-seal-test.py	ansible	fast	none	python3 -I ansible/tests/matrix-seal-test.py
+ansible/tests/matrix-seal-live-test.py	ansible	nightly	docker	python3 ansible/tests/matrix-seal-live-test.py

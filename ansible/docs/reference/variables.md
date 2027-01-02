@@ -714,6 +714,38 @@ group `bastions`. What it collects is in
 | `lease_netlog_home` | `/opt/lease-netlog` | program and settings |
 | `lease_netlog_textfile` | `{{ alloy_textfile_dir }}/lease-netlog.prom` | the last successful fetch per VM |
 
+## Matrix seal
+
+`roles/matrix_seal/defaults/main.yml`, and the relay that uses it,
+`roles/matrix_webhook/defaults/main.yml`
+
+What they do and the steps by hand are in
+[Encrypted Matrix](../fleet/matrix-encryption.md).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `matrix_seal_instances` | `[]` | one entry per Matrix account on the host: `name`, `user_id`, `rooms` (internal ids), `socket_group` (who may use the socket besides root) |
+| `matrix_seal_homeserver` | empty, required | `https://` URL of the homeserver |
+| `matrix_seal_trust` | `{}`, required | user id to master cross-signing key; nobody else gets message keys |
+| `matrix_seal_must_reach` | empty, required | the user of `matrix_seal_trust` who must be able to read every message |
+| `matrix_seal_home` | `/opt/matrix-seal` | the program and its venv |
+| `matrix_seal_config_dir` | `/etc/matrix-seal` | `<name>.json`, no secrets |
+| `matrix_seal_state_dir` | `/var/lib/matrix-seal` | `<name>/`, 0700: login and keys |
+| `matrix_seal_memory_max` | `256M` | per instance |
+| `matrix_webhook_user` | `matrix-webhook` | the relay's system user |
+| `matrix_webhook_home` | `/opt/matrix-webhook` | |
+| `matrix_webhook_venv` | `/opt/matrix-webhook/venv` | |
+| `matrix_webhook_env_dir` | `/etc/matrix-webhook` | |
+| `matrix_webhook_listen_host` | `127.0.0.1` | loopback only, never through nginx |
+| `matrix_webhook_listen_port` | `4785` | |
+| `matrix_webhook_url` | `vault_matrix_homeserver_url` | |
+| `matrix_webhook_id` | `vault_matrix_bot_mxid` | |
+| `matrix_webhook_pw` | `vault_matrix_bot_password` | |
+| `matrix_webhook_api_key` | `vault_matrix_webhook_api_key` | |
+| `matrix_webhook_seal_socket` | empty | socket of the host's matrix-seal instance: `matrix-relay` takes the place of matrix-webhook and sends encrypted |
+| `matrix_webhook_seal_python` | `/opt/matrix-seal/venv/bin/python` | |
+| `matrix_webhook_grafana_url` | empty | named in the line without details, when encryption fails |
+
 ## Argus guard
 
 `roles/argus_guard/defaults/main.yml`
@@ -748,6 +780,7 @@ from the inventory (`roles/argus_guard/vars/main.yml`).
 | `argus_guard_owner` | empty, required | the owner's Matrix user id; the only sender that can approve |
 | `argus_guard_urgent_room` | empty, required | the Homelab Urgent room id (`!...`) |
 | `argus_guard_homeserver` | empty, required | `https://` URL of the homeserver |
+| `argus_guard_seal_socket` | empty | socket of a [matrix-seal](../fleet/matrix-encryption.md) instance that only argus-act uses: requests are encrypted, and only the owner's verified devices approve. Empty: neither |
 | `argus_guard_approval_ttl_minutes` | `60` | how long a request can be approved |
 | `argus_guard_watch` | `true` | run a request as soon as the owner approves it (`argus-act-watch.service`); `false` waits for `argus-act approved <id>` |
 | `argus_guard_forbidden_extra` | `[]` | more hosts refused outright, besides `opnsense`, `work_vms` and the bastion role's extra ssh hosts |
